@@ -161,9 +161,8 @@ fn writing_sorts_sources_and_members() {
 	};
 	let source = |declared: &str| {
 		SourceDecl::Path(PathSource {
-			oid: None,
 			path: declared.to_owned(),
-			reviewed: None,
+			attestation: None,
 		})
 	};
 	let mut lockfile = LocalLockfile::new(docs());
@@ -240,9 +239,8 @@ fn writing_sorts_sources_and_members() {
 fn the_canonical_remote_lockfile_is_what_parses_back() {
 	let source = |declared: &str| {
 		SourceDecl::Path(PathSource {
-			oid: None,
 			path: declared.to_owned(),
-			reviewed: None,
+			attestation: None,
 		})
 	};
 	let mut lockfile = RemoteLockfile::default();
@@ -572,6 +570,52 @@ fn a_path_source_has_oid_and_reviewed_together() {
 			at: "documents[\"a.md\"].sources[0]".to_owned(),
 			present: "reviewed",
 			missing: "oid",
+		}
+	);
+}
+
+#[test]
+fn an_unpaired_source_is_reported_in_declaration_order() {
+	let unpaired = format!("{{\"path\": \"b\", \"reviewed\": {REVIEW}}}");
+	let parse = |fields: &str, sources: &str| {
+		declaration_error(parse_local(&one_document(
+			"a.md",
+			&format!("{{{fields}\"sources\": [{sources}{unpaired}]}}"),
+		)))
+	};
+
+	// The checks of the declaration's own fields come first.
+	assert!(matches!(
+		parse("\"url\": \"https://example.com\", ", ""),
+		DeclarationError::NotAllowed { at, .. } if at == "documents[\"a.md\"].url"
+	));
+	assert!(matches!(
+		parse("\"owners\": [\"\"], ", ""),
+		DeclarationError::BlankOwner { at } if at == "documents[\"a.md\"].owners[0]"
+	));
+
+	// An earlier source's problem comes before a later source's pairing.
+	assert!(matches!(
+		parse("", "{\"path\": \"../../x\"}, "),
+		DeclarationError::Path { at, .. } if at == "documents[\"a.md\"].sources[0].path"
+	));
+	assert!(matches!(
+		parse("", "{\"path\": \"a\"}, {\"path\": \"a\"}, "),
+		DeclarationError::Duplicate { at, .. } if at == "documents[\"a.md\"].sources[1].path"
+	));
+
+	// A source's own pairing comes before its path.
+	assert_eq!(
+		declaration_error(parse_local(&one_document(
+			"a.md",
+			&format!(
+				"{{\"sources\": [{{\"path\": \"../../x\", \"oid\": \"{OID}\"}}]}}"
+			),
+		))),
+		DeclarationError::Unpaired {
+			at: "documents[\"a.md\"].sources[0]".to_owned(),
+			present: "oid",
+			missing: "reviewed",
 		}
 	);
 }

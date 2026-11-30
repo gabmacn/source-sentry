@@ -1,7 +1,7 @@
 //! What frontmatter and lockfiles share: reading a declaration with precise
 //! errors, and validating where each field may appear.
 
-use std::{collections::BTreeMap, fmt};
+use std::{borrow::Borrow, collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
@@ -9,7 +9,7 @@ use crate::claims::SourceGlob;
 use crate::model::{
 	ClassName, Declaration, Member, ObjectId, PathError, PathSource,
 	PatternSource, Rename, RepoPath, Retired, Review, Seal, SourceDecl,
-	resolve_project_source,
+	UnpairedAttestation, resolve_project_source,
 };
 use crate::yaml::StrictSchedule;
 
@@ -181,7 +181,8 @@ impl fmt::Display for FieldPath {
 /// through [`Source`], so that a malformed source names its problem instead of
 /// failing to match the model's untagged enum, and the schedule through
 /// [`StrictSchedule`], so that a quoted `grace` such as `'2'` is refused
-/// rather than read as a number.
+/// rather than read as a number. It becomes a [`Declaration`] through
+/// [`RawDeclaration::validate`].
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct RawDeclaration {
@@ -205,26 +206,45 @@ pub(super) struct RawDeclaration {
 	url: Option<String>,
 }
 
-impl From<RawDeclaration> for Declaration {
-	fn from(raw: RawDeclaration) -> Self {
-		Self {
-			classes: raw.classes,
-			completed: raw.completed,
-			owners: raw.owners,
-			renamed: raw.renamed,
-			reviewed: raw.reviewed,
-			schedule: raw.schedule.map(|schedule| schedule.0),
-			seal: raw.seal,
-			sources: raw.sources.into_iter().map(|source| source.0).collect(),
-			url: raw.url,
-		}
+impl RawDeclaration {
+	/// The declaration, once the checks of [`validate`] accept it where
+	/// `scope` says. `at` is the path of the declaration itself.
+	///
+	/// A path source with only one of `oid` and `reviewed` is reported when
+	/// the checks reach it, after the problems of the sources before it.
+	pub(super) fn validate(
+		self,
+		scope: Scope<'_>,
+		at: &FieldPath,
+	) -> Result<Declaration, DeclarationError> {
+		let mut declaration = Declaration {
+			classes: self.classes,
+			completed: self.completed,
+			owners: self.owners,
+			renamed: self.renamed,
+			reviewed: self.reviewed,
+			schedule: self.schedule.map(|schedule| schedule.0),
+			seal: self.seal,
+			sources: Vec::new(),
+			url: self.url,
+		};
+		validate_fields(&declaration, scope, at)?;
+
+		declaration.sources = validate_sources(
+			self.sources.into_iter().map(|source| source.0),
+			scope,
+			&at.key("sources"),
+		)?;
+		Ok(declaration)
 	}
 }
 
 /// One source as written. A `pattern` key makes it a pattern source;
 /// otherwise it is a path source. It accepts what the model's untagged
-/// [`SourceDecl`] accepts, but names the field at fault.
-struct Source(SourceDecl);
+/// [`SourceDecl`] accepts, but names the field at fault. A path source with
+/// only one of `oid` and `reviewed` is kept as the error, which
+/// [`RawDeclaration::validate`] reports in its turn.
+struct Source(Result<SourceDecl, UnpairedAttestation>);
 
 impl<'de> Deserialize<'de> for Source {
 	fn deserialize<D: Deserializer<'de>>(
@@ -257,11 +277,10 @@ impl<'de> Deserialize<'de> for Source {
 						 `oid` and `reviewed`",
 					));
 				}
-				SourceDecl::Path(PathSource {
-					oid: fields.oid,
-					path,
-					reviewed: fields.reviewed,
-				})
+				return Ok(Self(
+					PathSource::from_written(path, fields.oid, fields.reviewed)
+						.map(SourceDecl::Path),
+				));
 			}
 			(None, Some(pattern)) => {
 				if fields.oid.is_some() {
@@ -277,7 +296,7 @@ impl<'de> Deserialize<'de> for Source {
 				})
 			}
 		};
-		Ok(Self(source))
+		Ok(Self(Ok(source)))
 	}
 }
 
@@ -348,13 +367,30 @@ impl Scope<'_> {
 ///
 /// - `seal` only in a local lockfile, `url` only in a remote one, and
 ///   `completed` and `renamed` anywhere but a remote one;
-/// - each path source has `oid` and `reviewed` together, or neither;
+/// - each path source read from a file has `oid` and `reviewed` together, or
+///   neither, which [`RawDeclaration::validate`] checks in its turn;
 /// - each source and member path resolves within the repository, or, for a
 ///   remote document, is `/`-rooted, as its patterns are as well;
 /// - no two path sources resolve to the same file, no two patterns are the
 ///   same pattern once each is resolved, and no two members of one pattern
 ///   resolve to the same file.
 pub(super) fn validate(
+	declaration: &Declaration,
+	scope: Scope<'_>,
+	at: &FieldPath,
+) -> Result<(), DeclarationError> {
+	validate_fields(declaration, scope, at)?;
+
+	validate_sources(
+		declaration.sources.iter().map(Ok),
+		scope,
+		&at.key("sources"),
+	)
+	.map(drop)
+}
+
+/// The checks of [`validate`] on everything but the sources.
+fn validate_fields(
 	declaration: &Declaration,
 	scope: Scope<'_>,
 	at: &FieldPath,
@@ -425,35 +461,31 @@ pub(super) fn validate(
 			at: at.key("owners").index(index).into_string(),
 		});
 	}
-	validate_sources(&declaration.sources, scope, &at.key("sources"))
+	Ok(())
 }
 
-/// The source checks of [`validate`].
-fn validate_sources(
-	sources: &[SourceDecl],
+/// The source checks of [`validate`], in declaration order, which returns
+/// the sources once they all pass. A source read with only one of `oid` and
+/// `reviewed` fails as [`DeclarationError::Unpaired`] when its turn comes.
+fn validate_sources<S: Borrow<SourceDecl>>(
+	sources: impl IntoIterator<Item = Result<S, UnpairedAttestation>>,
 	scope: Scope<'_>,
 	at: &FieldPath,
-) -> Result<(), DeclarationError> {
+) -> Result<Vec<S>, DeclarationError> {
 	let mut paths = Seen::default();
 	let mut patterns = Seen::default();
 	// A pattern that does not compile is compared as written.
 	let mut unresolved = Seen::default();
-	for (index, source) in sources.iter().enumerate() {
+	let mut checked = Vec::new();
+	for (index, source) in sources.into_iter().enumerate() {
 		let here = at.index(index);
-		match source {
+		let source = source.map_err(|unpaired| DeclarationError::Unpaired {
+			at: here.to_string(),
+			present: unpaired.present,
+			missing: unpaired.missing,
+		})?;
+		match source.borrow() {
 			SourceDecl::Path(source) => {
-				let unpaired = match (&source.oid, &source.reviewed) {
-					(Some(_), None) => Some(("oid", "reviewed")),
-					(None, Some(_)) => Some(("reviewed", "oid")),
-					_ => None,
-				};
-				if let Some((present, missing)) = unpaired {
-					return Err(DeclarationError::Unpaired {
-						at: here.into_string(),
-						present,
-						missing,
-					});
-				}
 				let field = here.key("path");
 				let target = resolve(scope, &source.path, &field)?;
 				paths.insert(target.as_str(), field)?;
@@ -479,8 +511,9 @@ fn validate_sources(
 				}
 			}
 		}
+		checked.push(source);
 	}
-	Ok(())
+	Ok(checked)
 }
 
 /// Checks that a tombstone may appear where `scope` says: a remote document's

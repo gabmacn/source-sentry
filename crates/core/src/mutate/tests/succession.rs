@@ -6,8 +6,8 @@ use super::{
 };
 use crate::adapters::frontmatter;
 use crate::model::{
-	Cadence, CadenceSetting, ClassName, Declaration, Member, PathSource,
-	PatternSource, Schedule, Seal, SourceDecl,
+	Attestation, Cadence, CadenceSetting, ClassName, Declaration, Member,
+	PathSource, PatternSource, Schedule, Seal, SourceDecl,
 };
 use crate::mutate::{
 	Candidates, InitRequest, MutateError, SourceSpec, Target, TrackRequest, init,
@@ -37,13 +37,17 @@ fn predecessor(sealed: bool) -> Declaration {
 		sources: vec![
 			SourceDecl::Path(PathSource {
 				path: "../../src/a.rs".to_owned(),
-				oid: Some(oid(SOURCE)),
-				reviewed: Some(review()),
+				attestation: Some(Attestation {
+					oid: oid(SOURCE),
+					reviewed: review(),
+				}),
 			}),
 			SourceDecl::Path(PathSource {
 				path: "/src/b.rs".to_owned(),
-				oid: Some(oid(SOURCE)),
-				reviewed: Some(review()),
+				attestation: Some(Attestation {
+					oid: oid(SOURCE),
+					reviewed: review(),
+				}),
 			}),
 			SourceDecl::Pattern(PatternSource {
 				pattern: "../../src/*.rs".to_owned(),
@@ -193,8 +197,7 @@ fn copies_settings_and_sources_without_evidence() {
 			for source in &declaration.sources {
 				match source {
 					SourceDecl::Path(source) => {
-						assert_eq!(source.oid, None);
-						assert_eq!(source.reviewed, None);
+						assert_eq!(source.attestation, None);
 					}
 					SourceDecl::Pattern(source) => {
 						assert_eq!(source.members, [] as [Member; 0]);

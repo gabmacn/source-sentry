@@ -5,8 +5,8 @@ use super::*;
 use crate::{
 	adapters::Site,
 	model::{
-		Cadence, CadenceSetting, Member, ObjectId, PathError, PathSource,
-		PatternSource, Review, Schedule, Seal, SourceDecl,
+		Attestation, Cadence, CadenceSetting, Member, ObjectId, PathError,
+		PathSource, PatternSource, Review, Schedule, Seal, SourceDecl,
 	},
 	testing::path,
 };
@@ -69,9 +69,8 @@ fn owned_by(owners: &[&str]) -> Declaration {
 
 fn path_source(declared: &str) -> SourceDecl {
 	SourceDecl::Path(PathSource {
-		oid: None,
 		path: declared.to_owned(),
-		reviewed: None,
+		attestation: None,
 	})
 }
 
@@ -797,6 +796,49 @@ fn oid_and_reviewed_come_together() {
 }
 
 #[test]
+fn an_unpaired_source_is_reported_in_declaration_order() {
+	let unpaired = "    - path: 'b'\n      oid: 'sha1:1234567890abcdef1234567890abcdef12345678'\n";
+	let read = |fields: &str, sources: &str| {
+		declaration_error(&format!(
+			"---\nsource-sentry:\n{fields}  sources:\n{sources}{unpaired}---\n"
+		))
+	};
+
+	// The checks of the declaration's own fields come first.
+	assert!(matches!(
+		read("  url: 'https://example.com'\n", ""),
+		DeclarationError::NotAllowed { at, .. } if at == "source-sentry.url"
+	));
+	assert!(matches!(
+		read("  owners: ['  ']\n", ""),
+		DeclarationError::BlankOwner { at } if at == "source-sentry.owners[0]"
+	));
+
+	// An earlier source's problem comes before a later source's pairing.
+	assert!(matches!(
+		read("", "    - path: '../../../outside'\n"),
+		DeclarationError::Path { at, .. } if at == "source-sentry.sources[0].path"
+	));
+	assert!(matches!(
+		read("", "    - path: 'a'\n    - path: 'a'\n"),
+		DeclarationError::Duplicate { at, .. } if at == "source-sentry.sources[1].path"
+	));
+
+	// A source's own pairing comes before its path.
+	assert_eq!(
+		declaration_error(
+			"---\nsource-sentry:\n  sources:\n    - path: '../../../outside'\n      \
+			 oid: 'sha1:1234567890abcdef1234567890abcdef12345678'\n---\n"
+		),
+		DeclarationError::Unpaired {
+			at: "source-sentry.sources[0]".to_owned(),
+			present: "oid",
+			missing: "reviewed",
+		}
+	);
+}
+
+#[test]
 fn source_paths_must_resolve_from_the_document() {
 	for (declared, expected) in [
 		(
@@ -1230,9 +1272,11 @@ fn awkward_strings_round_trip() {
 			reread: CadenceSetting::Inherit,
 		}),
 		sources: vec![SourceDecl::Path(PathSource {
-			oid: Some(oid('b')),
 			path: "it's a file.md".to_owned(),
-			reviewed: Some(review("2026-11-07T00:00:00Z", None)),
+			attestation: Some(Attestation {
+				oid: oid('b'),
+				reviewed: review("2026-11-07T00:00:00Z", None),
+			}),
 		})],
 		..Declaration::default()
 	};

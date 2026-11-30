@@ -319,8 +319,13 @@ fn on_file_and_sealed_dependents_follow_the_renamed_source() {
 			panic!("path");
 		};
 		assert_eq!(source.path, "archive/deep/guide.md");
-		assert_eq!(source.oid, Some(oid(PLAIN)));
-		assert!(source.reviewed.is_some());
+		assert_eq!(
+			source
+				.attestation
+				.as_ref()
+				.map(|attestation| &attestation.oid),
+			Some(&oid(PLAIN))
+		);
 	}
 	assert_eq!(after.claim(&local("record.txt")).declaration.seal, before);
 }
@@ -346,7 +351,13 @@ fn edited_content_keeps_the_old_review_oid() {
 	else {
 		panic!("path");
 	};
-	assert_eq!(source.oid, Some(oid(PLAIN)));
+	assert_eq!(
+		source
+			.attestation
+			.as_ref()
+			.map(|attestation| &attestation.oid),
+		Some(&oid(PLAIN))
+	);
 }
 
 /// Existing sources must not become self-dependencies at the new path.
@@ -408,8 +419,13 @@ fn dependent_path_sources_keep_their_reviews() {
 		let SourceDecl::Path(source) = source else {
 			panic!("path");
 		};
-		assert_eq!(source.oid, Some(oid(PLAIN)));
-		assert!(source.reviewed.is_some());
+		assert_eq!(
+			source
+				.attestation
+				.as_ref()
+				.map(|attestation| &attestation.oid),
+			Some(&oid(PLAIN))
+		);
 	}
 	assert_eq!(
 		after.claim(&remote("abstract:video")).declaration.sources[0].declared(),

@@ -19,7 +19,8 @@ use source_sentry_core::mutate::{
 	attest, diff,
 };
 use source_sentry_core::ports::{
-	BytesHash, Canonical, PlannedWrite, RepoPath, Snapshot as _, WritePlan,
+	BytesHash, Canonical, PlannedWrite, Precondition, RepoPath, Snapshot as _,
+	WritePlan,
 };
 
 use source_sentry_git::{ApplyError, WorkingTreeSnapshot};
@@ -495,13 +496,13 @@ impl<'a> Session<'a> {
 			.writes
 			.iter()
 			.map(|write| {
-				let before = match write.expected {
-					Some(_) => Some(
+				let before = match write.precondition {
+					Precondition::Present { .. } => Some(
 						snapshot
 							.read(&write.path)
 							.map_err(|error| Failure::backend(&error))?,
 					),
-					None => None,
+					Precondition::Absent => None,
 				};
 				Ok((write.path.clone(), (before, write.contents.clone())))
 			})
@@ -590,11 +591,13 @@ impl<'a> Session<'a> {
 			|path: &RepoPath| Ok(Undone::Changed(self.workspace.display_path(path)));
 		let mut read = Vec::with_capacity(step.files.len());
 		for (path, (before, after)) in &step.files {
-			let now = snapshot.read(path).ok();
-			if before.is_none() || now.as_ref() != Some(after) {
+			let Ok(now) = snapshot.read(path) else {
+				return changed(path);
+			};
+			if before.is_none() || now != *after {
 				return changed(path);
 			}
-			read.push(now.as_deref().map(BytesHash::of));
+			read.push(BytesHash::of(&now));
 		}
 		let paths: Vec<RepoPath> = step.files.keys().cloned().collect();
 		let oids = snapshot
@@ -609,8 +612,10 @@ impl<'a> Session<'a> {
 			};
 			writes.push(PlannedWrite {
 				path: path.clone(),
-				expected: Some(oid),
-				read_hash,
+				precondition: Precondition::Present {
+					expected: oid,
+					read_hash,
+				},
 				contents: before.clone(),
 			});
 		}

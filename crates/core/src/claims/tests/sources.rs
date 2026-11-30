@@ -1027,9 +1027,8 @@ fn a_source_path_that_does_not_resolve_is_a_configuration_error() {
 		declaration: Declaration {
 			sources: vec![
 				SourceDecl::Path(PathSource {
-					oid: None,
 					path: "../outside.rs".to_owned(),
-					reviewed: None,
+					attestation: None,
 				}),
 				SourceDecl::Pattern(PatternSource {
 					members: Vec::new(),

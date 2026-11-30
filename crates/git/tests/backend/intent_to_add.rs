@@ -1,7 +1,8 @@
 //! Files that a plan creates are marked intent-to-add.
 
 use source_sentry_core::ports::{
-	BytesHash, Canonical, PlannedDelete, PlannedWrite, Snapshot as _, WritePlan,
+	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition,
+	Snapshot as _, WritePlan,
 };
 use source_sentry_git::{ApplyError, Unwritable};
 
@@ -11,8 +12,7 @@ use crate::support::{TestRepo, path};
 fn create(file: &str, contents: &str) -> PlannedWrite {
 	PlannedWrite {
 		path: path(file),
-		expected: None,
-		read_hash: None,
+		precondition: Precondition::Absent,
 		contents: contents.as_bytes().to_vec(),
 	}
 }
@@ -104,8 +104,10 @@ fn rewrites_and_deletes_leave_the_index_alone() {
 		writes: vec![
 			PlannedWrite {
 				path: path("a.md"),
-				expected: Some(a),
-				read_hash: Some(BytesHash::of(&repo.read("a.md"))),
+				precondition: Precondition::Present {
+					expected: a,
+					read_hash: BytesHash::of(&repo.read("a.md")),
+				},
 				contents: b"new a\n".to_vec(),
 			},
 			create("recreated.lock", "new\n"),
@@ -134,8 +136,10 @@ fn a_failed_marking_changes_nothing() {
 		writes: vec![
 			PlannedWrite {
 				path: path("a.md"),
-				expected: Some(repo.blob_at("HEAD", "a.md")),
-				read_hash: Some(BytesHash::of(b"a\n")),
+				precondition: Precondition::Present {
+					expected: repo.blob_at("HEAD", "a.md"),
+					read_hash: BytesHash::of(b"a\n"),
+				},
 				contents: b"new a\n".to_vec(),
 			},
 			create("new/c.lock", "{}\n"),

@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 
-use source_sentry_core::ports::WritePlan;
+use source_sentry_core::ports::{Precondition, WritePlan};
 
 use crate::cli::ConfirmArgs;
 use crate::exit::{self, Failure};
@@ -81,10 +81,9 @@ pub(super) fn confirm_and_apply(
 fn files(workspace: &Workspace, plan: &WritePlan) -> String {
 	let mut lines = Vec::new();
 	for write in &plan.writes {
-		let verb = if write.expected.is_some() {
-			"write "
-		} else {
-			"create"
+		let verb = match write.precondition {
+			Precondition::Present { .. } => "write ",
+			Precondition::Absent => "create",
 		};
 		lines.push(format!("  {verb}  {}", workspace.display_path(&write.path)));
 	}
@@ -95,7 +94,11 @@ fn files(workspace: &Workspace, plan: &WritePlan) -> String {
 		));
 	}
 	let mut text = format!("Files:\n{}", lines.join("\n"));
-	if plan.writes.iter().any(|write| write.expected.is_none()) {
+	if plan
+		.writes
+		.iter()
+		.any(|write| write.precondition == Precondition::Absent)
+	{
 		// The plan says so before it is applied.
 		text.push_str(
 			"\nCreated files will be marked intent-to-add: git records their \
@@ -116,7 +119,7 @@ fn applied(workspace: &Workspace, plan: &WritePlan) -> String {
 	let created: Vec<_> = plan
 		.writes
 		.iter()
-		.filter(|write| write.expected.is_none())
+		.filter(|write| write.precondition == Precondition::Absent)
 		.map(|write| &write.path)
 		.collect();
 	if !created.is_empty() {

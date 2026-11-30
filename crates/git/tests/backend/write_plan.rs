@@ -1,7 +1,8 @@
 //! Applying write plans all or nothing.
 
 use source_sentry_core::ports::{
-	BytesHash, Canonical, PlannedDelete, PlannedWrite, Snapshot as _, WritePlan,
+	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition,
+	Snapshot as _, WritePlan,
 };
 use source_sentry_git::{ApplyError, Unwritable};
 
@@ -58,14 +59,15 @@ fn a_plan_is_applied() {
 		writes: vec![
 			PlannedWrite {
 				path: path("docs/guide.md"),
-				expected: Some(expected),
-				read_hash: Some(current_hash(&repo, "docs/guide.md")),
+				precondition: Precondition::Present {
+					expected,
+					read_hash: current_hash(&repo, "docs/guide.md"),
+				},
 				contents: b"new guide\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path(".source-sentry/remotes/owner/source-sentry.lock"),
-				expected: None,
-				read_hash: None,
+				precondition: Precondition::Absent,
 				contents: b"{}\n".to_vec(),
 			},
 		],
@@ -96,20 +98,23 @@ fn a_stale_expectation_changes_nothing() {
 		writes: vec![
 			PlannedWrite {
 				path: path("a.md"),
-				expected: Some(a),
-				read_hash: Some(current_hash(&repo, "a.md")),
+				precondition: Precondition::Present {
+					expected: a,
+					read_hash: current_hash(&repo, "a.md"),
+				},
 				contents: b"new a\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path("new/dir/source-sentry.lock"),
-				expected: None,
-				read_hash: None,
+				precondition: Precondition::Absent,
 				contents: b"{}\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path("b.md"),
-				expected: Some(stale.clone()),
-				read_hash: Some(read),
+				precondition: Precondition::Present {
+					expected: stale.clone(),
+					read_hash: read,
+				},
 				contents: b"new b\n".to_vec(),
 			},
 		],
@@ -145,8 +150,7 @@ fn a_new_file_must_not_exist() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("source-sentry.lock"),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: b"{}\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -179,8 +183,10 @@ fn a_missing_file_fails_its_expectation() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("gone.md"),
-			expected: Some(expected),
-			read_hash: Some(read),
+			precondition: Precondition::Present {
+				expected,
+				read_hash: read,
+			},
 			contents: b"recreated\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -202,8 +208,7 @@ fn unsafe_targets_are_refused() {
 
 	let duplicate = PlannedWrite {
 		path: path("dir/file.md"),
-		expected: None,
-		read_hash: None,
+		precondition: Precondition::Absent,
 		contents: Vec::new(),
 	};
 	let plan = WritePlan {
@@ -218,8 +223,7 @@ fn unsafe_targets_are_refused() {
 	let directory = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("dir"),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: Vec::new(),
 		}],
 		deletes: Vec::new(),
@@ -235,8 +239,7 @@ fn unsafe_targets_are_refused() {
 	let below_a_file = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("dir/file.md/child"),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: Vec::new(),
 		}],
 		deletes: Vec::new(),
@@ -265,8 +268,7 @@ fn submodules_are_not_written() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("vendor/lib/source-sentry.lock"),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: b"{}
 "
 			.to_vec(),
@@ -293,8 +295,10 @@ fn filtered_files_cannot_be_verified() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("data.dat"),
-			expected: Some(repo.blob_at("HEAD", "data.dat")),
-			read_hash: Some(current_hash(&repo, "data.dat")),
+			precondition: Precondition::Present {
+				expected: repo.blob_at("HEAD", "data.dat"),
+				read_hash: current_hash(&repo, "data.dat"),
+			},
 			contents: b"new\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -331,8 +335,7 @@ fn populated_submodules_and_their_files_are_not_written_or_deleted() {
 			WritePlan {
 				writes: vec![PlannedWrite {
 					path: path(file),
-					expected: None,
-					read_hash: None,
+					precondition: Precondition::Absent,
 					contents: b"replacement\n".to_vec(),
 				}],
 				deletes: Vec::new(),
@@ -376,8 +379,10 @@ fn crlf_kept_from_the_index_cannot_be_verified() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("doc.md"),
-			expected: Some(repo.blob_at("HEAD", "doc.md")),
-			read_hash: Some(current_hash(&repo, "doc.md")),
+			precondition: Precondition::Present {
+				expected: repo.blob_at("HEAD", "doc.md"),
+				read_hash: current_hash(&repo, "doc.md"),
+			},
 			contents: b"new\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -437,8 +442,10 @@ fn deletes_and_writes_are_applied_together() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("source-sentry.lock"),
-			expected: Some(current_oid(&repo, "source-sentry.lock")),
-			read_hash: Some(current_hash(&repo, "source-sentry.lock")),
+			precondition: Precondition::Present {
+				expected: current_oid(&repo, "source-sentry.lock"),
+				read_hash: current_hash(&repo, "source-sentry.lock"),
+			},
 			contents: b"{\"merged\": true}\n".to_vec(),
 		}],
 		deletes: vec![delete_of(&repo, "docs/source-sentry.lock")],
@@ -469,14 +476,15 @@ fn files_with_names_near_the_length_limit_are_changed() {
 		writes: vec![
 			PlannedWrite {
 				path: path(&rewritten),
-				expected: Some(current_oid(&repo, &rewritten)),
-				read_hash: Some(current_hash(&repo, &rewritten)),
+				precondition: Precondition::Present {
+					expected: current_oid(&repo, &rewritten),
+					read_hash: current_hash(&repo, &rewritten),
+				},
 				contents: b"new\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path(&created),
-				expected: None,
-				read_hash: None,
+				precondition: Precondition::Absent,
 				contents: b"created\n".to_vec(),
 			},
 		],
@@ -502,8 +510,10 @@ fn a_stale_delete_changes_nothing() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("a.md"),
-			expected: Some(current_oid(&repo, "a.md")),
-			read_hash: Some(current_hash(&repo, "a.md")),
+			precondition: Precondition::Present {
+				expected: current_oid(&repo, "a.md"),
+				read_hash: current_hash(&repo, "a.md"),
+			},
 			contents: b"new a\n".to_vec(),
 		}],
 		deletes: vec![stale.clone()],
@@ -539,8 +549,10 @@ fn a_delete_of_a_missing_file_changes_nothing() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("a.md"),
-			expected: Some(current_oid(&repo, "a.md")),
-			read_hash: Some(current_hash(&repo, "a.md")),
+			precondition: Precondition::Present {
+				expected: current_oid(&repo, "a.md"),
+				read_hash: current_hash(&repo, "a.md"),
+			},
 			contents: b"new a\n".to_vec(),
 		}],
 		deletes: vec![delete],
@@ -571,8 +583,10 @@ fn a_path_may_appear_only_once() {
 	let both = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("a.lock"),
-			expected: Some(delete.expected.clone()),
-			read_hash: Some(delete.read_hash),
+			precondition: Precondition::Present {
+				expected: delete.expected.clone(),
+				read_hash: delete.read_hash,
+			},
 			contents: b"new\n".to_vec(),
 		}],
 		deletes: vec![delete.clone()],
@@ -758,20 +772,23 @@ fn a_failing_write_restores_deleted_and_written_files() {
 		writes: vec![
 			PlannedWrite {
 				path: path("a.md"),
-				expected: Some(current_oid(&repo, "a.md")),
-				read_hash: Some(current_hash(&repo, "a.md")),
+				precondition: Precondition::Present {
+					expected: current_oid(&repo, "a.md"),
+					read_hash: current_hash(&repo, "a.md"),
+				},
 				contents: b"new a\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path("brand/new.md"),
-				expected: None,
-				read_hash: None,
+				precondition: Precondition::Absent,
 				contents: b"new\n".to_vec(),
 			},
 			PlannedWrite {
 				path: path("locked/blocked.md"),
-				expected: Some(current_oid(&repo, "locked/blocked.md")),
-				read_hash: Some(current_hash(&repo, "locked/blocked.md")),
+				precondition: Precondition::Present {
+					expected: current_oid(&repo, "locked/blocked.md"),
+					read_hash: current_hash(&repo, "locked/blocked.md"),
+				},
 				contents: b"new blocked\n".to_vec(),
 			},
 		],
@@ -816,8 +833,10 @@ fn placeholder_links_are_not_written() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("link.md"),
-			expected: Some(current_oid(&repo, "link.md")),
-			read_hash: Some(current_hash(&repo, "link.md")),
+			precondition: Precondition::Present {
+				expected: current_oid(&repo, "link.md"),
+				read_hash: current_hash(&repo, "link.md"),
+			},
 			contents: b"---\nsource-sentry: {}\n---\ntarget.md".to_vec(),
 		}],
 		deletes: Vec::new(),

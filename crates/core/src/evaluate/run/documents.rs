@@ -461,7 +461,7 @@ fn declared(claim: &Claim, index: usize, fallback: &str) -> String {
 fn is_unattested(declaration: &Declaration) -> bool {
 	declaration.reviewed.is_none()
 		&& declaration.sources.iter().all(|source| match source {
-			SourceDecl::Path(source) => source.oid.is_none(),
+			SourceDecl::Path(source) => source.attestation.is_none(),
 			SourceDecl::Pattern(source) => {
 				source.reviewed.is_none() && source.members.is_empty()
 			}

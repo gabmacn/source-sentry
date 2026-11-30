@@ -5,7 +5,8 @@ use super::{
 	lockfile, markdown, oid, path, present, review, seal_of, series_config,
 };
 use crate::model::{
-	DocumentId, Member, PathSource, PatternSource, Review, SourceDecl,
+	Attestation, DocumentId, Member, PathSource, PatternSource, Review,
+	SourceDecl,
 };
 use crate::mutate::{
 	AttestRequest, AttestedEntry, Expectation, Mismatch, MutateError, Selection,
@@ -84,6 +85,14 @@ fn path_of(tree: &Tree, document: &str) -> PathSource {
 		.expect("a path source")
 }
 
+/// Who confirmed `source`, and when, if it is attested.
+fn reviewed(source: &PathSource) -> Option<Review> {
+	source
+		.attestation
+		.as_ref()
+		.map(|attestation| attestation.reviewed.clone())
+}
+
 #[test]
 fn on_file_records_current_oids_and_keeps_other_bytes() {
 	let tree = on_file();
@@ -104,8 +113,13 @@ fn on_file_records_current_oids_and_keeps_other_bytes() {
 	let [SourceDecl::Path(source)] = declared.as_slice() else {
 		panic!("expected one path source");
 	};
-	assert_eq!(source.oid, Some(oid(SOURCE)));
-	assert_eq!(source.reviewed, Some(review()));
+	assert_eq!(
+		source.attestation,
+		Some(Attestation {
+			oid: oid(SOURCE),
+			reviewed: review(),
+		})
+	);
 	// Without the reread option, the document's own date is untouched.
 	assert_eq!(
 		after.claim(&local("docs/guide.md")).declaration.reviewed,
@@ -233,7 +247,7 @@ fn a_removal_is_acknowledged_through_the_pattern() {
 	assert_eq!(pattern_of(&after, "docs/guide.md").members.len(), 2);
 	assert_eq!(pattern_of(&after, "docs/guide.md").reviewed, Some(review()));
 	// The path source was not selected, so it stays unattested.
-	assert_eq!(path_of(&after, "docs/guide.md").oid, None);
+	assert_eq!(path_of(&after, "docs/guide.md").attestation, None);
 }
 
 #[test]
@@ -317,7 +331,10 @@ fn complete_with_b(tree: &Tree) -> (Option<Review>, Option<Review>) {
 	request.selection = Selection::Sources(vec!["/src/b.rs".to_owned()]);
 	let planned = attest(&tree.snapshot, &tree.inventory, &request).unwrap();
 	let after = tree.apply(&planned.plan);
-	assert_eq!(path_of(&after, "proposals/v1.md").reviewed, Some(review()));
+	assert_eq!(
+		reviewed(&path_of(&after, "proposals/v1.md")),
+		Some(review())
+	);
 	let recorded = after.claim(&document).declaration.completed.clone();
 	(planned.summary.completed, recorded)
 }
@@ -513,7 +530,7 @@ fn attesting_an_overlapping_path_keeps_the_pattern_review() {
 	let planned = attest(&tree.snapshot, &tree.inventory, &request).unwrap();
 	let after = tree.apply(&planned.plan);
 	assert_eq!(pattern_of(&after, "docs/guide.md"), before);
-	assert_eq!(path_of(&after, "docs/guide.md").reviewed, Some(review()));
+	assert_eq!(reviewed(&path_of(&after, "docs/guide.md")), Some(review()));
 	request.selection = Selection::Sources(vec!["/db/*.sql".to_owned()]);
 	let planned = attest(&after.snapshot, &after.inventory, &request).unwrap();
 	let after = after.apply(&planned.plan);
@@ -615,7 +632,11 @@ fn a_plan_carries_the_hash_of_the_bytes_it_was_read_from() {
 		};
 		assert_eq!(write.path, path(file));
 		let read = tree.snapshot.read(&path(file)).unwrap();
-		assert_eq!(write.read_hash, Some(BytesHash::of(&read)), "{file}");
+		assert_eq!(
+			write.precondition.read_hash(),
+			Some(BytesHash::of(&read)),
+			"{file}"
+		);
 	}
 }
 
@@ -680,6 +701,6 @@ fn consecutive_attestations_are_each_planned_from_a_fresh_read() {
 		let [SourceDecl::Path(source)] = declared.as_slice() else {
 			panic!("expected one path source of {document}");
 		};
-		assert_eq!(source.reviewed, Some(review()), "{document}");
+		assert_eq!(reviewed(source), Some(review()), "{document}");
 	}
 }

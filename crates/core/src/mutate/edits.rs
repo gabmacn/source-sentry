@@ -15,9 +15,9 @@ use super::repo::{Placement, Repo, lockfile_path, remote_lockfile_path};
 use crate::adapters::frontmatter;
 use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile};
 use crate::claims::Claim;
-use crate::model::{Declaration, DocumentId, ObjectId, RepoPath};
+use crate::model::{Declaration, DocumentId, RepoPath};
 use crate::ports::{
-	BytesHash, PlannedDelete, PlannedWrite, Snapshot, WritePlan,
+	BytesHash, PlannedDelete, PlannedWrite, Precondition, Snapshot, WritePlan,
 };
 
 /// A lockfile held in memory, as the snapshot holds it and as edited.
@@ -316,14 +316,7 @@ impl Edits {
 			}
 		}
 
-		let existing: Vec<RepoPath> = files
-			.keys()
-			.filter(|path| repo.tracked.contains(*path))
-			.cloned()
-			.collect();
-		let oids = repo.oids(&existing)?;
-		let mut expected: BTreeMap<RepoPath, ObjectId> =
-			existing.into_iter().zip(oids).collect();
+		let mut preconditions = preconditions(repo, &files, &read)?;
 		deleted.sort_by(|(left, _), (right, _)| left.cmp(right));
 		let deleted_paths: Vec<RepoPath> =
 			deleted.iter().map(|(path, _)| path.clone()).collect();
@@ -331,16 +324,12 @@ impl Edits {
 		Ok(WritePlan {
 			writes: files
 				.into_iter()
-				.map(|(path, contents)| {
-					let expected = expected.remove(&path);
-					// Only a file that exists has bytes to compare.
-					let read_hash = expected.as_ref().and(read.get(&path).copied());
-					PlannedWrite {
-						path,
-						expected,
-						read_hash,
-						contents,
-					}
+				.map(|(path, contents)| PlannedWrite {
+					precondition: preconditions
+						.remove(&path)
+						.unwrap_or(Precondition::Absent),
+					path,
+					contents,
 				})
 				.collect(),
 			deletes: deleted
@@ -354,6 +343,44 @@ impl Edits {
 				.collect(),
 		})
 	}
+}
+
+/// The precondition of each file in `files` that the snapshot tracks: its
+/// current canonical oid, and the hash in `read` of the bytes its new
+/// contents were computed from. A file left out must not exist yet.
+///
+/// # Errors
+///
+/// Fails as [`Repo::oids`] does.
+fn preconditions<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	files: &BTreeMap<RepoPath, Vec<u8>>,
+	read: &BTreeMap<RepoPath, BytesHash>,
+) -> Result<BTreeMap<RepoPath, Precondition>, MutateError> {
+	// Each tracked file to write was read: a lockfile is read exactly when it
+	// is tracked, and a document always is.
+	let existing: Vec<(RepoPath, BytesHash)> = files
+		.keys()
+		.filter(|path| repo.tracked.contains(*path))
+		.filter_map(|path| Some((path.clone(), *read.get(path)?)))
+		.collect();
+	let paths: Vec<RepoPath> =
+		existing.iter().map(|(path, _)| path.clone()).collect();
+	let oids = repo.oids(&paths)?;
+
+	Ok(
+		existing
+			.into_iter()
+			.zip(oids)
+			.map(|((path, read_hash), expected)| {
+				let precondition = Precondition::Present {
+					expected,
+					read_hash,
+				};
+				(path, precondition)
+			})
+			.collect(),
+	)
 }
 
 /// The canonical bytes of a local lockfile, parsed back.

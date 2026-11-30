@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Diagnostic, Location, Version};
 use crate::config::Series;
-use crate::model::{
-	Declaration, DocumentId, ObjectId, RepoPath, Retired, Review,
-};
+use crate::model::{Declaration, DocumentId, RepoPath, Retired};
 use crate::ports::Revision;
+
+pub use crate::model::Attestation;
 
 /// Everything discovery found in one snapshot: claims, tombstones,
 /// dependencies between documents, unclaimed files, series membership and
@@ -403,15 +403,6 @@ impl ResolvedSource {
 			Self::Pattern(source) => source.index,
 		}
 	}
-}
-
-/// What a source was attested at, and by whom.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attestation {
-	/// The attested canonical blob oid.
-	pub oid: ObjectId,
-	/// Who reviewed it, and when.
-	pub reviewed: Review,
 }
 
 /// A path source, resolved.

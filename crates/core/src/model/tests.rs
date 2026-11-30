@@ -307,3 +307,63 @@ fn glob_syntax_is_found_anywhere_in_the_text() {
 	}
 	assert!(!has_glob("plain/name.md"));
 }
+
+#[test]
+fn a_path_source_writes_its_attestation_as_two_keys() {
+	let oid: ObjectId = "sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709"
+		.parse()
+		.unwrap();
+	let attested = PathSource {
+		path: "a.rs".to_owned(),
+		attestation: Some(Attestation {
+			oid,
+			reviewed: Review::new("2026-11-07T00:00:00Z".parse().unwrap(), None),
+		}),
+	};
+	let unattested = PathSource {
+		path: "b.rs".to_owned(),
+		attestation: None,
+	};
+
+	let attested_json = r#"{"oid":"sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709","path":"a.rs","reviewed":{"at":"2026-11-07T00:00:00Z","by":null}}"#;
+	let unattested_json = r#"{"path":"b.rs"}"#;
+	assert_eq!(serde_json::to_string(&attested).unwrap(), attested_json);
+	assert_eq!(serde_json::to_string(&unattested).unwrap(), unattested_json);
+
+	assert_eq!(
+		serde_json::from_str::<PathSource>(attested_json).unwrap(),
+		attested
+	);
+	assert_eq!(
+		serde_json::from_str::<PathSource>(unattested_json).unwrap(),
+		unattested
+	);
+}
+
+#[test]
+fn a_path_source_with_half_an_attestation_is_refused() {
+	let error = serde_json::from_str::<PathSource>(
+		r#"{"path":"a.rs","reviewed":{"at":"2026-11-07T00:00:00Z","by":null}}"#,
+	)
+	.unwrap_err();
+	assert_eq!(
+		error.to_string(),
+		"a path source has `reviewed` but no `oid`; an attested source carries \
+		 both, and an unattested one neither"
+	);
+	assert_eq!(
+		PathSource::from_written(
+			"a.rs".to_owned(),
+			Some(
+				"sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709"
+					.parse()
+					.unwrap()
+			),
+			None,
+		),
+		Err(UnpairedAttestation {
+			present: "oid",
+			missing: "reviewed",
+		})
+	);
+}

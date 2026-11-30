@@ -436,16 +436,10 @@ fn parse(
 		},
 	)
 	.map_err(|error| yaml_error(&error, &padded, at))?;
-	let declaration = Declaration::from(
-		block
-			.declaration
-			.ok_or(FrontmatterError::NoValue { line })?,
-	);
-	validate(
-		&declaration,
-		Scope::Frontmatter(project, document),
-		&FieldPath::root(KEY),
-	)?;
+	let declaration = block
+		.declaration
+		.ok_or(FrontmatterError::NoValue { line })?
+		.validate(Scope::Frontmatter(project, document), &FieldPath::root(KEY))?;
 	Ok((declaration, anchors.get()))
 }
 

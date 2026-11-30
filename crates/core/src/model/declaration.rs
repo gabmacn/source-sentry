@@ -232,18 +232,108 @@ impl SourceDecl {
 	}
 }
 
+/// What a source was attested at, and by whom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attestation {
+	/// The attested canonical blob oid.
+	pub oid: ObjectId,
+	/// Who reviewed it, and when.
+	pub reviewed: Review,
+}
+
 /// A single source path, attested or not.
+///
+/// It is written as its `oid`, `path` and `reviewed` keys, in that order, with
+/// `oid` and `reviewed` both present or both absent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(try_from = "WrittenPathSource", into = "WrittenPathSource")]
 pub struct PathSource {
-	/// The attested canonical blob oid. Present exactly when `reviewed` is.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub oid: Option<ObjectId>,
 	/// The path as declared, in the syntax of source paths.
 	pub path: String,
-	/// Who confirmed this source, and when. Present exactly when `oid` is.
+	/// The oid the source was attested at, and who confirmed it when, or
+	/// `None` when it is not attested.
+	pub attestation: Option<Attestation>,
+}
+
+impl PathSource {
+	/// A path source from its keys as written: attested when it has both
+	/// `oid` and `reviewed`, unattested when it has neither.
+	///
+	/// # Errors
+	///
+	/// Fails with [`UnpairedAttestation`] when it has only one of them.
+	pub fn from_written(
+		path: String,
+		oid: Option<ObjectId>,
+		reviewed: Option<Review>,
+	) -> Result<Self, UnpairedAttestation> {
+		let attestation = match (oid, reviewed) {
+			(Some(oid), Some(reviewed)) => Some(Attestation { oid, reviewed }),
+			(None, None) => None,
+			(Some(_), None) => {
+				return Err(UnpairedAttestation {
+					present: "oid",
+					missing: "reviewed",
+				});
+			}
+			(None, Some(_)) => {
+				return Err(UnpairedAttestation {
+					present: "reviewed",
+					missing: "oid",
+				});
+			}
+		};
+
+		Ok(Self { path, attestation })
+	}
+}
+
+/// A path source written with `oid` but no `reviewed`, or the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+	"a path source has `{present}` but no `{missing}`; an attested source \
+	 carries both, and an unattested one neither"
+)]
+pub struct UnpairedAttestation {
+	/// The key that is present.
+	pub present: &'static str,
+	/// The key that is missing.
+	pub missing: &'static str,
+}
+
+/// A [`PathSource`] as written, with its keys in the order they are
+/// serialized in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct WrittenPathSource {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub reviewed: Option<Review>,
+	oid: Option<ObjectId>,
+	path: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	reviewed: Option<Review>,
+}
+
+impl TryFrom<WrittenPathSource> for PathSource {
+	type Error = UnpairedAttestation;
+
+	fn try_from(written: WrittenPathSource) -> Result<Self, Self::Error> {
+		Self::from_written(written.path, written.oid, written.reviewed)
+	}
+}
+
+impl From<PathSource> for WrittenPathSource {
+	fn from(source: PathSource) -> Self {
+		let (oid, reviewed) = match source.attestation {
+			Some(Attestation { oid, reviewed }) => (Some(oid), Some(reviewed)),
+			None => (None, None),
+		};
+
+		Self {
+			oid,
+			path: source.path,
+			reviewed,
+		}
+	}
 }
 
 /// A pattern source and its attested members.

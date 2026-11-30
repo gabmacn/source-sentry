@@ -135,11 +135,10 @@ impl Out<'_> {
 		match source {
 			SourceDecl::Path(source) => {
 				self.line(2, &format!("- path: {}", quote(&source.path)));
-				if let Some(oid) = &source.oid {
-					self.line(3, &format!("oid: {}", quote(&oid.to_string())));
-				}
-				if let Some(review) = &source.reviewed {
-					self.review(3, "reviewed", review);
+				if let Some(attestation) = &source.attestation {
+					self
+						.line(3, &format!("oid: {}", quote(&attestation.oid.to_string())));
+					self.review(3, "reviewed", &attestation.reviewed);
 				}
 			}
 			SourceDecl::Pattern(source) => {

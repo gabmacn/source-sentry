@@ -264,8 +264,10 @@ fn record(
 						},
 						SourceDecl::Path(declared),
 					) => {
-						declared.oid = Some(current.clone());
-						declared.reviewed = Some(review.clone());
+						declared.attestation = Some(Attestation {
+							oid: current.clone(),
+							reviewed: review.clone(),
+						});
 						vec![AttestedEntry {
 							path: path.clone(),
 							previous: attestation.as_ref().map(|old| old.oid.clone()),

@@ -128,18 +128,11 @@ impl Resolver<'_> {
 				),
 			);
 		}
-		let attestation = match (&source.oid, &source.reviewed) {
-			(Some(oid), Some(reviewed)) => Some(Attestation {
-				oid: oid.clone(),
-				reviewed: reviewed.clone(),
-			}),
-			_ => None,
-		};
 		Some(ResolvedSource::Path(ResolvedPath {
 			index,
 			path,
 			exists,
-			attestation,
+			attestation: source.attestation.clone(),
 		}))
 	}
 

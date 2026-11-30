@@ -99,8 +99,9 @@ impl Tree {
 		for write in &plan.writes {
 			let current = self.snapshot.read(&write.path).ok();
 			let oid = current.as_ref().map(|_| self.canonical(&write.path));
-			if write.expected != oid
-				|| write.read_hash != current.as_deref().map(BytesHash::of)
+			if write.precondition.expected() != oid.as_ref()
+				|| write.precondition.read_hash()
+					!= current.as_deref().map(BytesHash::of)
 			{
 				return Err(write.path.clone());
 			}

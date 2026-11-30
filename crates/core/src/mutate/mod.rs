@@ -14,8 +14,9 @@
 //!
 //! - **Expected oids.** Each [`PlannedWrite`](crate::ports::PlannedWrite)
 //!   carries the file's current canonical oid, from
-//!   [`Snapshot::canonical_oids`], or `None` for a file that does not exist
-//!   yet, and each [`PlannedDelete`](crate::ports::PlannedDelete) the
+//!   [`Snapshot::canonical_oids`], or
+//!   [`Precondition::Absent`](crate::ports::Precondition::Absent) for a file
+//!   that does not exist yet, and each [`PlannedDelete`](crate::ports::PlannedDelete) the
 //!   current canonical oid of the file it deletes. A file whose
 //!   [`Canonical`](crate::ports::Canonical) value is not an oid is refused.
 //! - **Bytes read.** Each existing file written or deleted also carries the

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use sha2::{Digest as _, Sha256};
 use source_sentry_core::ports::{
 	BytesHash, Canonical, FirstParent, HashAlgorithm, History as _,
-	PlannedDelete, PlannedWrite, Snapshot as _, WritePlan,
+	PlannedDelete, PlannedWrite, Precondition, Snapshot as _, WritePlan,
 };
 
 use crate::support::{TestRepo, commit_id, object_id, path};
@@ -153,8 +153,10 @@ fn a_write_plan_is_verified_with_sha256_ids() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("docs/notes.md"),
-			expected: Some(expected),
-			read_hash: Some(BytesHash::of(&repo.read("docs/notes.md"))),
+			precondition: Precondition::Present {
+				expected,
+				read_hash: BytesHash::of(&repo.read("docs/notes.md")),
+			},
 			contents: b"rewritten\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -174,8 +176,10 @@ fn deletes_are_verified_with_sha256_ids() {
 	let stale = WritePlan {
 		writes: vec![PlannedWrite {
 			path: path("file.txt"),
-			expected: Some(file.clone()),
-			read_hash: Some(BytesHash::of(b"version 3\n")),
+			precondition: Precondition::Present {
+				expected: file.clone(),
+				read_hash: BytesHash::of(b"version 3\n"),
+			},
 			contents: b"rewritten\n".to_vec(),
 		}],
 		deletes: vec![PlannedDelete {

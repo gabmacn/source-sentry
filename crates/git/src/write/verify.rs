@@ -3,7 +3,9 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use source_sentry_core::ports::{BytesHash, Canonical, RepoPath, WritePlan};
+use source_sentry_core::ports::{
+	BytesHash, Canonical, Precondition, RepoPath, WritePlan,
+};
 
 use super::{
 	ApplyError,
@@ -70,7 +72,7 @@ impl GitRepository {
 				if let (Some(kept), Some(current), Some(expected)) = (
 					original.as_ref(),
 					inspected.original.as_ref(),
-					write.expected.as_ref(),
+					write.precondition.expected(),
 				) && kept.contents != current.contents
 				{
 					return Err(saved_as_same_object(path, expected));
@@ -146,18 +148,21 @@ impl GitRepository {
 				None => None,
 				Some(_) => Some(next_oid(&write.path)?),
 			};
-			if actual != write.expected {
+			if actual.as_ref() != write.precondition.expected() {
 				return Err(ApplyError::Stale {
 					path: write.path.clone(),
-					expected: write.expected.clone(),
+					expected: write.precondition.expected().cloned(),
 					actual,
 				});
 			}
-			if let (Some(original), Some(read), Some(expected)) = (
-				&target.inspected.original,
-				write.read_hash,
-				write.expected.as_ref(),
-			) && BytesHash::of(&original.contents) != read
+			if let (
+				Some(original),
+				Precondition::Present {
+					expected,
+					read_hash,
+				},
+			) = (&target.inspected.original, &write.precondition)
+				&& BytesHash::of(&original.contents) != *read_hash
 			{
 				return Err(saved_as_same_object(&write.path, expected));
 			}

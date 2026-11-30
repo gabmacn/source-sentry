@@ -182,7 +182,10 @@ pub fn diff<S: Snapshot, H: History>(
 			entries,
 			reviewed: claim.declaration.sources.get(source.index).and_then(
 				|source| match source {
-					SourceDecl::Path(source) => source.reviewed.clone(),
+					SourceDecl::Path(source) => source
+						.attestation
+						.as_ref()
+						.map(|attestation| attestation.reviewed.clone()),
 					SourceDecl::Pattern(source) => source.reviewed.clone(),
 				},
 			),

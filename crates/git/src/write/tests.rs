@@ -6,7 +6,7 @@ use std::{
 };
 
 use source_sentry_core::ports::{
-	BytesHash, PlannedDelete, PlannedWrite, Snapshot as _,
+	BytesHash, PlannedDelete, PlannedWrite, Precondition, Snapshot as _,
 };
 use tempfile::TempDir;
 
@@ -128,8 +128,10 @@ fn read_hash(work: &Path, name: &str) -> BytesHash {
 fn rewrite(work: &Path, name: &str, contents: &[u8]) -> PlannedWrite {
 	PlannedWrite {
 		path: RepoPath::new(name).unwrap(),
-		expected: Some(oid(work, name)),
-		read_hash: Some(read_hash(work, name)),
+		precondition: Precondition::Present {
+			expected: oid(work, name),
+			read_hash: read_hash(work, name),
+		},
 		contents: contents.to_vec(),
 	}
 }
@@ -177,8 +179,7 @@ fn apply_after_first_step(
 fn creation() -> PlannedWrite {
 	PlannedWrite {
 		path: RepoPath::new("new.md").unwrap(),
-		expected: None,
-		read_hash: None,
+		precondition: Precondition::Absent,
 		contents: b"planned a\n".to_vec(),
 	}
 }
@@ -277,7 +278,7 @@ fn a_file_saved_after_verification_is_not_overwritten() {
 			actual,
 		}) => {
 			assert_eq!(path, RepoPath::new("b.md").unwrap());
-			assert_eq!(expected, plan.writes[1].expected);
+			assert_eq!(expected, plan.writes[1].precondition.expected().cloned());
 			assert_eq!(actual, Some(oid(&work, "b.md")));
 		}
 		other => panic!("expected a stale plan, got {other:?}"),
@@ -297,8 +298,7 @@ fn a_new_file_saved_after_verification_is_not_overwritten() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: RepoPath::new("new.md").unwrap(),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: b"planned\n".to_vec(),
 		}],
 		deletes: Vec::new(),
@@ -432,8 +432,7 @@ fn a_missing_directory_linked_after_verification_is_refused() {
 	let plan = WritePlan {
 		writes: vec![PlannedWrite {
 			path: RepoPath::new("docs/new.md").unwrap(),
-			expected: None,
-			read_hash: None,
+			precondition: Precondition::Absent,
 			contents: b"new\n".to_vec(),
 		}],
 		deletes: vec![PlannedDelete {
@@ -543,7 +542,7 @@ fn a_save_that_keeps_the_canonical_oid_fails_the_write() {
 		writes: vec![rewrite(&work, "a.md", b"new a\n")],
 		deletes: Vec::new(),
 	};
-	let expected = plan.writes[0].expected.clone().unwrap();
+	let expected = plan.writes[0].precondition.expected().cloned().unwrap();
 	let edited = work.join("a.md");
 	let result = apply_meanwhile(&work, &plan, move || {
 		fs::write(edited, b"a\r\n").unwrap();
@@ -582,7 +581,7 @@ fn a_save_git_stores_as_the_same_object_is_kept() {
 			],
 			deletes: Vec::new(),
 		};
-		let expected = plan.writes[1].expected.clone().unwrap();
+		let expected = plan.writes[1].precondition.expected().cloned().unwrap();
 		let edited = work.join("b.md");
 		let result = apply_meanwhile(&work, &plan, move || {
 			fs::write(edited, saved).unwrap();
@@ -658,7 +657,7 @@ fn a_save_after_the_plan_was_made_is_kept_as_the_same_object() {
 			],
 			deletes: Vec::new(),
 		};
-		let expected = plan.writes[1].expected.clone().unwrap();
+		let expected = plan.writes[1].precondition.expected().cloned().unwrap();
 		fs::write(work.join("b.md"), saved).unwrap();
 
 		let result = GitRepository::open(&work).unwrap().apply(&plan);
@@ -750,7 +749,7 @@ fn a_plan_made_after_an_earlier_write_applies() {
 		repository(&[(".gitattributes", b"*.md text=auto\n"), ("a.md", b"a\n")]);
 	fs::write(work.join("a.md"), b"a\r\n").unwrap();
 	let early = rewrite(&work, "a.md", b"second\n");
-	let expected = early.expected.clone().unwrap();
+	let expected = early.precondition.expected().cloned().unwrap();
 	let first = WritePlan {
 		writes: vec![rewrite(&work, "a.md", b"a\n")],
 		deletes: Vec::new(),

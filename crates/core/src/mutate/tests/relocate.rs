@@ -93,7 +93,7 @@ fn on_file_to_a_lockfile_and_back() {
 			.writes
 			.iter()
 			.find(|write| write.path == path(file))
-			.map(|write| write.read_hash)
+			.map(|write| write.precondition.read_hash())
 	};
 	assert_eq!(read("docs/source-sentry.lock"), Some(None));
 	assert_eq!(

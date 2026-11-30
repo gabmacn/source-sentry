@@ -7,7 +7,7 @@ use crate::mutate::Registered;
 use crate::mutate::{
 	Candidates, InitRequest, MutateError, Placement, init, init_preview,
 };
-use crate::ports::PlannedWrite;
+use crate::ports::{PlannedWrite, Precondition};
 
 /// A repository whose `docs` is a root by config, with two unclaimed
 /// documents and one on-file document, and a file outside every root.
@@ -62,7 +62,7 @@ fn every_candidate_is_registered_unattested() {
 		panic!("expected one lockfile");
 	};
 	assert_eq!(write.path, path("docs/source-sentry.lock"));
-	assert_eq!(write.expected, None);
+	assert_eq!(write.precondition, Precondition::Absent);
 	assert_eq!(planned.summary.registered.len(), 2);
 	assert!(
 		planned

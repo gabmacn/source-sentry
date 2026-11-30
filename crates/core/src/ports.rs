@@ -250,16 +250,50 @@ pub struct PlannedDelete {
 pub struct PlannedWrite {
 	/// The file to write: a lockfile, or a document whose frontmatter changes.
 	pub path: RepoPath,
-	/// The canonical oid the file must still have when the plan is applied, or `None` when the file
-	/// must not exist yet. A mismatch aborts the whole plan.
-	pub expected: Option<ObjectId>,
-	/// The hash of the exact bytes the planner read from the file and
-	/// computed `contents` from, or `None` for a file that must not exist
-	/// yet. A file whose bytes no longer have this hash aborts the whole plan,
-	/// even when it still has the `expected` oid.
-	pub read_hash: Option<BytesHash>,
+	/// What the file must be when the plan is applied. A mismatch aborts the
+	/// whole plan.
+	pub precondition: Precondition,
 	/// The file's new contents.
 	pub contents: Vec<u8>,
+}
+
+/// What a [`PlannedWrite`] requires of its file when the plan is applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Precondition {
+	/// The file must not exist yet.
+	Absent,
+	/// The file must still be the one the planner read.
+	Present {
+		/// The canonical oid the file must still have.
+		expected: ObjectId,
+		/// The hash of the exact bytes the planner read from the file and
+		/// computed the new contents from. A file whose bytes no longer have
+		/// this hash aborts the whole plan, even when it still has the
+		/// `expected` oid.
+		read_hash: BytesHash,
+	},
+}
+
+impl Precondition {
+	/// The canonical oid the file must still have, or `None` when it must not
+	/// exist yet.
+	#[must_use]
+	pub fn expected(&self) -> Option<&ObjectId> {
+		match self {
+			Self::Absent => None,
+			Self::Present { expected, .. } => Some(expected),
+		}
+	}
+
+	/// The hash of the bytes the planner read from the file, or `None` when
+	/// it must not exist yet.
+	#[must_use]
+	pub fn read_hash(&self) -> Option<BytesHash> {
+		match self {
+			Self::Absent => None,
+			Self::Present { read_hash, .. } => Some(*read_hash),
+		}
+	}
 }
 
 /// The SHA-256 hash of a file's exact bytes, before any conversion git

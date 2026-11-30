@@ -1014,9 +1014,8 @@ pub(super) fn sources<S: Snapshot>(
 					});
 				}
 				declared.push(SourceDecl::Path(PathSource {
-					oid: None,
 					path: source.clone(),
-					reviewed: None,
+					attestation: None,
 				}));
 			}
 			SourceSpec::Pattern(pattern) => {

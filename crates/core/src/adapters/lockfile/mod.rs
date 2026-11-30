@@ -226,8 +226,8 @@ impl LocalLockfile {
 					at: at.to_string(),
 					error,
 				})?;
-			let declaration = Declaration::from(declaration);
-			validate(&declaration, Scope::Local(project, &path), &at)?;
+			let declaration =
+				declaration.validate(Scope::Local(project, &path), &at)?;
 			lockfile.documents.insert(path, declaration);
 		}
 		for (key, retired) in raw.retired {
@@ -356,8 +356,7 @@ impl RemoteLockfile {
 		for (key, declaration) in raw.documents {
 			let at = FieldPath::root("documents").entry(&key);
 			let identity = remote_key(&key, &at)?;
-			let declaration = Declaration::from(declaration);
-			validate(&declaration, Scope::Remote(project), &at)?;
+			let declaration = declaration.validate(Scope::Remote(project), &at)?;
 			lockfile.documents.insert(identity, declaration);
 		}
 		for (key, retired) in raw.retired {

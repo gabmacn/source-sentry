@@ -12,6 +12,7 @@ use crate::model::{
 use crate::mutate::{
 	MutateError, Placement, SourceSpec, Target, TrackRequest, track,
 };
+use crate::ports::Precondition;
 
 /// A registration of `document` at `target` with `sources`.
 fn request(
@@ -98,9 +99,8 @@ fn a_pattern_matching_only_lockfiles_is_empty() {
 /// The unattested declaration of `/src/a.rs`.
 fn unattested() -> Vec<SourceDecl> {
 	vec![SourceDecl::Path(PathSource {
-		oid: None,
 		path: "/src/a.rs".to_owned(),
-		reviewed: None,
+		attestation: None,
 	})]
 }
 
@@ -200,7 +200,7 @@ fn without_a_lockfile_one_is_created_beside_the_document() {
 		panic!("expected one write");
 	};
 	assert_eq!(write.path, path("docs/source-sentry.lock"));
-	assert_eq!(write.expected, None);
+	assert_eq!(write.precondition, Precondition::Absent);
 	let after = tree.apply(&planned.plan);
 	after.assert_clean();
 	assert_eq!(
