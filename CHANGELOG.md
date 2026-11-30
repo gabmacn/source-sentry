@@ -64,6 +64,10 @@ that version's section, so a release cannot be made without one.
   becomes `reviewer_names`, which returns the configured names as git
   reads them, and `CommandStyle` and `set_command_style` are gone: advice
   to run a git command is carried as data, and the caller writes it.
+- Reports of the `source-sentry-core` crate say which of their fields hold
+  paths through a `report::Rebase` trait, which every report type
+  implements field by field; `to_project_json` requires it.
+  `ImpactReport` now serializes its documents with plain `Serialize` too.
 
 ### Fixed
 
