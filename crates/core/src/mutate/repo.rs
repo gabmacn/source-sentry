@@ -7,10 +7,12 @@ use std::fmt;
 
 use super::{MutateError, RenderContext};
 use crate::claims::{
-	Claim, DiagnosticKind, Inventory, LockfileKind, Mode, SeriesMembers,
+	Claim, DiagnosticKind, FRONTMATTER_FIELD, Inventory, Location, LockfileKind,
+	Mode, SeriesMembers, entry_field,
 };
 use crate::model::{
-	DocumentId, Lifecycle, ObjectId, RecordedPaths, RepoPath, is_owner_name,
+	DocumentId, Lifecycle, ObjectId, RecordedPaths, RemoteIdentity, RepoPath,
+	is_owner_name,
 };
 use crate::ports::{BackendError, BackendErrorKind, Canonical, Snapshot};
 use crate::{DIR_NAME, LOCKFILE_NAME, REMOTES_DIR_NAME};
@@ -82,6 +84,142 @@ impl Placement {
 impl fmt::Display for Placement {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		self.display(&RecordedPaths).fmt(formatter)
+	}
+}
+
+/// A document with where its declaration lives, in the combinations that
+/// exist: a local document on file or in a local lockfile, and a remote
+/// document in an owner lockfile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Placed {
+	/// A local document whose declaration is in its own frontmatter.
+	OnFile(RepoPath),
+	/// A document whose declaration is an entry of a lockfile.
+	Lockfile(LockfileEntry),
+}
+
+/// A document's entry in a lockfile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LockfileEntry {
+	/// A local document in the local lockfile of `directory`.
+	Local {
+		/// The document.
+		path: RepoPath,
+		/// The directory that holds the lockfile.
+		directory: RepoPath,
+	},
+	/// A remote document in the owner lockfile of `owner` in `project`.
+	Remote {
+		/// The document.
+		identity: RemoteIdentity,
+		/// The project whose remotes directory holds the owner.
+		project: RepoPath,
+		/// The owner, which names the lockfile.
+		owner: String,
+	},
+}
+
+impl Placed {
+	/// `document` at `placement`.
+	///
+	/// # Errors
+	///
+	/// Fails with [`MutateError::TargetMismatch`] when the placement does
+	/// not fit the document's kind.
+	pub(super) fn new(
+		document: &DocumentId,
+		placement: Placement,
+	) -> Result<Self, MutateError> {
+		match (document, placement) {
+			(DocumentId::Local(path), Placement::OnFile) => {
+				Ok(Self::OnFile(path.clone()))
+			}
+			(DocumentId::Local(path), Placement::Lockfile { directory }) => {
+				Ok(Self::Lockfile(LockfileEntry::Local {
+					path: path.clone(),
+					directory,
+				}))
+			}
+			(DocumentId::Remote(identity), Placement::Remote { project, owner }) => {
+				Ok(Self::Lockfile(LockfileEntry::Remote {
+					identity: identity.clone(),
+					project,
+					owner,
+				}))
+			}
+			(document, placement) => Err(MutateError::TargetMismatch {
+				document: document.clone(),
+				target: (&placement).into(),
+			}),
+		}
+	}
+
+	/// `claim`'s document where its declaration lives.
+	///
+	/// # Errors
+	///
+	/// Fails as [`Placed::new`] does, which discovery never lets happen.
+	pub(super) fn of(claim: &Claim) -> Result<Self, MutateError> {
+		Self::new(&claim.document, Placement::of(claim))
+	}
+
+	/// The document.
+	pub(super) fn document(&self) -> DocumentId {
+		match self {
+			Self::OnFile(path)
+			| Self::Lockfile(LockfileEntry::Local { path, .. }) => {
+				DocumentId::Local(path.clone())
+			}
+			Self::Lockfile(LockfileEntry::Remote { identity, .. }) => {
+				DocumentId::Remote(identity.clone())
+			}
+		}
+	}
+
+	/// Where the declaration lives.
+	pub(super) fn placement(&self) -> Placement {
+		match self {
+			Self::OnFile(_) => Placement::OnFile,
+			Self::Lockfile(LockfileEntry::Local { directory, .. }) => {
+				Placement::Lockfile {
+					directory: directory.clone(),
+				}
+			}
+			Self::Lockfile(LockfileEntry::Remote { project, owner, .. }) => {
+				Placement::Remote {
+					project: project.clone(),
+					owner: owner.clone(),
+				}
+			}
+		}
+	}
+
+	/// The file and field where the declaration lives.
+	///
+	/// # Errors
+	///
+	/// Fails with [`MutateError::InvalidOwnerName`].
+	pub(super) fn location(&self) -> Result<Location, MutateError> {
+		match self {
+			Self::OnFile(path) => {
+				Ok(Location::field(path.clone(), FRONTMATTER_FIELD))
+			}
+			Self::Lockfile(LockfileEntry::Local { path, directory }) => {
+				let key = path.strip_prefix(directory).unwrap_or(path.as_str());
+				Ok(Location::field(
+					lockfile_path(directory),
+					entry_field("documents", key),
+				))
+			}
+			Self::Lockfile(LockfileEntry::Remote {
+				identity,
+				project,
+				owner,
+			}) => Ok(Location::field(
+				remote_lockfile_path(project, owner)?,
+				entry_field("documents", &identity.to_string()),
+			)),
+		}
 	}
 }
 

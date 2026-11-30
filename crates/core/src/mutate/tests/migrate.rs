@@ -75,3 +75,18 @@ fn an_unreadable_schema_is_refused() {
 		"{error:?}"
 	);
 }
+
+/// An owner lockfile whose name breaks the owner-name rule is refused, as
+/// discovery refuses it, rather than reported current.
+#[test]
+fn an_owner_lockfile_with_an_invalid_name_is_refused() {
+	for owner in ["legal team", "team@other", ".hidden"] {
+		let file = format!(".source-sentry/remotes/{owner}.lock");
+		let tree = Tree::new(&[(REPOSITORY, BASE), (&file, &lockfile(&[], &[]))]);
+		let error = migrate(&tree.snapshot, &tree.inventory).unwrap_err();
+		assert!(
+			matches!(&error, MutateError::InvalidOwnerName { owner: found } if found == owner),
+			"{owner}: {error:?}"
+		);
+	}
+}

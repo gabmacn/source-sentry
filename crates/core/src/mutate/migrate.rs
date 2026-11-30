@@ -14,7 +14,7 @@ use super::{MutateError, Planned};
 use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile, SCHEMA};
 use crate::claims::{Inventory, LockfileKind};
 use crate::config::project_of;
-use crate::model::RepoPath;
+use crate::model::{RepoPath, is_owner_name};
 use crate::ports::{Snapshot, WritePlan};
 
 /// Every lockfile's schema.
@@ -44,15 +44,26 @@ pub struct LockfileSchema {
 ///
 /// Refuses a lockfile that is not JSON or has no whole-number `schema`
 /// ([`MutateError::UnreadableSchema`]), a schema that this version cannot
-/// migrate ([`MutateError::UnknownSchema`]), and a current lockfile that
-/// the adapters refuse ([`MutateError::InvalidLockfile`]). Fails when the
-/// backend cannot read a lockfile.
+/// migrate ([`MutateError::UnknownSchema`]), a current lockfile that the
+/// adapters refuse ([`MutateError::InvalidLockfile`]), and an owner lockfile
+/// whose name is not a valid owner name ([`MutateError::InvalidOwnerName`]),
+/// which discovery refuses too. Fails when the backend cannot read a
+/// lockfile.
 pub fn migrate<S: Snapshot>(
 	snapshot: &S,
 	inventory: &Inventory,
 ) -> Result<Planned<SchemaReport>, MutateError> {
 	let mut lockfiles = Vec::with_capacity(inventory.lockfiles.len());
 	for lockfile in &inventory.lockfiles {
+		// Discovery refuses such an owner lockfile without reading it.
+		if let LockfileKind::Remote { owner } = &lockfile.kind
+			&& !is_owner_name(owner)
+		{
+			return Err(MutateError::InvalidOwnerName {
+				owner: owner.clone(),
+			});
+		}
+
 		let bytes = snapshot.read(&lockfile.path)?;
 		let schema = schema_of(&lockfile.path, &bytes)?;
 		// Schema 1 is the first, so there is no older schema to migrate from,

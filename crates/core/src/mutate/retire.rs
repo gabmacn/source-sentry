@@ -4,7 +4,8 @@ use jiff::Timestamp;
 
 use super::edits::Edits;
 use super::repo::{
-	Placement, Repo, checked_reviewer, lockfile_path, remote_lockfile_path,
+	LockfileEntry, Placed, Repo, checked_reviewer, lockfile_path,
+	remote_lockfile_path,
 };
 use super::verify::verify;
 use super::{MutateError, Planned};
@@ -76,12 +77,11 @@ pub fn retire<S: Snapshot>(
 	let repo = Repo::new(snapshot, inventory)?;
 	let by = checked_reviewer(request.by.as_deref())?;
 	let claim = repo.claim(&request.document)?;
-	let placement = Placement::of(claim);
-	if placement == Placement::OnFile {
+	let Placed::Lockfile(entry) = Placed::of(claim)? else {
 		return Err(MutateError::OnFileRetire {
 			document: claim.document.clone(),
 		});
-	}
+	};
 	repo.refuse_errors(&claim.document, TOLERATED)?;
 	if let DocumentId::Local(path) = &claim.document
 		&& let Some(series) = repo.living_head(path)
@@ -99,8 +99,8 @@ pub fn retire<S: Snapshot>(
 	};
 
 	let mut edits = Edits::default();
-	let lockfile = match (&claim.document, &placement) {
-		(DocumentId::Local(path), Placement::Lockfile { directory }) => {
+	let lockfile = match &entry {
+		LockfileEntry::Local { path, directory } => {
 			let lockfile = edits.local(&repo, directory)?;
 			lockfile.documents.remove(path);
 			insert_tombstone(
@@ -109,7 +109,11 @@ pub fn retire<S: Snapshot>(
 			);
 			lockfile_path(directory)
 		}
-		(DocumentId::Remote(identity), Placement::Remote { project, owner }) => {
+		LockfileEntry::Remote {
+			identity,
+			project,
+			owner,
+		} => {
 			let lockfile = edits.remote(&repo, project, owner)?;
 			lockfile.documents.remove(identity);
 			insert_tombstone(
@@ -117,12 +121,6 @@ pub fn retire<S: Snapshot>(
 				tombstone.clone(),
 			);
 			remote_lockfile_path(project, owner)?
-		}
-		(document, placement) => {
-			return Err(MutateError::TargetMismatch {
-				document: document.clone(),
-				target: placement.into(),
-			});
 		}
 	};
 	let plan = edits.finish(&repo)?;

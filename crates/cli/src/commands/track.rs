@@ -117,29 +117,29 @@ fn register_request(
 		));
 	};
 	let target = if args.on_file {
-		Target::OnFile
+		Some(Target::OnFile)
 	} else if let Some(directory) = &args.lockfile {
-		Target::Lockfile {
+		Some(Target::Lockfile {
 			directory: directory
 				.as_deref()
 				.map(|directory| workspace.repo_path(directory))
 				.transpose()?,
-		}
+		})
 	} else if let Some(owner) = &args.remote {
-		Target::Remote {
+		Some(Target::Remote {
 			project: source_sentry_core::config::project_of(
 				&workspace.projects,
 				&workspace.scope,
 			),
 			owner: owner.clone(),
-		}
+		})
 	} else if let DocumentArg::Remote(identity) = document {
 		return Err(Failure::usage(format!(
 			"`{identity}` is a remote document: name its owner with --remote <owner>"
 		)));
 	} else {
 		// The nearest lockfile, or a new one in the document's directory.
-		Target::Lockfile { directory: None }
+		None
 	};
 	let document = workspace.document(document)?;
 	let sources = args
@@ -150,9 +150,6 @@ fn register_request(
 	Ok(TrackRequest {
 		document,
 		target,
-		placement_named: args.on_file
-			|| args.lockfile.is_some()
-			|| args.remote.is_some(),
 		sources,
 		classes: args.classes.clone(),
 		owners: args.owners.clone(),

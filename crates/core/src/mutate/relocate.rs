@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::edits::Edits;
-use super::repo::{Placement, Repo, remote_lockfile_path};
+use super::repo::{
+	LockfileEntry, Placed, Placement, Repo, remote_lockfile_path,
+};
 use super::track::{
-	CarriedTombstone, Target, location, lockfile_directory, on_file_allowed,
+	CarriedTombstone, Target, lockfile_directory, on_file_allowed,
 	prepare_lockfile, rediscovered,
 };
 use super::verify::verify;
@@ -204,7 +206,7 @@ pub fn track_from<S: Snapshot>(
 	let plan = edits.finish(&repo)?;
 	let after = verify(&repo, &plan)?;
 	for (one, target) in moved.iter().zip(&targets) {
-		rediscovered(&after, &one.document, target, &one.to)?;
+		rediscovered(&after, target, &one.to)?;
 	}
 	Ok(Planned {
 		plan,
@@ -249,9 +251,9 @@ impl<S: Snapshot> Step<'_, '_, S> {
 		&mut self,
 		document: &DocumentId,
 		request: &TrackFromRequest,
-	) -> Result<(Moved, Placement), MutateError> {
+	) -> Result<(Moved, Placed), MutateError> {
 		let claim = origin(self.repo, document, &request.from)?;
-		let actual = Placement::of(claim);
+		let actual = Placed::of(claim)?;
 		self.repo.refuse_errors(document, TOLERATED)?;
 		let project_before = crate::config::project_of(
 			&self.repo.inventory.projects,
@@ -274,34 +276,35 @@ impl<S: Snapshot> Step<'_, '_, S> {
 		if target == actual {
 			return Err(MutateError::SamePlacement {
 				document: document.clone(),
-				placement: actual,
+				placement: actual.placement(),
 			});
 		}
-		let to = location(document, &target)?;
+		let to = target.location()?;
 		let (declaration, sources) =
 			rebase_claim(claim, &project_before, &project_after)?;
 		let mut settings = super::settings::preview(
 			super::settings::effective(
 				self.configs,
-				document,
 				&actual,
 				&claim.declaration,
 				&claim.location(),
 			),
 			super::settings::effective(
 				&destination_configs,
-				document,
 				&target,
 				&declaration,
 				&to,
 			),
 		);
 		settings.configuration = super::settings::configuration_changes(
-			(self.configs, document, &actual),
-			(&destination_configs, document, &target),
+			(self.configs, &actual),
+			(&destination_configs, &target),
 		)?;
-		if let (DocumentId::Remote(identity), Placement::Remote { project, owner }) =
-			(document, &target)
+		if let Placed::Lockfile(LockfileEntry::Remote {
+			identity,
+			project,
+			owner,
+		}) = &target
 			&& self
 				.edits
 				.remote(self.repo, project, owner)?
@@ -314,10 +317,8 @@ impl<S: Snapshot> Step<'_, '_, S> {
 			});
 		}
 		self.edits.set(self.repo, claim, None)?;
-		self.carry_own_tombstones(document, &actual, &target)?;
-		self
-			.edits
-			.place(self.repo, document, &target, Some(declaration))?;
+		self.carry_own_tombstones(&actual, &target)?;
+		self.edits.place(self.repo, &target, Some(declaration))?;
 		Ok((
 			Moved {
 				project_before,
@@ -340,7 +341,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 		claim: &Claim,
 		to: &Target,
 		configs: &ConfigSet,
-	) -> Result<(Placement, bool), MutateError> {
+	) -> Result<(Placed, bool), MutateError> {
 		match (&claim.document, to) {
 			(DocumentId::Local(path), Target::OnFile) => {
 				if claim.is_sealed() {
@@ -352,7 +353,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 					return Err(MutateError::DocumentNotFound { path: path.clone() });
 				}
 				on_file_allowed(self.repo, configs, path)?;
-				Ok((Placement::OnFile, false))
+				Ok((Placed::OnFile(path.clone()), false))
 			}
 			(DocumentId::Local(path), Target::Lockfile { directory }) => {
 				let directory =
@@ -365,17 +366,20 @@ impl<S: Snapshot> Step<'_, '_, S> {
 					self.moving,
 					self.carried,
 				)?;
-				Ok((Placement::Lockfile { directory }, created))
+				let entry = LockfileEntry::Local {
+					path: path.clone(),
+					directory,
+				};
+				Ok((Placed::Lockfile(entry), created))
 			}
-			(DocumentId::Remote(_), Target::Remote { project, owner }) => {
+			(DocumentId::Remote(identity), Target::Remote { project, owner }) => {
 				let path = remote_lockfile_path(project, owner)?;
-				Ok((
-					Placement::Remote {
-						project: project.clone(),
-						owner: owner.clone(),
-					},
-					!self.repo.tracked.contains(&path),
-				))
+				let entry = LockfileEntry::Remote {
+					identity: identity.clone(),
+					project: project.clone(),
+					owner: owner.clone(),
+				};
+				Ok((Placed::Lockfile(entry), !self.repo.tracked.contains(&path)))
 			}
 			(document, target) => Err(MutateError::TargetMismatch {
 				document: document.clone(),
@@ -389,25 +393,26 @@ impl<S: Snapshot> Step<'_, '_, S> {
 	/// from on-file, leaves tombstones where they are.
 	fn carry_own_tombstones(
 		&mut self,
-		document: &DocumentId,
-		from: &Placement,
-		to: &Placement,
+		from: &Placed,
+		to: &Placed,
 	) -> Result<(), MutateError> {
 		let carried = CarriedTombstone {
-			document: document.clone(),
-			from: location(document, from)?.file,
-			to: location(document, to)?.file,
+			document: from.document(),
+			from: from.location()?.file,
+			to: to.location()?.file,
 		};
 		let conflict = |carried: CarriedTombstone| MutateError::TombstoneConflict {
 			document: carried.document,
 			from: carried.from,
 			to: carried.to,
 		};
-		match (document, from, to) {
+		match (from, to) {
 			(
-				DocumentId::Local(path),
-				Placement::Lockfile { directory: old },
-				Placement::Lockfile { directory: new },
+				Placed::Lockfile(LockfileEntry::Local {
+					path,
+					directory: old,
+				}),
+				Placed::Lockfile(LockfileEntry::Local { directory: new, .. }),
 			) => {
 				let Some(tombstones) =
 					self.edits.local(self.repo, old)?.retired.remove(path)
@@ -421,15 +426,16 @@ impl<S: Snapshot> Step<'_, '_, S> {
 				target.retired.insert(path.clone(), tombstones);
 			}
 			(
-				DocumentId::Remote(identity),
-				Placement::Remote {
+				Placed::Lockfile(LockfileEntry::Remote {
+					identity,
 					project: old_project,
 					owner: old,
-				},
-				Placement::Remote {
+				}),
+				Placed::Lockfile(LockfileEntry::Remote {
 					project: new_project,
 					owner: new,
-				},
+					..
+				}),
 			) => {
 				let Some(tombstones) = self
 					.edits

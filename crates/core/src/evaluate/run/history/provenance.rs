@@ -66,31 +66,56 @@ pub(super) struct Provenance {
 	document: DocumentId,
 	/// The sites for that identity, nearest lockfiles first.
 	sites: Vec<Site>,
-	/// Explicit rename boundaries, oldest first.
-	links: Vec<Link>,
 	/// Known projects used to read each historical site's rooted spellings.
 	projects: std::collections::BTreeSet<RepoPath>,
-	/// Whether a live or historical declaration supplied the chain already.
-	adopted: bool,
-	/// Whether the original query's batched blobs still apply.
-	original: bool,
+	/// The rename chain, and how far the walk has followed it.
+	chain: Chain,
+}
+
+/// A walk's rename chain. Crossing a boundary needs a link, so a walk that
+/// knows no chain is still at the query's own identity.
+enum Chain {
+	/// No live or historical declaration has supplied a chain yet. The walk
+	/// is at the query's own identity.
+	Unknown,
+	/// The chain's boundaries, oldest first. The walk is still at the
+	/// query's own identity, so its batched blobs still apply.
+	Original(Vec<Link>),
+	/// The boundaries still ahead, oldest first, after the walk crossed at
+	/// least one to a former identity.
+	Crossed(Vec<Link>),
+}
+
+impl Chain {
+	/// The boundaries still ahead, oldest first.
+	fn links(&self) -> &[Link] {
+		match self {
+			Self::Unknown => &[],
+			Self::Original(links) | Self::Crossed(links) => links,
+		}
+	}
 }
 
 impl Provenance {
 	/// Starts with the live chain, or learns a retired document's chain when
 	/// its former live declaration first appears during the walk.
 	pub(super) fn new(query: &Query) -> Result<Self, BackendError> {
+		let chain = if query.renamed.is_empty() {
+			Chain::Unknown
+		} else {
+			Chain::Original(
+				query
+					.renamed
+					.iter()
+					.map(|rename| Link::new(&query.project, rename))
+					.collect::<Result<_, _>>()?,
+			)
+		};
 		Ok(Self {
 			document: query.document.clone(),
 			sites: query.sites.clone(),
-			links: query
-				.renamed
-				.iter()
-				.map(|rename| Link::new(&query.project, rename))
-				.collect::<Result<_, _>>()?,
 			projects: query.projects.clone(),
-			adopted: !query.renamed.is_empty(),
-			original: true,
+			chain,
 		})
 	}
 
@@ -106,7 +131,7 @@ impl Provenance {
 
 	/// Whether the query's original batched blob view can be used.
 	pub(super) fn original(&self) -> bool {
-		self.original
+		!matches!(self.chain, Chain::Crossed(_))
 	}
 
 	/// The former identity's declaring paths for an additional batched read.
@@ -129,28 +154,38 @@ impl Provenance {
 		// Learn a chain only where this query actually names that live marker.
 		let live =
 			evidence.live_occurrences > 0 && evidence.occurrences == required;
-		if !self.adopted && !recorded.is_empty() && (obligation || live) {
-			self.links = evidence
-				.markers
-				.iter()
-				.map(|link| Link {
-					from: link.from.clone(),
-					at: link.at,
-					by: link.by.clone(),
-				})
-				.collect();
-			self.adopted = true;
+		if matches!(self.chain, Chain::Unknown)
+			&& !recorded.is_empty()
+			&& (obligation || live)
+		{
+			self.chain = Chain::Original(
+				evidence
+					.markers
+					.iter()
+					.map(|link| Link {
+						from: link.from.clone(),
+						at: link.at,
+						by: link.by.clone(),
+					})
+					.collect(),
+			);
 			return Ok(false);
 		}
-		if evidence.unreadable || recorded.starts_with(&self.links) {
+		if evidence.unreadable || recorded.starts_with(self.chain.links()) {
 			return Ok(false);
 		}
-		let Some(link) = self.links.pop() else {
+
+		let (Chain::Original(links) | Chain::Crossed(links)) = &mut self.chain
+		else {
 			return Ok(false);
 		};
+		let Some(link) = links.pop() else {
+			return Ok(false);
+		};
+		self.chain = Chain::Crossed(std::mem::take(links));
+
 		let path = link.from;
 		self.document = DocumentId::Local(path.clone());
-		self.original = false;
 		self.sites = vec![Site {
 			project: crate::config::project_of(&self.projects, &path),
 			path: path.clone(),

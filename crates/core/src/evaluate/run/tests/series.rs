@@ -222,6 +222,36 @@ fn series_cadence_gives_overdue_and_missed() {
 	);
 }
 
+/// A series without a cadence has no cadence, and one with a cadence lists
+/// its completions.
+#[test]
+fn only_a_series_with_a_cadence_has_one() {
+	let repo = Repo::new(&[
+		(REPOSITORY, &config(MONTHLY)),
+		("audits/audit-1.md", "audit 1"),
+		(
+			AUDITS_LOCK,
+			&lockfile(&json!({"audit-1.md": {"seal": seal("audit 1")}})),
+		),
+		("proposals/v1.md", "v1"),
+		(
+			PROPOSALS_LOCK,
+			&lockfile(&json!({"v1.md": {"reviewed": review()}})),
+		),
+	]);
+	let evaluation = repo.evaluate(day(1), None);
+	assert_clean(&evaluation);
+
+	let audits = series(&evaluation, "audits");
+	let cadence = audits.series().unwrap().cadence.as_ref().unwrap();
+	assert_eq!(cadence.completions.len(), 1);
+	assert!(cadence.status.is_some());
+
+	let proposals = series(&evaluation, "proposals");
+	assert_eq!(proposals.series().unwrap().cadence, None);
+	assert_eq!(proposals.deadline, None);
+}
+
 #[test]
 fn a_tombstones_completion_clock_error_points_at_its_marker_line() {
 	for (lifecycle, marker, value) in [

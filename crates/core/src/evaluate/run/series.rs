@@ -34,16 +34,29 @@ pub(super) struct SeriesPlan<'a> {
 	scoped: Vec<Resolved<Rule>>,
 	/// Where the cadence is written, for diagnostics.
 	cadence_field: String,
-	/// The validated schedule, when the series has a valid cadence.
-	schedule: Option<EffectiveSchedule>,
-	/// Whether the effective schedule has a cadence, valid or not.
-	has_cadence: bool,
+	/// The series' cadence, with its pending completions.
+	cadence: PlannedCadence,
 	head: Option<RepoPath>,
 	/// The members that carry `awaiting-seal` when claimed and unsealed.
 	awaiting: Vec<RepoPath>,
-	/// Each member that may have completed, with its pending clock and where
-	/// its seal or `completed` is written.
-	completions: Vec<(RepoPath, Slot, Location)>,
+}
+
+/// A series' cadence, as planned.
+enum PlannedCadence {
+	/// The effective schedule has no cadence.
+	None,
+	/// The cadence is invalid, which was reported where it is written.
+	Invalid,
+	/// A valid cadence.
+	Valid {
+		/// Whole days a window may lag behind its due date.
+		grace: u32,
+		/// The validated cadence.
+		recurrence: Box<Recurrence>,
+		/// Each member that may have completed, with its pending clock and
+		/// where its seal or `completed` is written.
+		completions: Vec<(RepoPath, Slot, Location)>,
+	},
 }
 
 /// Plans `members`: its settings, its head and the members awaiting a seal,
@@ -62,12 +75,12 @@ pub(super) fn plan<'a>(
 	} else {
 		"schedule.cadence".to_owned()
 	};
-	let has_cadence = settings.cadence.value.is_some();
-	let schedule = if has_cadence {
-		scopes.schedule(&settings)
-	} else {
-		None
-	};
+	// `None` without a cadence, and `Some(None)` for an invalid one.
+	let schedule = settings
+		.cadence
+		.value
+		.is_some()
+		.then(|| scopes.schedule(&settings));
 
 	let mut head = None;
 	let awaiting: Vec<RepoPath> = match series.lifecycle {
@@ -91,31 +104,44 @@ pub(super) fn plan<'a>(
 			.collect(),
 	};
 
-	let mut completions = Vec::new();
-	if schedule.is_some() {
-		for member in &members.members {
-			for (query, location) in
-				completion_queries(series.lifecycle, &member.path, inventory, scopes)
-			{
-				completions.push((
-					member.path.clone(),
-					requests.start(query),
-					location,
-				));
+	let cadence = match schedule {
+		None => PlannedCadence::None,
+		Some(Some(EffectiveSchedule {
+			grace,
+			cadence: Some(recurrence),
+		})) => {
+			let mut completions = Vec::new();
+			for member in &members.members {
+				for (query, location) in
+					completion_queries(series.lifecycle, &member.path, inventory, scopes)
+				{
+					completions.push((
+						member.path.clone(),
+						requests.start(query),
+						location,
+					));
+				}
+			}
+			PlannedCadence::Valid {
+				grace,
+				recurrence: Box::new(recurrence),
+				completions,
 			}
 		}
-	}
+		// A schedule resolved from a cadence always has one.
+		Some(None | Some(EffectiveSchedule { cadence: None, .. })) => {
+			PlannedCadence::Invalid
+		}
+	};
 
 	SeriesPlan {
 		members,
 		settings,
 		scoped: rules,
 		cadence_field,
-		schedule,
-		has_cadence,
+		cadence,
 		head,
 		awaiting,
-		completions,
 	}
 }
 
@@ -322,26 +348,26 @@ pub(super) fn finish(
 		settings,
 		scoped: rules,
 		cadence_field,
-		schedule,
-		has_cadence,
+		cadence,
 		head,
-		completions,
 		..
 	} = plan;
 	let mut facts = BTreeSet::new();
 	let mut deadline = None;
-	let cadence = has_cadence.then(|| {
-		let completions = dated(completions, answers, diagnostics);
-		let status = match (&schedule, zone) {
-			(
-				Some(EffectiveSchedule {
-					grace,
-					cadence: Some(recurrence),
-				}),
-				Some(zone),
-			) => {
-				let evaluated = windows(recurrence, *grace, zone, &completions, at);
-				match evaluated {
+	let cadence = match cadence {
+		PlannedCadence::None => None,
+		PlannedCadence::Invalid => Some(SeriesCadence {
+			completions: Vec::new(),
+			status: None,
+		}),
+		PlannedCadence::Valid {
+			grace,
+			recurrence,
+			completions,
+		} => {
+			let completions = dated(completions, answers, diagnostics);
+			let status = zone.and_then(|zone| {
+				match windows(&recurrence, grace, zone, &completions, at) {
 					Ok((status, next)) => {
 						deadline = next;
 						Some(status)
@@ -356,27 +382,26 @@ pub(super) fn finish(
 						None
 					}
 				}
+			});
+			if let Some(status) = &status {
+				if status.overdue {
+					facts.extend([Fact::Due, Fact::Overdue]);
+				}
+				// The open window's last day: the series is due before it is
+				// overdue.
+				if deadline.is_some_and(|deadline: Deadline| deadline.is_due(at)) {
+					facts.insert(Fact::Due);
+				}
+				if !status.missed.is_empty() {
+					facts.insert(Fact::Missed);
+				}
 			}
-			_ => None,
-		};
-		if let Some(status) = &status {
-			if status.overdue {
-				facts.extend([Fact::Due, Fact::Overdue]);
-			}
-			// The open window's last day: the series is due before it is
-			// overdue.
-			if deadline.is_some_and(|deadline: Deadline| deadline.is_due(at)) {
-				facts.insert(Fact::Due);
-			}
-			if !status.missed.is_empty() {
-				facts.insert(Fact::Missed);
-			}
+			Some(SeriesCadence {
+				completions,
+				status,
+			})
 		}
-		SeriesCadence {
-			completions,
-			status,
-		}
-	});
+	};
 	Subject {
 		kind: SubjectKind::Series(SeriesSubject {
 			series: members.series.clone(),

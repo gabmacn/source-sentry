@@ -113,8 +113,7 @@ fn fixture(lifecycle: &str, on_file: bool) -> Tree {
 fn request(file: &str) -> TrackRequest {
 	TrackRequest {
 		document: local(file),
-		target: Target::Lockfile { directory: None },
-		placement_named: false,
+		target: None,
 		sources: vec![],
 		classes: vec![],
 		owners: vec![],
@@ -427,7 +426,7 @@ fn no_predecessor_keeps_registration_unchanged() {
 	let tree =
 		Tree::new(&[(REPOSITORY, &config("living")), ("audits/v1.md", PLAIN)]);
 	let mut request = request("audits/v1.md");
-	request.target = Target::OnFile;
+	request.target = Some(Target::OnFile);
 	let planned =
 		track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
 	assert!(planned.summary.registered.inherited.is_none());

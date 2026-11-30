@@ -143,10 +143,9 @@ pub fn init<S: Snapshot>(
 			.unwrap_or_else(|| candidate.root.clone());
 		let track = TrackRequest {
 			document: DocumentId::Local(candidate.path.clone()),
-			target: Target::Lockfile {
+			target: Some(Target::Lockfile {
 				directory: Some(directory),
-			},
-			placement_named: true,
+			}),
 			sources: Vec::new(),
 			classes: request.classes.clone(),
 			owners: request.owners.clone(),

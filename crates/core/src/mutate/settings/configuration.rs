@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::super::{MutateError, Placement};
+use super::super::MutateError;
+use super::super::repo::{LockfileEntry, Placed};
 use crate::config::{ConfigSet, Origin, PathPattern};
-use crate::model::{DocumentId, RepoPath};
+use crate::model::RepoPath;
 use crate::ports::{BackendError, BackendErrorKind};
 
 /// One effective configuration value changed by a move.
@@ -23,11 +24,11 @@ pub struct ConfigurationChange {
 
 /// Compares values that affect interpretation, eligibility, policy and series.
 pub(in crate::mutate) fn changes(
-	before: (&ConfigSet, &DocumentId, &Placement),
-	after: (&ConfigSet, &DocumentId, &Placement),
+	before: (&ConfigSet, &Placed),
+	after: (&ConfigSet, &Placed),
 ) -> Result<Vec<ConfigurationChange>, MutateError> {
-	let before = values(before.0, before.1, before.2)?;
-	let after = values(after.0, after.1, after.2)?;
+	let before = values(before.0, before.1)?;
+	let after = values(after.0, after.1)?;
 	Ok(
 		before
 			.into_iter()
@@ -90,8 +91,7 @@ fn anchor(
 /// Normalizes default policy and drops origins before comparing configuration.
 fn values(
 	configs: &ConfigSet,
-	document: &DocumentId,
-	placement: &Placement,
+	placed: &Placed,
 ) -> Result<BTreeMap<&'static str, Value>, MutateError> {
 	let mut values = BTreeMap::from([
 		("version", Value::from(configs.version().value)),
@@ -116,11 +116,12 @@ fn values(
 		);
 	}
 	values.insert("contexts", json(&contexts)?);
-	match (document, placement) {
-		(DocumentId::Local(path), _) => {
+	match placed {
+		Placed::OnFile(path)
+		| Placed::Lockfile(LockfileEntry::Local { path, .. }) => {
 			directory_values(configs, path, &mut values)?;
 		}
-		(DocumentId::Remote(_), Placement::Remote { owner, .. }) => {
+		Placed::Lockfile(LockfileEntry::Remote { owner, .. }) => {
 			let remote = configs.remote_settings(owner);
 			let rules: BTreeMap<_, _> = remote
 				.rules
@@ -133,8 +134,6 @@ fn values(
 				})
 				.collect();
 			values.insert("rules", json(&rules)?);
-		}
-		(DocumentId::Remote(_), Placement::OnFile | Placement::Lockfile { .. }) => {
 		}
 	}
 	Ok(values)

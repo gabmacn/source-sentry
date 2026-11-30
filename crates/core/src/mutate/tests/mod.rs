@@ -8,6 +8,7 @@ mod expectation;
 mod init;
 mod messages;
 mod migrate;
+mod placed;
 mod relocate;
 mod rename;
 mod retire;

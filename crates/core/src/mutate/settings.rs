@@ -4,31 +4,29 @@ mod configuration;
 pub use configuration::ConfigurationChange;
 pub(super) use configuration::changes as configuration_changes;
 
-use super::{Placement, Setting, SettingsPreview};
+use super::repo::{LockfileEntry, Placed};
+use super::{Setting, SettingsPreview};
 use crate::claims::Location;
-use crate::config::{ConfigSet, DocumentDefaults};
+use crate::config::ConfigSet;
 use crate::evaluate::settings::{DeclarationSite, EffectiveSettings};
-use crate::model::{Declaration, DocumentId, RepoPath};
+use crate::model::{Declaration, RepoPath};
 
 /// Resolves a declaration's settings under its project and placement.
 pub(super) fn effective(
 	configs: &ConfigSet,
-	document: &DocumentId,
-	placement: &Placement,
+	placed: &Placed,
 	declaration: &Declaration,
 	location: &Location,
 ) -> EffectiveSettings {
-	let defaults = match (document, placement) {
-		(DocumentId::Local(path), _) => {
+	let defaults = match placed {
+		Placed::OnFile(path)
+		| Placed::Lockfile(LockfileEntry::Local { path, .. }) => {
 			configs
 				.settings(&path.parent().unwrap_or(RepoPath::ROOT))
 				.defaults
 		}
-		(DocumentId::Remote(_), Placement::Remote { owner, .. }) => {
+		Placed::Lockfile(LockfileEntry::Remote { owner, .. }) => {
 			configs.remote_settings(owner).defaults
-		}
-		(DocumentId::Remote(_), Placement::OnFile | Placement::Lockfile { .. }) => {
-			DocumentDefaults::default()
 		}
 	};
 	EffectiveSettings::new(

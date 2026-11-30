@@ -11,8 +11,8 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | File | Responsibility |
 |---|---|
 | `crates/core/src/mutate/mod.rs` | Public facade, `Planned<T>`, and write-plan contract documentation. |
-| `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers, which check owner names with `model::is_owner_name`. |
-| `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches each write's `Precondition` (absent, or present with its expected OID and `BytesHash`), and emits `WritePlan`. |
+| `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `Placed` (a document with its placement, admitting only an on-file local document or a `LockfileEntry::{Local, Remote}`), `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers, which check owner names with `model::is_owner_name`. |
+| `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`, and `Frontmatter`, whose `Carried` edit keeps the former path of frontmatter that travelled with its file): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches each write's `Precondition` (absent, or present with its expected OID and `BytesHash`), and emits `WritePlan`. |
 | `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
 | `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`, each message written once against a `RenderContext` (`error/context.rs`) that decides how paths and suggested commands are shown. |
 | `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `describe`, `compare`). |
@@ -21,7 +21,11 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/attest.rs` | Records per-source reviews, explicit `--reread` claims, and one-time living-series completion (`attest`, `AttestRequest`, `AttestSummary`). |
 | `crates/core/src/mutate/seal.rs` | Explicitly seals a local lockfile document into an immutable record (`seal`, `SealRequest`, `SealSummary`). |
 | `crates/core/src/mutate/retire.rs` | Removes a local or remote lockfile entry and appends a sorted tombstone (`retire`, `RetireRequest`, `RetireSummary`). |
-| `crates/core/src/mutate/track.rs` | Registers unattested documents, extends existing claims in place, enforces lockfile split/merge rules, and carries tombstones (`track`, `TrackRequest`, `SourceSpec`, `Target`). |
+| `crates/core/src/mutate/track.rs` | The `track` entry point and its public types (`track`, `TrackRequest`, `SourceSpec`, `Target`, `Registered`, `CarriedTombstone`). Re-exports the helpers its submodules share with `track --from`, `init`, and `rename`. |
+| `crates/core/src/mutate/track/register.rs` | Resolves a request to a new registration or an extension, registers unclaimed documents, and confirms the result against rediscovery (`register`, `confirm`, `rediscovered`, `on_file_allowed`). |
+| `crates/core/src/mutate/track/extend.rs` | Extends an existing claim in place, adding sources once and merging settings (`extend`, `add`). |
+| `crates/core/src/mutate/track/lockfiles.rs` | Chooses the lockfile that lists a document and enforces lockfile split/merge rules, carrying tombstones (`lockfile_directory`, `prepare_lockfile`). |
+| `crates/core/src/mutate/track/declaration.rs` | Builds the unattested declaration a request describes and validates its sources (`declaration`, `sources`). |
 | `crates/core/src/mutate/succession.rs` | Inherits explicit settings and rebased sources from an earlier series member during registration (`inherit`, `Inherited`). |
 | `crates/core/src/mutate/untrack.rs` | Selectively removes declared sources or patterns in place (`untrack`, `UntrackRequest`, `UntrackSummary`). |
 | `crates/core/src/mutate/relocate.rs` | Moves claims across tracking modes, lockfiles, and remote owners (`track_from`), computing `SettingsPreview` and configuration changes. |
@@ -31,7 +35,7 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/settings.rs` | Effective settings comparison (`preview`) and destination project class validation (`validate_classes`). |
 | `crates/core/src/mutate/settings/configuration.rs` | Normalized value comparison of project, directory, and remote configuration across relocations and renames (`ConfigurationChange`). |
 | `crates/core/src/mutate/init.rs` | Adoption preview (`init_preview`) and atomic batch registration (`init`). |
-| `crates/core/src/mutate/migrate.rs` | Raw-JSON schema detection (`schema_of`), validation, and migration entrypoint (`migrate`). |
+| `crates/core/src/mutate/migrate.rs` | Raw-JSON schema detection (`schema_of`), validation, and migration entrypoint (`migrate`), which refuses an owner lockfile whose name discovery refuses. |
 
 ## Common planning pipeline
 
@@ -96,7 +100,7 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 
 ### `track`, `succession`, `init`, and `relocate` (`track --from`)
 
-- **Extend vs. register (`track`):** Extends an existing single claim in place when adding sources/classes/owners/schedule/url at the same (or omitted) placement; otherwise refuses with `AlreadyClaimed`.
+- **Extend vs. register (`track`):** `TrackRequest::target` is `None` when the caller names no placement. `register` resolves each request once: it extends an existing single claim in place when the request adds sources/classes/owners/schedule/url and its target is `None` or names the claim's placement; otherwise it registers at the target (by default the nearest local lockfile), and an existing claim refuses with `AlreadyClaimed`.
 - **Lockfile splits and merges (`prepare_lockfile`):** Creating a nested lockfile refuses with `StrandedEntries` unless every parent-lockfile entry beneath that directory is moved together, and automatically carries descendant tombstones (`carry_tombstones`, refusing `TombstoneConflict`). Merging a nested lockfile upward requires moving all its entries together, carries its tombstones upward, and deletes the emptied nested lockfile.
 - **Series succession (`succession::inherit`):** Registering a new member of a series with an earlier declared predecessor (including a sealed record) copies explicit `classes`, `owners`, `schedule`, and rebased `sources` while stripping all reviews, seals, and completion markers, then layers explicit CLI options on top.
 - **Batch adoption (`init`):** Feeds all candidates from `init_preview` through `track::register` into a single `Edits` and single `verify` pass; any single refused candidate aborts the entire plan.
@@ -114,7 +118,7 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 
 ### `migrate`
 
-Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future unknown schemas produce `UnknownSchema` rather than parse errors; validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`.
+Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future unknown schemas produce `UnknownSchema` rather than parse errors; validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`. An owner lockfile whose name breaks `model::is_owner_name` is refused with `InvalidOwnerName` before it is read, as discovery refuses it, rather than reported current.
 
 ## Design rationale
 

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use source_sentry_core::mutate::{
-	Baseline, SourceSpec, Target, TrackRequest, TrackSummary, track,
+	Baseline, SourceSpec, TrackRequest, TrackSummary, track,
 };
 
 use super::super::Answer;
@@ -24,8 +24,7 @@ fn register(
 		&inventory,
 		&TrackRequest {
 			document: local(document),
-			target: Target::Lockfile { directory: None },
-			placement_named: false,
+			target: None,
 			sources,
 			classes: vec![],
 			owners: vec![],

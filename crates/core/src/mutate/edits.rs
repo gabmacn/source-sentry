@@ -11,11 +11,13 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::MutateError;
-use super::repo::{Placement, Repo, lockfile_path, remote_lockfile_path};
+use super::repo::{
+	LockfileEntry, Placed, Repo, lockfile_path, remote_lockfile_path,
+};
 use crate::adapters::frontmatter;
 use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile};
 use crate::claims::Claim;
-use crate::model::{Declaration, DocumentId, RepoPath};
+use crate::model::{Declaration, RepoPath};
 use crate::ports::{
 	BytesHash, PlannedDelete, PlannedWrite, Precondition, Snapshot, WritePlan,
 };
@@ -54,6 +56,24 @@ impl<T: PartialEq> Loaded<T> {
 	}
 }
 
+/// What [`Edits::finish`] does with one document's frontmatter.
+#[derive(Debug)]
+enum Frontmatter {
+	/// Remove the `source-sentry` key.
+	Remove,
+	/// Write this declaration.
+	Set(Declaration),
+	/// Write this declaration into frontmatter that travelled with its file
+	/// from `from`, whose existing source spellings are validated at that
+	/// original location before they are replaced.
+	Carried {
+		/// The document's former path.
+		from: RepoPath,
+		/// The declaration to write.
+		declaration: Declaration,
+	},
+}
+
 /// The files one command changes, held in memory until
 /// [`Edits::finish`].
 #[derive(Debug, Default)]
@@ -62,12 +82,8 @@ pub(super) struct Edits {
 	locals: BTreeMap<RepoPath, Loaded<LocalLockfile>>,
 	/// Remote owner lockfiles, by owner.
 	remotes: BTreeMap<(RepoPath, String), Loaded<RemoteLockfile>>,
-	/// On-file declarations, by document: the new declaration, or `None`
-	/// to remove the `source-sentry` key.
-	documents: BTreeMap<RepoPath, Option<Declaration>>,
-	/// Former paths of carried frontmatter, whose old spellings must be
-	/// validated at their original location before replacement.
-	former_documents: BTreeMap<RepoPath, RepoPath>,
+	/// On-file declarations, by document.
+	documents: BTreeMap<RepoPath, Frontmatter>,
 }
 
 impl Edits {
@@ -144,13 +160,21 @@ impl Edits {
 	}
 
 	/// Sets the on-file declaration of `document`, or removes it with
-	/// `None`.
+	/// `None`. Frontmatter that travelled with its file stays validated at
+	/// its former path when a declaration replaces it again.
 	pub(super) fn frontmatter(
 		&mut self,
 		document: &RepoPath,
 		declaration: Option<Declaration>,
 	) {
-		self.documents.insert(document.clone(), declaration);
+		let edit = match (self.documents.remove(document), declaration) {
+			(Some(Frontmatter::Carried { from, .. }), Some(declaration)) => {
+				Frontmatter::Carried { from, declaration }
+			}
+			(_, Some(declaration)) => Frontmatter::Set(declaration),
+			(_, None) => Frontmatter::Remove,
+		};
+		self.documents.insert(document.clone(), edit);
 	}
 
 	/// Rewrites frontmatter that travelled from `old` to `new`, validating
@@ -161,30 +185,32 @@ impl Edits {
 		new: &RepoPath,
 		declaration: Declaration,
 	) {
-		self.former_documents.insert(new.clone(), old.clone());
-		self.frontmatter(new, Some(declaration));
+		self.documents.insert(
+			new.clone(),
+			Frontmatter::Carried {
+				from: old.clone(),
+				declaration,
+			},
+		);
 	}
 
-	/// Sets the declaration of `document` at `placement`, or removes it with
-	/// `None`. A lockfile entry that is removed leaves no tombstone.
+	/// Sets the declaration of `placed`'s document where it lives, or removes
+	/// it with `None`. A lockfile entry that is removed leaves no tombstone.
 	///
 	/// # Errors
 	///
-	/// Fails as [`Edits::local`] and [`Edits::remote`] do, and with
-	/// [`MutateError::TargetMismatch`] when the placement does not fit the
-	/// document's kind.
+	/// Fails as [`Edits::local`] and [`Edits::remote`] do.
 	pub(super) fn place<S: Snapshot>(
 		&mut self,
 		repo: &Repo<'_, S>,
-		document: &DocumentId,
-		placement: &Placement,
+		placed: &Placed,
 		declaration: Option<Declaration>,
 	) -> Result<(), MutateError> {
-		match (document, placement) {
-			(DocumentId::Local(path), Placement::OnFile) => {
+		match placed {
+			Placed::OnFile(path) => {
 				self.frontmatter(path, declaration);
 			}
-			(DocumentId::Local(path), Placement::Lockfile { directory }) => {
+			Placed::Lockfile(LockfileEntry::Local { path, directory }) => {
 				let documents = &mut self.local(repo, directory)?.documents;
 				match declaration {
 					Some(declaration) => {
@@ -195,7 +221,11 @@ impl Edits {
 					}
 				}
 			}
-			(DocumentId::Remote(identity), Placement::Remote { project, owner }) => {
+			Placed::Lockfile(LockfileEntry::Remote {
+				identity,
+				project,
+				owner,
+			}) => {
 				let documents = &mut self.remote(repo, project, owner)?.documents;
 				match declaration {
 					Some(declaration) => {
@@ -206,12 +236,6 @@ impl Edits {
 					}
 				}
 			}
-			(document, placement) => {
-				return Err(MutateError::TargetMismatch {
-					document: document.clone(),
-					target: placement.into(),
-				});
-			}
 		}
 		Ok(())
 	}
@@ -221,14 +245,14 @@ impl Edits {
 	///
 	/// # Errors
 	///
-	/// Fails as [`Edits::place`] does.
+	/// Fails as [`Placed::of`] and [`Edits::place`] do.
 	pub(super) fn set<S: Snapshot>(
 		&mut self,
 		repo: &Repo<'_, S>,
 		claim: &Claim,
 		declaration: Option<Declaration>,
 	) -> Result<(), MutateError> {
-		self.place(repo, &claim.document, &Placement::of(claim), declaration)
+		self.place(repo, &Placed::of(claim)?, declaration)
 	}
 
 	/// Writes every changed file and returns the plan, sorted by path.
@@ -299,17 +323,9 @@ impl Edits {
 				Fate::Delete(hash) => deleted.push((path, hash)),
 			}
 		}
-		for (document, declaration) in self.documents {
+		for (document, edit) in self.documents {
 			let original = repo.snapshot.read(&document)?;
-			let previous = self.former_documents.get(&document).unwrap_or(&document);
-			let bytes = write_frontmatter(
-				&crate::config::project_of(&repo.inventory.projects, previous),
-				&crate::config::project_of(&repo.inventory.projects, &document),
-				previous,
-				&document,
-				&original,
-				declaration.as_ref(),
-			)?;
+			let bytes = write_frontmatter(repo, &document, &original, &edit)?;
 			if bytes != original {
 				read.insert(document.clone(), BytesHash::of(&original));
 				files.insert(document, bytes);
@@ -436,43 +452,39 @@ pub(super) fn round_tripped<T: PartialEq>(
 	}
 }
 
-/// `original` with its declaration replaced by `declaration`, which must
-/// read back unchanged.
-fn write_frontmatter(
-	previous_project: &RepoPath,
-	project: &RepoPath,
-	previous: &RepoPath,
+/// `original`, the bytes of `document`, with its declaration edited as
+/// `edit` says, which must read back as the declaration written.
+fn write_frontmatter<S: Snapshot>(
+	repo: &Repo<'_, S>,
 	document: &RepoPath,
 	original: &[u8],
-	declaration: Option<&Declaration>,
+	edit: &Frontmatter,
 ) -> Result<Vec<u8>, MutateError> {
 	let invalid = |error| MutateError::InvalidFrontmatter {
 		document: document.clone(),
 		error,
 	};
-	let bytes = match declaration {
-		Some(declaration) if previous != document => {
-			frontmatter::write_in_projects(
-				previous_project,
-				project,
-				previous,
-				document,
-				original,
-				Some(declaration),
-			)
-		}
-		_ => frontmatter::write_in_projects(
-			project,
-			project,
-			document,
-			document,
-			original,
-			declaration,
-		),
-	}
+
+	let project = crate::config::project_of(&repo.inventory.projects, document);
+	let (previous, declaration) = match edit {
+		Frontmatter::Remove => (document, None),
+		Frontmatter::Set(declaration) => (document, Some(declaration)),
+		Frontmatter::Carried { from, declaration } => (from, Some(declaration)),
+	};
+	let previous_project =
+		crate::config::project_of(&repo.inventory.projects, previous);
+	let bytes = frontmatter::write_in_projects(
+		&previous_project,
+		&project,
+		previous,
+		document,
+		original,
+		declaration,
+	)
 	.map_err(invalid)?;
-	let reread =
-		frontmatter::read_in_project(project, document, &bytes).map_err(invalid)?;
+
+	let reread = frontmatter::read_in_project(&project, document, &bytes)
+		.map_err(invalid)?;
 	if reread.as_ref() == declaration {
 		Ok(bytes)
 	} else {

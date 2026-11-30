@@ -4,10 +4,10 @@ pub(super) mod sources;
 mod validate;
 
 use super::edits::Edits;
-use super::repo::Repo;
-use super::track::{location, rediscovered};
+use super::repo::{LockfileEntry, Placed, Repo};
+use super::track::rediscovered;
 use super::verify::verify;
-use super::{MutateError, Placement, Planned};
+use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
 use crate::claims::{DiagnosticKind, Inventory, Location, Mode, Version};
 use crate::config::{ConfigSet, Scope};
@@ -125,18 +125,12 @@ pub fn rename<S: Snapshot, H: History>(
 	let destination_configs = ConfigSet::load_project(snapshot, new)?;
 	let (mut declaration, original, from) =
 		origin(&repo, history, request, old, new)?;
-	let destination =
-		destination(&repo, &original, &destination_configs, request, new)?;
-	let to = location(&request.new, &destination)?;
+	let destination = destination(&repo, &original, &destination_configs, new)?;
+	let to = destination.location()?;
 	let mut changes = Vec::new();
 	super::settings::validate_classes(&destination_configs, &declaration)?;
-	let before = super::settings::effective(
-		configs,
-		&request.old,
-		&original,
-		&declaration,
-		&from,
-	);
+	let before =
+		super::settings::effective(configs, &original, &declaration, &from);
 	sources::rebase(
 		&mut declaration,
 		configs.project(),
@@ -160,19 +154,19 @@ pub fn rename<S: Snapshot, H: History>(
 		before,
 		super::settings::effective(
 			&destination_configs,
-			&request.new,
 			&destination,
 			&declaration,
 			&to,
 		),
 	);
 	settings.configuration = super::settings::configuration_changes(
-		(configs, &request.old, &original),
-		(&destination_configs, &request.new, &destination),
+		(configs, &original),
+		(&destination_configs, &destination),
 	)?;
+	let carried = matches!(original, Placed::OnFile(_));
 	let mut edits = Edits::default();
-	if original != Placement::OnFile {
-		edits.place(&repo, &request.old, &original, None)?;
+	if !carried {
+		edits.place(&repo, &original, None)?;
 	}
 	sources::update(
 		destination_configs.project(),
@@ -182,23 +176,23 @@ pub fn rename<S: Snapshot, H: History>(
 		new,
 		&mut changes,
 	)?;
-	if original == Placement::OnFile {
+	if carried {
 		edits.renamed_frontmatter(old, new, declaration);
 	} else {
-		edits.place(&repo, &request.new, &destination, Some(declaration))?;
+		edits.place(&repo, &destination, Some(declaration))?;
 	}
 	update_dependents(
 		&repo,
 		request,
 		old,
 		new,
-		original == Placement::OnFile,
+		carried,
 		&mut edits,
 		&mut changes,
 	)?;
 	let plan = edits.finish(&repo)?;
 	let after = verify(&repo, &plan)?;
-	let renamed = rediscovered(&after, &request.new, &destination, &to)?;
+	let renamed = rediscovered(&after, &destination, &to)?;
 	validate::integrity(&repo, &after, renamed, configs, old, new)?;
 	Ok(Planned {
 		plan,
@@ -236,7 +230,7 @@ fn origin<S: Snapshot, H: History>(
 	request: &RenameRequest,
 	old: &RepoPath,
 	new: &RepoPath,
-) -> Result<(Declaration, Placement, Location), MutateError> {
+) -> Result<(Declaration, Placed, Location), MutateError> {
 	if repo.inventory.claims_of(&request.old).next().is_some() {
 		let claim = repo.claim(&request.old)?;
 		let mut tolerated = vec![
@@ -255,7 +249,7 @@ fn origin<S: Snapshot, H: History>(
 		}
 		return Ok((
 			claim.declaration.clone(),
-			Placement::of(claim),
+			Placed::of(claim)?,
 			claim.location(),
 		));
 	}
@@ -315,7 +309,7 @@ fn origin<S: Snapshot, H: History>(
 	}
 	Ok((
 		previous,
-		Placement::OnFile,
+		Placed::OnFile(old.clone()),
 		Location::field(old.clone(), crate::claims::FRONTMATTER_FIELD),
 	))
 }
@@ -446,30 +440,26 @@ fn all_projects<S: Snapshot>(
 	Ok(combined)
 }
 
-/// Chooses a destination placement under the destination project's adapters.
+/// Places the document at `new`, where `original` placed it at its old
+/// path, under the destination project's adapters: on file, or in the
+/// nearest lockfile of `new`. Both paths are local, so a declaration in a
+/// lockfile is a local entry.
 fn destination<S: Snapshot>(
 	repo: &Repo<'_, S>,
-	original: &Placement,
+	original: &Placed,
 	configs: &ConfigSet,
-	request: &RenameRequest,
 	new: &RepoPath,
-) -> Result<Placement, MutateError> {
-	let destination = match original {
-		Placement::OnFile => {
+) -> Result<Placed, MutateError> {
+	match original {
+		Placed::OnFile(_) => {
 			super::track::on_file_allowed(repo, configs, new)?;
-			Placement::OnFile
+			Ok(Placed::OnFile(new.clone()))
 		}
-		Placement::Lockfile { .. } => Placement::Lockfile {
+		Placed::Lockfile(_) => Ok(Placed::Lockfile(LockfileEntry::Local {
+			path: new.clone(),
 			directory: repo
 				.nearest_lockfile(new)
 				.unwrap_or_else(|| new.parent().unwrap_or(RepoPath::ROOT)),
-		},
-		Placement::Remote { .. } => {
-			return Err(refused(
-				request,
-				"remote identities cannot be renamed; name two filesystem paths",
-			));
-		}
-	};
-	Ok(destination)
+		})),
+	}
 }

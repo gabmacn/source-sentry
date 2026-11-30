@@ -99,12 +99,7 @@ pub fn untrack<S: Snapshot>(
 	}
 	let placement = Placement::of(claim);
 	let mut edits = Edits::default();
-	edits.place(
-		&repo,
-		&claim.document,
-		&placement,
-		Some(declaration.clone()),
-	)?;
+	edits.set(&repo, claim, Some(declaration.clone()))?;
 	let plan = edits.finish(&repo)?;
 	verify(&repo, &plan)?;
 	Ok(Planned {

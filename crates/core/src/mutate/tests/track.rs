@@ -22,8 +22,7 @@ fn request(
 ) -> TrackRequest {
 	TrackRequest {
 		document,
-		target,
-		placement_named: true,
+		target: Some(target),
 		sources,
 		classes: Vec::new(),
 		owners: Vec::new(),
@@ -459,7 +458,7 @@ fn a_pattern_is_tracked_once_whatever_its_spelling() {
 	let pattern = |declared: &str| SourceSpec::Pattern(declared.to_owned());
 	let attempt = |tree: &Tree, sources: Vec<SourceSpec>| {
 		let mut request = request(local("docs/guide.md"), nearest(), sources);
-		request.placement_named = false;
+		request.target = None;
 		track(&tree.snapshot, &tree.configs, &tree.inventory, &request)
 	};
 	let refused = |result, first: &str, second: &str| match result {
