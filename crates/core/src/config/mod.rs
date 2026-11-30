@@ -58,6 +58,7 @@ pub use load::ConfigSet;
 pub use parse::{AdapterMapping, ConfigKind};
 pub use pattern::{PathPattern, SeriesPattern};
 pub use projects::{project_of, project_roots};
+pub(crate) use resolve::ProjectSettings;
 pub use resolve::{
 	ClassDefinition, ConfigOrigin, ContextDefinition, DirectorySettings,
 	DocumentDefaults, Eligibility, Origin, RemoteSettings, Resolved, RootStatus,

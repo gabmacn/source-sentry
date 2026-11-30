@@ -6,7 +6,8 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{
-	CheckReport, ClockReport, DiffReport, OriginReport, scope, to_json,
+	CheckReport, ClockReport, DiffReport, OriginReport, RevisionReport, scope,
+	to_json,
 };
 use crate::claims::discover;
 use crate::config::{ConfigOrigin, ConfigSet, Origin, Scope};
@@ -15,6 +16,8 @@ use crate::model::{Position, RepoPath};
 use crate::mutate::{Selection, diff};
 use crate::policy::Threshold;
 use crate::testing::{FakeHistory, FakeSnapshot, fake_oid, path};
+
+mod pins;
 
 /// The approved example of the check report.
 const EXAMPLE: &str = include_str!("../../../../structure/report.example.json");
@@ -96,19 +99,23 @@ fn nested_report_rebases_local_paths_spelled_like_identities() {
 #[test]
 fn a_document_without_a_mode_is_read_by_its_spelling() {
 	let roots = BTreeSet::from([RepoPath::ROOT, path("app")]);
-	let json: Value = serde_json::from_str(
-		&super::to_project_json(
-			&json!([{"document": "abstract:guide"}, {"document": "app/a.md"}]),
-			&path("app"),
-			&roots,
+	let documents = ["abstract:guide", "app/a.md"].map(|document| {
+		let report = DiffReport {
+			project: ".".to_owned(),
+			attest: Vec::new(),
+			document: document.to_owned(),
+			expectations: Vec::new(),
+			revision: RevisionReport::WorkingTree { head: None },
+			schema: 1,
+			sources: Vec::new(),
+		};
+		let json: Value = serde_json::from_str(
+			&super::to_project_json(&report, &path("app"), &roots).unwrap(),
 		)
-		.unwrap(),
-	)
-	.unwrap();
-	assert_eq!(
-		json,
-		json!([{"document": "abstract:guide"}, {"document": "a.md"}])
-	);
+		.unwrap();
+		json["document"].clone()
+	});
+	assert_eq!(documents, [json!("abstract:guide"), json!("a.md")]);
 }
 
 /// The subject of `document` in a report.

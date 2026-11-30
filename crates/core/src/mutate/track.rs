@@ -7,13 +7,13 @@ mod extend;
 mod lockfiles;
 mod register;
 
-pub(super) use declaration::sources;
 pub(super) use lockfiles::{lockfile_directory, prepare_lockfile};
 pub(super) use register::{confirm, on_file_allowed, rediscovered, register};
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::declare::SourceSpec;
 use super::edits::Edits;
 use super::repo::{Placed, Placement, Repo};
 use super::verify::verify;
@@ -24,16 +24,6 @@ use crate::model::{
 	ClassName, Declaration, DocumentId, RecordedPaths, RepoPath, Schedule,
 };
 use crate::ports::Snapshot;
-
-/// One source to declare.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SourceSpec {
-	/// A single file: `/` means the document project and `:/` the repository
-	/// root. Other paths are relative to the document.
-	Path(String),
-	/// A glob, every match of which is a source.
-	Pattern(String),
-}
 
 /// Where to register a document.
 #[derive(Clone, Debug, PartialEq, Eq)]

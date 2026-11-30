@@ -1,7 +1,8 @@
 //! Declaration inheritance when a series entry is registered.
 
+use super::MutateError;
+use super::declare::{SourceSpec, sources};
 use super::repo::Repo;
-use super::{MutateError, SourceSpec};
 use crate::model::{
 	Declaration, DocumentId, RepoPath, SourceDecl, rebase_path, rebase_pattern,
 };
@@ -64,7 +65,7 @@ pub(super) fn inherit<S: Snapshot>(
 			classes: predecessor.declaration.classes.clone(),
 			owners: predecessor.declaration.owners.clone(),
 			schedule: predecessor.declaration.schedule.clone(),
-			sources: super::track::sources(repo, document, &specs)?,
+			sources: sources(repo, document, &specs)?,
 			..Declaration::default()
 		},
 	}))

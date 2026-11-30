@@ -23,19 +23,20 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/attest.rs` | Records per-source reviews, explicit `--reread` claims, and one-time living-series completion (`attest`, `AttestRequest`, `AttestSummary`). |
 | `crates/core/src/mutate/seal.rs` | Explicitly seals a local lockfile document into an immutable record (`seal`, `SealRequest`, `SealSummary`). |
 | `crates/core/src/mutate/retire.rs` | Removes a local or remote lockfile entry and appends a sorted tombstone (`retire`, `RetireRequest`, `RetireSummary`). |
-| `crates/core/src/mutate/track.rs` | The `track` entry point and its public types (`track`, `TrackRequest`, `SourceSpec`, `Target`, `Registered`, `CarriedTombstone`). Re-exports the helpers its submodules share with `track --from`, `init`, and `rename`. |
+| `crates/core/src/mutate/declare.rs` | How a command spells a new source (`SourceSpec`), and the checks every new source passes, whether named on the command line or inherited by a series entry (`sources`, `resolved_pattern`). |
+| `crates/core/src/mutate/track.rs` | The `track` entry point and its public types (`track`, `TrackRequest`, `Target`, `Registered`, `CarriedTombstone`). Re-exports the helpers its submodules share with `track --from`, `init`, and `rename`. |
 | `crates/core/src/mutate/track/register.rs` | Resolves a request to a new registration or an extension, registers unclaimed documents, and confirms the result against rediscovery (`register`, `confirm`, `rediscovered`, `on_file_allowed`). |
 | `crates/core/src/mutate/track/extend.rs` | Extends an existing claim in place, adding sources once and merging settings (`extend`, `add`). |
 | `crates/core/src/mutate/track/lockfiles.rs` | Chooses the lockfile that lists a document and enforces lockfile split/merge rules, carrying tombstones (`lockfile_directory`, `prepare_lockfile`). |
-| `crates/core/src/mutate/track/declaration.rs` | Builds the unattested declaration a request describes and validates its sources (`declaration`, `sources`). |
+| `crates/core/src/mutate/track/declaration.rs` | Builds the unattested declaration a request describes, validating its sources through `declare::sources` (`declaration`). |
 | `crates/core/src/mutate/succession.rs` | Inherits explicit settings and rebased sources from an earlier series member during registration (`inherit`, `Inherited`). |
 | `crates/core/src/mutate/untrack.rs` | Selectively removes declared sources or patterns in place (`untrack`, `UntrackRequest`, `UntrackSummary`). |
-| `crates/core/src/mutate/relocate.rs` | Moves claims across tracking modes, lockfiles, and remote owners (`track_from`), computing `SettingsPreview` and configuration changes. |
+| `crates/core/src/mutate/relocate.rs` | Moves claims across tracking modes, lockfiles, and remote owners (`track_from`), computing the settings preview and configuration changes. |
 | `crates/core/src/mutate/rename.rs` | Updates declarations, provenance, and cross-project dependents after `git mv` (`rename`, `RenameRequest`, `RenameSummary`). |
 | `crates/core/src/mutate/rename/sources.rs` | Rebases moved document sources/members/provenance and rewrites dependent claims across all projects (`rebase`, `update`). |
 | `crates/core/src/mutate/rename/validate.rs` | Pre-rename path checks (`paths`) and post-verification seal and living-series head integrity checks (`integrity`). |
-| `crates/core/src/mutate/settings.rs` | Effective settings comparison (`preview`) and destination project class validation (`validate_classes`). |
-| `crates/core/src/mutate/settings/configuration.rs` | Normalized value comparison of project, directory, and remote configuration across relocations and renames (`ConfigurationChange`). |
+| `crates/core/src/mutate/settings.rs` | Effective settings before and after a move (`SettingsPreview`, `Setting`), their comparison (`preview`), and destination project class validation (`validate_classes`). |
+| `crates/core/src/mutate/settings/configuration.rs` | Normalized value comparison of project, directory, and remote configuration across relocations and renames (`ConfigurationChange`). It reads the project-wide values through `ConfigSet::project_settings` and destructures every settings type without `..`. |
 | `crates/core/src/mutate/init.rs` | Adoption preview (`init_preview`) and atomic batch registration (`init`). |
 | `crates/core/src/mutate/migrate.rs` | Raw-JSON schema detection (`schema_of`), validation, and migration entrypoint (`migrate`), which refuses an owner lockfile whose name discovery refuses. |
 
@@ -150,6 +151,7 @@ Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future
 - **Never read wall-clock time or git config inside `mutate`.** Pass `Timestamp` (truncated via `Review::new` / `whole_second`) and `Option<String>` actors explicitly and validate every actor through `checked_reviewer`.
 - **Keep `diff` and `attest` sharing `select::observe`** so expectation generation and verification never diverge.
 - **Audit `TOLERATED` lists when adding a `DiagnosticKind`:** Check `attest.rs`, `diff.rs`, `retire.rs`, `untrack.rs`, `relocate.rs`, `rename.rs`, and `verify::key`.
-- **Update `settings.rs` and `settings/configuration.rs` when adding a project/directory setting** so `track --from` and `rename` previews report configuration deltas accurately.
+- **Place every new setting in `settings.rs` or `settings/configuration.rs`:** `preview` destructures `EffectiveSettings`, `ConfigSet::project_settings` destructures `ConfigSet`, and `configuration.rs` destructures `ProjectSettings`, `DirectorySettings`, `RemoteSettings`, `Series` and the definitions inside them, all without `..`. A new field breaks the build until it is compared or bound to `_`, so `track --from` and `rename` previews report every configuration delta. `mutate/tests/configuration.rs` pins each change's name and values.
+- **Dependencies between `mutate`'s files run one way:** `track` calls `succession::inherit`, and both validate new sources through `declare`; `relocate` uses `rename::sources::rebase`, and both build previews from `settings`. What two sibling files share sits in a third file below both. The exception is `error`: `MutateError` carries `Expectation`, `Placement` and `Target`, while the files that define them return it.
 - **Keep `rename::sources::rebase` for cross-project moves:** Never manually rewrite source strings without preserving `:/`, `/`, and relative conventions.
 - **Remember `Overlay::canonical_oids` intentionally errors on planned files:** Planned bytes have no git canonical OID until written by the backend; compute any required OIDs from `repo.snapshot` before overlaying.

@@ -1,8 +1,8 @@
 //! `untrack`: removing declared sources from a document's declaration.
 
+use super::declare::SourceSpec;
 use super::edits::Edits;
 use super::repo::{Placement, Repo};
-use super::track::SourceSpec;
 use super::verify::verify;
 use super::{MutateError, Planned};
 use crate::claims::{DiagnosticKind, Inventory, Location};

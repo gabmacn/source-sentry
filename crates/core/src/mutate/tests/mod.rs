@@ -2,6 +2,7 @@
 //! the real configs and the real discovery.
 
 mod attest;
+mod configuration;
 mod diff;
 mod edits;
 mod expectation;

@@ -7,8 +7,12 @@ use serde_json::Value;
 
 use super::super::MutateError;
 use super::super::repo::{LockfileEntry, Placed};
-use crate::config::{ConfigSet, Origin, PathPattern};
-use crate::model::RepoPath;
+use crate::config::{
+	AdapterMapping, ClassDefinition, ConfigSet, ContextDefinition,
+	DirectorySettings, Origin, PathPattern, ProjectSettings, RemoteSettings,
+	Resolved, Series,
+};
+use crate::model::{RepoPath, Rule};
 use crate::ports::{BackendError, BackendErrorKind};
 
 /// One effective configuration value changed by a move.
@@ -89,54 +93,92 @@ fn anchor(
 }
 
 /// Normalizes default policy and drops origins before comparing configuration.
+///
+/// Each settings type is destructured without `..`, so a setting added to
+/// one does not compile until it is compared here or bound to `_`.
 fn values(
 	configs: &ConfigSet,
 	placed: &Placed,
 ) -> Result<BTreeMap<&'static str, Value>, MutateError> {
+	let ProjectSettings {
+		version,
+		time_zone,
+		classes,
+		contexts,
+	} = configs.project_settings();
 	let mut values = BTreeMap::from([
-		("version", Value::from(configs.version().value)),
-		("time-zone", Value::from(configs.time_zone().value.clone())),
+		("version", Value::from(version.value)),
+		("time-zone", Value::from(time_zone.value.clone())),
 	]);
-	let classes: BTreeMap<_, _> = configs
-		.classes()
+
+	let classes: BTreeMap<_, _> = classes
 		.iter()
-		.map(|(name, class)| (name.as_str(), &class.description))
+		.map(|(name, class)| {
+			let ClassDefinition {
+				description,
+				origin: _,
+			} = class;
+			(name.as_str(), description)
+		})
 		.collect();
 	values.insert("defined classes", json(&classes)?);
-	let mut contexts: BTreeMap<_, _> = configs
-		.contexts()
+
+	let mut contexts: BTreeMap<_, _> = contexts
 		.iter()
-		.map(|(name, context)| (name.clone(), context.context.clone()))
+		.map(|(name, definition)| {
+			let ContextDefinition {
+				context,
+				origin: _,
+				rule_origins: _,
+			} = definition;
+			(name.clone(), context.clone())
+		})
 		.collect();
 	if !contexts.contains_key("default") {
 		contexts.insert(
 			"default".to_owned(),
-			crate::policy::default_context(configs.version().value)
+			crate::policy::default_context(version.value)
 				.map_err(|error| failure(&error))?,
 		);
 	}
 	values.insert("contexts", json(&contexts)?);
+
 	match placed {
 		Placed::OnFile(path)
 		| Placed::Lockfile(LockfileEntry::Local { path, .. }) => {
 			directory_values(configs, path, &mut values)?;
 		}
 		Placed::Lockfile(LockfileEntry::Remote { owner, .. }) => {
-			let remote = configs.remote_settings(owner);
-			let rules: BTreeMap<_, _> = remote
-				.rules
-				.iter()
-				.map(|(name, rules)| {
-					(
-						name,
-						rules.iter().map(|rule| &rule.value).collect::<Vec<_>>(),
-					)
-				})
-				.collect();
-			values.insert("rules", json(&rules)?);
+			// The defaults are compared as effective settings by `preview`.
+			let RemoteSettings {
+				owner: _,
+				defaults: _,
+				rules,
+			} = configs.remote_settings(owner);
+			values.insert("rules", rules_value(&rules)?);
 		}
 	}
 	Ok(values)
+}
+
+/// The rules added to each context, without their origins.
+fn rules_value(
+	rules: &BTreeMap<String, Vec<Resolved<Rule>>>,
+) -> Result<Value, MutateError> {
+	let rules: BTreeMap<_, _> = rules
+		.iter()
+		.map(|(name, rules)| {
+			let values: Vec<_> = rules
+				.iter()
+				.map(|rule| {
+					let Resolved { value, origin: _ } = rule;
+					value
+				})
+				.collect();
+			(name, values)
+		})
+		.collect();
+	json(&rules)
 }
 
 /// Adds all effective directory values and the selected adapter and eligibility.
@@ -146,20 +188,27 @@ fn directory_values(
 	values: &mut BTreeMap<&'static str, Value>,
 ) -> Result<(), MutateError> {
 	let settings = configs.settings(&path.parent().unwrap_or(RepoPath::ROOT));
-	let include: Vec<_> = settings
-		.include
+	// The defaults are compared as effective settings by `preview`.
+	let DirectorySettings {
+		directory: _,
+		defaults: _,
+		include,
+		ignore,
+		adapters,
+		rules,
+		series,
+	} = &settings;
+
+	let include: Vec<_> = include
 		.value
 		.iter()
 		.map(|pattern| {
-			(
-				pattern.as_str(),
-				anchor(configs, pattern, &settings.include.origin),
-			)
+			(pattern.as_str(), anchor(configs, pattern, &include.origin))
 		})
 		.collect();
 	values.insert("documents.include", json(&include)?);
-	let ignore: Vec<_> = settings
-		.ignore
+
+	let ignore: Vec<_> = ignore
 		.iter()
 		.map(|pattern| {
 			(
@@ -169,48 +218,51 @@ fn directory_values(
 		})
 		.collect();
 	values.insert("documents.ignore", json(&ignore)?);
-	let adapters: Vec<_> = settings
-		.adapters
+
+	let adapters: Vec<_> = adapters
 		.iter()
 		.map(|mapping| {
+			let AdapterMapping { pattern, adapter } = &mapping.value;
 			(
-				mapping.value.pattern.as_str(),
-				anchor(configs, &mapping.value.pattern, &mapping.origin),
-				mapping.value.adapter.name(),
+				pattern.as_str(),
+				anchor(configs, pattern, &mapping.origin),
+				adapter.name(),
 			)
 		})
 		.collect();
 	values.insert("documents.adapters", json(&adapters)?);
+
 	values.insert("adapter", json(&configs.adapter(path))?);
 	values.insert(
 		"document eligibility",
 		Value::Bool(settings.eligibility(path).is_eligible()),
 	);
-	let rules: BTreeMap<_, _> = settings
-		.rules
-		.iter()
-		.map(|(name, rules)| {
-			(
-				name,
-				rules.iter().map(|rule| &rule.value).collect::<Vec<_>>(),
-			)
-		})
-		.collect();
-	values.insert("rules", json(&rules)?);
-	let series: Vec<_> = settings
-		.series
+	values.insert("rules", rules_value(rules)?);
+
+	// The anchor is compared, relative to the project, in place of the
+	// scope, and the origin is left out.
+	let series: Vec<_> = series
 		.iter()
 		.map(|series| {
+			let Series {
+				name,
+				scope: _,
+				anchor,
+				pattern,
+				version_kind,
+				lifecycle,
+				schedule,
+				origin: _,
+			} = series;
 			(
-				&series.name,
-				series.pattern.as_str(),
-				series
-					.anchor
+				name,
+				pattern.as_str(),
+				anchor
 					.strip_prefix(configs.project())
-					.unwrap_or(series.anchor.as_str()),
-				series.version_kind,
-				series.lifecycle,
-				&series.schedule,
+					.unwrap_or(anchor.as_str()),
+				version_kind,
+				lifecycle,
+				schedule,
 			)
 		})
 		.collect();

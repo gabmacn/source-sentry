@@ -484,6 +484,20 @@ pub struct RemoteSettings {
 	pub rules: BTreeMap<String, Vec<Resolved<Rule>>>,
 }
 
+/// The values of a config set that apply to the whole project, whatever the
+/// directory or owner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProjectSettings<'a> {
+	/// The schema and default-policy version.
+	pub(crate) version: &'a Resolved<u32>,
+	/// The time zone for cadence dates.
+	pub(crate) time_zone: &'a Resolved<String>,
+	/// The declared classes.
+	pub(crate) classes: &'a BTreeMap<ClassName, ClassDefinition>,
+	/// The declared contexts.
+	pub(crate) contexts: &'a BTreeMap<String, ContextDefinition>,
+}
+
 /// Whether a directory is a root, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RootStatus {
@@ -648,6 +662,37 @@ impl ConfigSet {
 	#[must_use]
 	pub fn contexts(&self) -> &BTreeMap<String, ContextDefinition> {
 		&self.contexts
+	}
+
+	/// The values that apply to the whole project.
+	///
+	/// The other fields of a config set locate the project and its configs,
+	/// complete origins, or hold what [`ConfigSet::settings`] and
+	/// [`ConfigSet::remote_settings`] resolve for a directory or an owner.
+	/// The config set is destructured without `..`, so a new field does not
+	/// compile until it is placed on one side or the other.
+	pub(crate) fn project_settings(&self) -> ProjectSettings<'_> {
+		let Self {
+			project: _,
+			projects: _,
+			revision: _,
+			version,
+			time_zone,
+			classes,
+			contexts,
+			unimported: _,
+			repository: _,
+			directories: _,
+			remotes: _,
+			lockfile_directories: _,
+			built_in: _,
+		} = self;
+		ProjectSettings {
+			version,
+			time_zone,
+			classes,
+			contexts,
+		}
 	}
 
 	/// The classes and contexts of every loaded preset that defines them while

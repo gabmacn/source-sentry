@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::MutateError;
-use super::SourceSpec;
+use super::declare::SourceSpec;
 use super::expectation::Expectation;
 use super::repo::Repo;
 use crate::claims::{Attestation, Claim, ResolvedSource};

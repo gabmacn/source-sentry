@@ -47,12 +47,11 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use serde_json::Value;
 
 use super::SCHEMA;
 use super::check::{SettingsReport, mode_name};
 use super::common::{DiagnosticReport, RevisionReport};
-use super::projects::to_project_value;
+use super::projects::to_project_json;
 use crate::claims::{Diagnostic, Mode};
 use crate::impact::{Impact, Impacted, Reached};
 use crate::model::{RepoPath, directory};
@@ -71,7 +70,6 @@ pub struct ImpactReport {
 	pub diagnostics: Vec<DiagnosticReport>,
 	/// Every document reached, live documents first by depth, then sealed
 	/// records.
-	#[serde(skip)]
 	pub documents: Vec<ImpactDocumentReport>,
 	/// Each input, sorted.
 	pub inputs: Vec<ImpactInputReport>,
@@ -88,7 +86,7 @@ pub struct ImpactReport {
 	pub schema: u32,
 	/// The project the query ran in.
 	#[serde(skip)]
-	start: RepoPath,
+	pub(super) start: RepoPath,
 }
 
 /// One document reached.
@@ -118,7 +116,7 @@ pub struct ImpactDocumentReport {
 	pub settings: SettingsReport,
 	/// The document's project, which its paths are relative to.
 	#[serde(skip)]
-	root: RepoPath,
+	pub(super) root: RepoPath,
 }
 
 /// How a document was reached.
@@ -222,16 +220,7 @@ impl ImpactReport {
 		&self,
 		roots: &BTreeSet<RepoPath>,
 	) -> Result<String, serde_json::Error> {
-		let mut value = to_project_value(self, &self.start, roots)?;
-		let documents = self
-			.documents
-			.iter()
-			.map(|document| to_project_value(document, &document.root, roots))
-			.collect::<Result<Vec<_>, _>>()?;
-		if let Value::Object(fields) = &mut value {
-			fields.insert("documents".to_owned(), Value::Array(documents));
-		}
-		serde_json::to_string_pretty(&value)
+		to_project_json(self, &self.start, roots)
 	}
 }
 

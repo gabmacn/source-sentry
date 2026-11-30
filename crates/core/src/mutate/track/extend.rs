@@ -1,9 +1,10 @@
 //! Adding sources and settings to a declaration that already exists.
 
 use super::super::MutateError;
+use super::super::declare::resolved_pattern;
 use super::super::edits::Edits;
 use super::super::repo::{Placed, Repo};
-use super::declaration::{declaration, resolved_pattern};
+use super::declaration::declaration;
 use super::register::patterns_of;
 use super::{Pending, TrackRequest};
 use crate::claims::Claim;

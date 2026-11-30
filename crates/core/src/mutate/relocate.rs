@@ -8,6 +8,7 @@ use super::edits::Edits;
 use super::repo::{
 	LockfileEntry, Placed, Placement, Repo, remote_lockfile_path,
 };
+use super::settings::SettingsPreview;
 use super::track::{
 	CarriedTombstone, Target, lockfile_directory, on_file_allowed,
 	prepare_lockfile, rediscovered,
@@ -16,7 +17,6 @@ use super::verify::verify;
 use super::{MutateError, Planned};
 use crate::claims::{Claim, DiagnosticKind, Inventory, Location};
 use crate::config::ConfigSet;
-use crate::evaluate::settings::EffectiveSettings;
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::Snapshot;
 
@@ -65,35 +65,6 @@ pub struct Moved {
 	pub settings: SettingsPreview,
 }
 
-/// A document's effective settings before and after a move.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SettingsPreview {
-	/// Project policy, format, time-zone and directory values that also change.
-	pub configuration: Vec<super::ConfigurationChange>,
-	/// The settings where the declaration is now.
-	pub before: EffectiveSettings,
-	/// The settings where it moves to.
-	pub after: EffectiveSettings,
-	/// The settings whose values change, in this order: classes, owners,
-	/// grace, cadence, reread. A change of origin alone is not listed.
-	pub changed: Vec<Setting>,
-}
-
-/// One effective setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Setting {
-	/// The document's classes.
-	Classes,
-	/// Its owners.
-	Owners,
-	/// Its grace period.
-	Grace,
-	/// Its cadence.
-	Cadence,
-	/// Its reread schedule.
-	Reread,
-}
-
 /// The errors about a document that a move tolerates: the two it exists to
 /// fix, an entry outside its lockfile's authority and an on-file document
 /// used as a source, and problems with its sources and
@@ -116,7 +87,8 @@ const TOLERATED: &[DiagnosticKind] = &[
 /// the new one gains it, in one plan. Between lockfiles, an entry's own
 /// tombstone for the same key moves with it. The summary previews how each
 /// document's effective defaults change, computed with
-/// [`EffectiveSettings`] before and after.
+/// [`EffectiveSettings`](crate::evaluate::settings::EffectiveSettings)
+/// before and after.
 ///
 /// A lockfile that the move leaves with no documents and no tombstones is
 /// deleted, as [`WritePlan::deletes`](crate::ports::WritePlan::deletes)

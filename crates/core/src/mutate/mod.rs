@@ -49,6 +49,7 @@
 //! resolves, which each command lists.
 
 mod attest;
+mod declare;
 mod diff;
 mod edits;
 mod error;
@@ -70,6 +71,7 @@ mod verify;
 pub use attest::{
 	AttestRequest, AttestSummary, AttestedEntry, AttestedSource, attest,
 };
+pub use declare::SourceSpec;
 pub use diff::{Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff};
 pub use error::{
 	Mismatch, MutateError, RenderContext, Suggestion, canonical_problem,
@@ -80,10 +82,7 @@ pub use init::{
 	init_preview,
 };
 pub use migrate::{LockfileSchema, SchemaReport, migrate};
-pub use relocate::{
-	Moved, Setting, SettingsPreview, TrackFromRequest, TrackFromSummary,
-	track_from,
-};
+pub use relocate::{Moved, TrackFromRequest, TrackFromSummary, track_from};
 pub use rename::{
 	RenameRequest, RenameSeries, RenameSourceKind, RenameSummary, RenamedSource,
 	rename,
@@ -92,11 +91,11 @@ pub use repo::{Placement, checked_reviewer, default_reviewer};
 pub use retire::{RetireRequest, RetireSummary, retire};
 pub use seal::{SealRequest, SealSummary, seal};
 pub use select::Selection;
-pub use settings::ConfigurationChange;
+pub use settings::{ConfigurationChange, Setting, SettingsPreview};
 pub use succession::Inherited;
 pub use track::{
-	CarriedTombstone, PatternMatches, Registered, SourceSpec, Target,
-	TrackRequest, TrackSummary, track,
+	CarriedTombstone, PatternMatches, Registered, Target, TrackRequest,
+	TrackSummary, track,
 };
 pub use untrack::{UntrackRequest, UntrackSummary, untrack};
 

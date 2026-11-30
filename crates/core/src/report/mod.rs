@@ -60,7 +60,7 @@ mod common;
 mod diff;
 mod impact;
 mod projects;
-pub use projects::to_project_json;
+pub use projects::{Rebase, to_project_json};
 
 #[cfg(test)]
 mod tests;
