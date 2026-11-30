@@ -173,7 +173,10 @@ impl Inputs {
 /// Whether `path` names a directory: the repository root, a directory of
 /// tracked files, or, in the working tree, a directory on disk that git
 /// does not track as a file itself, as it tracks a submodule.
-fn is_directory(
+///
+/// `explain` refuses the same directories, and with `--rev` looks a file up
+/// in the commit it explains, whatever the working tree holds there today.
+pub(super) fn is_directory(
 	workspace: &Workspace,
 	tracked: &[RepoPath],
 	path: &RepoPath,
@@ -186,33 +189,6 @@ fn is_directory(
 		|| (working_tree
 			&& !tracked.contains(path)
 			&& workspace.file(path).is_dir())
-}
-
-/// Whether `path` names a directory in the snapshot that `revision`
-/// selects, or in the working tree without one, as [`is_directory`] decides
-/// for `impact`: `explain` refuses the same directories, and with `--rev`
-/// looks a file up in the commit it explains, whatever the working tree
-/// holds there today.
-///
-/// # Errors
-///
-/// Exit 4 when the repository cannot be read.
-pub(super) fn names_directory(
-	workspace: &Workspace,
-	revision: Option<&str>,
-	path: &RepoPath,
-) -> Result<bool, Failure> {
-	let repository = &workspace.repository;
-	let tracked = match revision {
-		Some(revision) => repository
-			.commit_snapshot(revision)
-			.and_then(|snapshot| snapshot.paths()),
-		None => repository
-			.working_tree_snapshot()
-			.and_then(|snapshot| snapshot.paths()),
-	}
-	.map_err(|error| Failure::backend(&error))?;
-	Ok(is_directory(workspace, &tracked, path, revision.is_none()))
 }
 
 /// The paths on standard input: one per line, relative to the repository
@@ -374,13 +350,7 @@ impl Search {
 		}
 		// Each project's diagnostics are sorted; one that several projects
 		// report, such as an invalid repository config, is kept once.
-		let mut kept: Vec<Diagnostic> = Vec::new();
-		for diagnostic in std::mem::take(&mut search.hiding) {
-			if !kept.contains(&diagnostic) {
-				kept.push(diagnostic);
-			}
-		}
-		search.hiding = kept;
+		search.hiding = super::unique(std::mem::take(&mut search.hiding));
 		Ok(search)
 	}
 
@@ -413,31 +383,33 @@ impl Search {
 	/// relative to the effective starting directory, and any other error as
 	/// `check` lists diagnostics.
 	pub(super) fn error_lines(&self, workspace: &Workspace) -> Vec<String> {
-		let mut lines: Vec<String> = Vec::new();
-		for diagnostic in &self.hiding {
-			let rendered = match self
-				.config_errors
+		super::unique(
+			self
+				.hiding
 				.iter()
-				.find(|(known, _)| known == diagnostic)
-			{
-				Some((_, error)) => {
-					let severity = diagnostic.severity();
-					vec![format!(
-						"{}  {}  {}",
-						output::severity(severity.name(), severity.is_fatal()),
-						diagnostic.kind.code(),
-						exit::config_error(workspace, error)
-					)]
-				}
-				None => super::diagnostic_lines(workspace, [diagnostic]),
-			};
-			for line in rendered {
-				if !lines.contains(&line) {
-					lines.push(line);
-				}
-			}
+				.flat_map(|diagnostic| self.error_line(workspace, diagnostic)),
+		)
+	}
+
+	/// The lines of one error that may hide a document: [`Search::error_lines`]
+	/// before repeats are dropped.
+	fn error_line(
+		&self,
+		workspace: &Workspace,
+		diagnostic: &Diagnostic,
+	) -> Vec<String> {
+		match self
+			.config_errors
+			.iter()
+			.find(|(known, _)| known == diagnostic)
+		{
+			Some((_, error)) => vec![format!(
+				"{}  {}",
+				super::check::diagnostic_head(diagnostic),
+				exit::config_error(workspace, error)
+			)],
+			None => super::diagnostic_lines(workspace, [diagnostic]),
 		}
-		lines
 	}
 
 	/// The exit code: 3 when an error may hide a document, otherwise 0.
@@ -773,34 +745,13 @@ fn totals(answer: &Impact, search: &Search) -> String {
 }
 
 /// The documents whose sources name `path` directly, searched from
-/// `origin`'s project and the projects nested in it, in the snapshot that
-/// `rev` selects: the "Cited by" of `explain`.
+/// `origin`'s project and the projects nested in it, in `snapshot`: the
+/// "Cited by" of `explain`.
 ///
 /// # Errors
 ///
-/// Exit 4 when the repository cannot be read.
-pub(super) fn citations(
-	workspace: &Workspace,
-	origin: &RepoPath,
-	rev: Option<&str>,
-	path: &RepoPath,
-) -> Result<(Impact, Search), Failure> {
-	let repository = &workspace.repository;
-	if let Some(revision) = rev {
-		let snapshot = repository
-			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend(&error))?;
-		citations_in(workspace, &snapshot, origin, path)
-	} else {
-		let snapshot = repository
-			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
-		citations_in(workspace, &snapshot, origin, path)
-	}
-}
-
-/// [`citations`] in `snapshot`.
-fn citations_in<S: Snapshot>(
+/// Exit 4 when the snapshot cannot be read.
+pub(super) fn citations_in<S: Snapshot>(
 	workspace: &Workspace,
 	snapshot: &S,
 	origin: &RepoPath,

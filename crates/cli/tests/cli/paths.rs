@@ -180,6 +180,19 @@ fn unsafe_patterns_are_usage_errors() {
 	}
 }
 
+/// A rooted source that names a filesystem path or climbs above the root is
+/// invalid usage, and nothing is written.
+#[test]
+fn rooted_sources_outside_the_repository_are_usage_errors() {
+	let repo = TestRepo::init();
+	for source in ["//server/share", "/../outside", ":/../outside"] {
+		repo
+			.run(&["track", "docs/guide.md", "--source", source, "--yes"])
+			.expect_code(64);
+		assert!(!repo.exists("docs/source-sentry.lock"), "{source}");
+	}
+}
+
 /// All path selectors refer to the file they name from the current directory.
 #[test]
 fn selectors_match_resolved_files() {

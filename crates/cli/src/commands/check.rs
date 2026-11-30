@@ -94,26 +94,38 @@ pub(super) fn run(
 	Ok(evaluation.exit_code(threshold).code())
 }
 
-/// Evaluates the snapshot that `args` selects, at `--at` or now, under
-/// `--context`, for a command that is not a gate: an invalid context stops
-/// it, as any other configuration error does.
+/// Evaluates `snapshot`, the one that `args` selects, at `--at` or now,
+/// under `--context`, for a command that is not a gate: an invalid context
+/// stops it, as any other configuration error does.
 ///
 /// # Errors
 ///
 /// Exit 3 when the configs cannot load or a context is invalid, and 4 when
-/// the repository cannot be read.
-pub(super) fn evaluate(
+/// the snapshot cannot be read.
+pub(super) fn evaluate_in<S: Snapshot>(
 	workspace: &Workspace,
+	snapshot: &S,
 	args: &EvaluationArgs,
 ) -> Result<Evaluation, Failure> {
-	let (evaluation, configs) = evaluate_with_configs(workspace, args, false)?;
+	let at = args.at.unwrap_or_else(super::now);
+
+	let (evaluation, configs) = evaluate_snapshot(
+		workspace,
+		snapshot,
+		&workspace.repository,
+		at,
+		&args.context,
+		false,
+	)?;
+
 	if let Some(configs) = &configs {
 		valid_contexts(workspace, configs)?;
 	}
 	Ok(evaluation)
 }
 
-/// [`evaluate`], also returning the configs it loaded. With
+/// Evaluates the snapshot that `args` selects, as [`evaluate_in`] does, also
+/// returning the configs it loaded. With
 /// `report_invalid`, configs that cannot load give an evaluation that
 /// reports their errors (exit 3), and no configs, instead of a failure.
 fn evaluate_with_configs(
@@ -339,28 +351,30 @@ pub(crate) fn diagnostic_lines<'a>(
 	workspace: &Workspace,
 	diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
 ) -> Vec<String> {
-	let mut lines: Vec<String> = Vec::new();
-	for diagnostic in diagnostics {
-		let line = diagnostic_line(workspace, diagnostic);
-		if !lines.contains(&line) {
-			lines.push(line);
-		}
-	}
-	lines
+	super::unique(
+		diagnostics
+			.into_iter()
+			.map(|diagnostic| diagnostic_line(workspace, diagnostic)),
+	)
 }
 
 /// One diagnostic: its severity, its code, where it points and its message.
-fn diagnostic_line(
-	workspace: &Workspace,
-	diagnostic: &source_sentry_core::claims::Diagnostic,
-) -> String {
-	let severity = diagnostic.severity();
+fn diagnostic_line(workspace: &Workspace, diagnostic: &Diagnostic) -> String {
 	format!(
-		"{}  {}  {}  {}",
-		output::severity(severity.name(), severity.is_fatal()),
-		diagnostic.kind.code(),
+		"{}  {}  {}",
+		diagnostic_head(diagnostic),
 		describe::location(workspace, &diagnostic.location),
 		diagnostic.message
+	)
+}
+
+/// The start of a diagnostic's line: its severity, then its code.
+pub(super) fn diagnostic_head(diagnostic: &Diagnostic) -> String {
+	let severity = diagnostic.severity();
+	format!(
+		"{}  {}",
+		output::severity(severity.name(), severity.is_fatal()),
+		diagnostic.kind.code()
 	)
 }
 

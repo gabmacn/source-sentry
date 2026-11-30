@@ -182,8 +182,9 @@ impl Workspace {
 		})
 	}
 
-	/// The repository path of a source spelling, relative to the current
-	/// directory or to the repository root after a leading `/`.
+	/// The repository path of a source spelling: relative to the current
+	/// directory, to the project root after a leading `/`, or to the
+	/// repository root after `:/`.
 	///
 	/// # Errors
 	///
@@ -211,7 +212,7 @@ impl Workspace {
 			.map_err(|error| Failure::usage(error.to_string()))?;
 			self.root_shown.join(path.as_str())
 		} else {
-			source_argument_path(&self.root_shown, start, argument)?
+			start.join(argument)
 		};
 		self.repo_path_from(start, &absolute)
 	}
@@ -388,29 +389,6 @@ fn git_command_line(
 		.join(" ")
 }
 
-/// Resolves source spellings. A single leading `/` denotes the repository
-/// root; all other relative paths start at the current directory.
-fn source_argument_path(
-	root: &Path,
-	current: &Path,
-	argument: &Path,
-) -> Result<PathBuf, Failure> {
-	let written = argument.to_string_lossy();
-	if let Some(relative) = written.strip_prefix('/') {
-		if relative.starts_with('/') {
-			return Err(Failure::usage(format!(
-				"`{written}` starts with `//`; use a single `/` for the repository root"
-			)));
-		}
-		// Normalize before joining so `..` cannot leave the repository.
-		let relative = RepoPath::new(relative)
-			.map_err(|error| Failure::usage(error.to_string()))?;
-		Ok(root.join(relative.as_str()))
-	} else {
-		Ok(current.join(argument))
-	}
-}
-
 /// Loads the configs of `snapshot` and discovers its inventory.
 ///
 /// # Errors
@@ -505,36 +483,4 @@ fn repository_relative(path: &Path, root: &Path) -> Option<PathBuf> {
 /// An I/O failure while resolving directories: exit 4.
 fn io_failure(context: &str, error: &io::Error) -> Failure {
 	Failure::new(crate::exit::OPERATIONAL, format!("{context}: {error}"))
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// Source spellings share one root resolver, including lexical parents.
-	#[test]
-	fn rooted_sources_use_the_repository_root() {
-		let root = Path::new("repository");
-		let current = root.join("docs");
-		for (argument, expected) in [
-			("/", "repository"),
-			("/src/../a.rs", "repository/a.rs"),
-			("../src/a.rs", "repository/src/a.rs"),
-		] {
-			assert_eq!(
-				normalize(
-					&source_argument_path(root, &current, Path::new(argument)).unwrap()
-				),
-				PathBuf::from(expected)
-			);
-		}
-		for argument in ["//server/share", "/../outside"] {
-			assert_eq!(
-				source_argument_path(root, &current, Path::new(argument))
-					.unwrap_err()
-					.code,
-				crate::exit::USAGE
-			);
-		}
-	}
 }

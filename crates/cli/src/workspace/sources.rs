@@ -215,41 +215,54 @@ impl Workspace {
 			.claims
 			.iter()
 			.find(|claim| &claim.document == document);
-		specs
+
+		specs.iter().map(|spec| self.removal(claim, spec)).collect()
+	}
+
+	/// One typed removal: a path as the repository-rooted file it names, and
+	/// a pattern as `claim` declares it when a spelling of it selects one.
+	fn removal(
+		&self,
+		claim: Option<&Claim>,
+		spec: &SourceSpec,
+	) -> Result<SourceSpec, Failure> {
+		match spec {
+			SourceSpec::Path(path) => {
+				let path = self.source_path(Path::new(path))?;
+				Ok(SourceSpec::Path(format!(":/{}", path.as_str())))
+			}
+			SourceSpec::Pattern(pattern) => {
+				let declared = claim
+					.and_then(|claim| self.declared_pattern(claim, pattern))
+					.unwrap_or_else(|| pattern.clone());
+				Ok(SourceSpec::Pattern(declared))
+			}
+		}
+	}
+
+	/// The pattern of `claim`, as declared, that the spelling `name`
+	/// selects.
+	fn declared_pattern(&self, claim: &Claim, name: &str) -> Option<String> {
+		let project =
+			source_sentry_core::config::project_of(&self.projects, &self.scope);
+
+		claim
+			.declaration
+			.sources
 			.iter()
-			.map(|spec| match spec {
-				SourceSpec::Path(path) => self
-					.source_path(Path::new(path))
-					.map(|path| SourceSpec::Path(format!(":/{}", path.as_str()))),
-				SourceSpec::Pattern(pattern) => {
-					let declared = claim
-						.and_then(|claim| {
-							claim
-								.declaration
-								.sources
-								.iter()
-								.find_map(|source| match source {
-									SourceDecl::Pattern(source)
-										if pattern_matches(
-											&source_sentry_core::config::project_of(
-												&self.projects,
-												&self.scope,
-											),
-											document,
-											&source.pattern,
-											pattern,
-										) =>
-									{
-										Some(source.pattern.clone())
-									}
-									_ => None,
-								})
-						})
-						.unwrap_or_else(|| pattern.clone());
-					Ok(SourceSpec::Pattern(declared))
+			.find_map(|source| match source {
+				SourceDecl::Pattern(source)
+					if pattern_matches(
+						&project,
+						&claim.document,
+						&source.pattern,
+						name,
+					) =>
+				{
+					Some(source.pattern.clone())
 				}
+				_ => None,
 			})
-			.collect()
 	}
 
 	/// Resolves an expectation's command-line path after opening the workspace.

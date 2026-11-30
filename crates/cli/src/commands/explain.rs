@@ -17,6 +17,7 @@ use source_sentry_core::policy::Basis;
 
 use source_sentry_core::impact::Impact;
 use source_sentry_core::model::RepoPath;
+use source_sentry_core::ports::Snapshot;
 
 use super::impact::Search;
 use crate::cli::{ExplainArgs, parse_document};
@@ -46,16 +47,42 @@ pub(super) fn run(
 	args: &ExplainArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let evaluation = super::check::evaluate(workspace, &args.evaluation)?;
+	let repository = &workspace.repository;
+	if let Some(revision) = &args.evaluation.rev {
+		let snapshot = repository
+			.commit_snapshot(revision)
+			.map_err(|error| Failure::backend(&error))?;
+		run_in(workspace, &snapshot, origin, args, printer)
+	} else {
+		let snapshot = repository
+			.working_tree_snapshot()
+			.map_err(|error| Failure::backend(&error))?;
+		run_in(workspace, &snapshot, origin, args, printer)
+	}
+}
+
+/// [`run`] in `snapshot`, the one that `--rev` selects, which the
+/// evaluation and every search for citing documents read.
+fn run_in<S: Snapshot>(
+	workspace: &Workspace,
+	snapshot: &S,
+	origin: &RepoPath,
+	args: &ExplainArgs,
+	printer: Printer,
+) -> Result<u8, Failure> {
+	let evaluation =
+		super::check::evaluate_in(workspace, snapshot, &args.evaluation)?;
 	let rev = args.evaluation.rev.as_deref();
 	let subjects = match find(workspace, &evaluation, &args.subject) {
 		Ok(subjects) => subjects,
 		Err(failure) if failure.code == exit::REFUSED => {
-			let Some(path) = local_path(workspace, rev, &args.subject)? else {
+			let Some(path) =
+				local_path(workspace, snapshot, rev.is_none(), &args.subject)?
+			else {
 				return Err(failure);
 			};
 			let (answer, search) =
-				super::impact::citations(workspace, origin, rev, &path)?;
+				super::impact::citations_in(workspace, snapshot, origin, &path)?;
 			if answer.documents.is_empty() {
 				return Err(unanswered(workspace, failure, &search));
 			}
@@ -99,7 +126,7 @@ pub(super) fn run(
 		let mut text = explain(workspace, &evaluation, subject);
 		if let Some(path) = subject_path(subject) {
 			let (answer, search) =
-				super::impact::citations(workspace, origin, rev, path)?;
+				super::impact::citations_in(workspace, snapshot, origin, path)?;
 			code = code.max(search.code());
 			errors.extend(search.error_lines(workspace));
 			heading(&mut text, "Cited by");
@@ -126,12 +153,8 @@ pub(super) fn run(
 /// Writes each error line once on standard error: what `--quiet` keeps of
 /// an explanation, as `check` and `impact` keep their errors.
 fn write_errors(lines: impl IntoIterator<Item = String>) {
-	let mut written: Vec<String> = Vec::new();
-	for line in lines {
-		if !written.contains(&line) {
-			output::write_err(&line);
-			written.push(line);
-		}
+	for line in super::unique(lines) {
+		output::write_err(&line);
 	}
 }
 
@@ -171,16 +194,17 @@ fn subject_path(subject: &Subject) -> Option<&RepoPath> {
 
 /// The file that `argument` names, when it names one: not a remote
 /// identity, not the repository root and not a directory. A directory is
-/// one that `impact` refuses: one in git's view of the snapshot explained,
-/// or, in the working tree, a directory on disk that git does not track as
-/// a file.
+/// one that `impact` refuses: one in git's view of `snapshot`, the snapshot
+/// explained, or, when that is the working tree, a directory on disk that
+/// git does not track as a file.
 ///
 /// # Errors
 ///
-/// Exit 4 when the commit cannot be read.
-fn local_path(
+/// Exit 4 when the snapshot cannot be read.
+fn local_path<S: Snapshot>(
 	workspace: &Workspace,
-	rev: Option<&str>,
+	snapshot: &S,
+	working_tree: bool,
 	argument: &str,
 ) -> Result<Option<RepoPath>, Failure> {
 	let Some(DocumentId::Local(path)) = parse_document(argument)
@@ -189,7 +213,10 @@ fn local_path(
 	else {
 		return Ok(None);
 	};
-	let directory = super::impact::names_directory(workspace, rev, &path)?;
+
+	let tracked = snapshot.paths().map_err(|error| Failure::backend(&error))?;
+	let directory =
+		super::impact::is_directory(workspace, &tracked, &path, working_tree);
 	Ok((!directory).then_some(path))
 }
 

@@ -117,6 +117,19 @@ fn explain_path(
 	)
 }
 
+/// The items of `items` in their order, each kept where it first appears.
+/// Equality alone decides, as diagnostics have no hash or order, so the
+/// cost grows with the square of the count: the lists kept here are short.
+fn unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+	let mut kept = Vec::new();
+	for item in items {
+		if !kept.contains(&item) {
+			kept.push(item);
+		}
+	}
+	kept
+}
+
 /// The current instant, to the second: the evaluation instant of `check`
 /// without `--at`, and the time of every review, seal and retirement.
 fn now() -> Timestamp {
@@ -141,5 +154,18 @@ fn person(
 			.repository
 			.default_reviewer()
 			.map_err(|error| Failure::backend(&error)),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::unique;
+
+	/// Repeats are dropped where they recur, and the first occurrences keep
+	/// their order.
+	#[test]
+	fn unique_keeps_first_occurrences_in_order() {
+		assert_eq!(unique(["b", "a", "b", "c", "a"]), ["b", "a", "c"]);
+		assert_eq!(unique(Vec::<u8>::new()), Vec::<u8>::new());
 	}
 }

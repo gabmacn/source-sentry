@@ -577,18 +577,18 @@ pub(crate) enum DocumentArg {
 	Path(PathBuf),
 }
 
-/// The prefixes that make an argument a remote identity.
-const IDENTITY_KINDS: &[&str] = &["abstract", "google-drive", "canva", "miro"];
-
-/// Reads a document argument. Only the four identity prefixes make a remote
-/// identity, so a Windows path such as `C:\docs\a.md`, and a file name
-/// containing `:`, stay paths; `./abstract:x` names a file.
+/// Reads a document argument. Only the identity kinds that the core knows,
+/// [`RemoteIdentity::kinds`], make a remote identity, so a Windows path
+/// such as `C:\docs\a.md`, and a file name containing `:`, stay paths;
+/// `./abstract:x` names a file.
 pub(crate) fn parse_document(value: &str) -> Result<DocumentArg, String> {
 	match value.split_once(':') {
-		Some((kind, _)) if IDENTITY_KINDS.contains(&kind) => value
-			.parse::<RemoteIdentity>()
-			.map(DocumentArg::Remote)
-			.map_err(|error| error.to_string()),
+		Some((kind, _)) if RemoteIdentity::kinds().any(|known| known == kind) => {
+			value
+				.parse::<RemoteIdentity>()
+				.map(DocumentArg::Remote)
+				.map_err(|error| error.to_string())
+		}
 		_ if value.is_empty() => Err("the document is empty".to_owned()),
 		_ => Ok(DocumentArg::Path(PathBuf::from(value))),
 	}

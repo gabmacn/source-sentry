@@ -17,7 +17,11 @@ pub enum Service {
 }
 
 impl Service {
-	/// The name used in identity keys.
+	/// Every service, in declaration order. A new variant belongs here too,
+	/// so that its name is accepted as an identity kind.
+	pub const ALL: [Self; 3] = [Self::Canva, Self::GoogleDrive, Self::Miro];
+
+	/// The name used in identity keys: the one spelling of each service.
 	#[must_use]
 	pub fn name(self) -> &'static str {
 		match self {
@@ -25,6 +29,12 @@ impl Service {
 			Self::GoogleDrive => "google-drive",
 			Self::Miro => "miro",
 		}
+	}
+
+	/// The service whose [`Service::name`] is `name`, if any.
+	#[must_use]
+	pub fn from_name(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|service| service.name() == name)
 	}
 }
 
@@ -43,6 +53,18 @@ pub enum RemoteIdentity {
 		/// The service's stable file ID.
 		file_id: String,
 	},
+}
+
+impl RemoteIdentity {
+	/// The kind of an abstract identity: the prefix of `abstract:<name>`.
+	pub const ABSTRACT: &'static str = "abstract";
+
+	/// Every kind that prefixes a remote identity: [`RemoteIdentity::ABSTRACT`],
+	/// then each service's name in the order of [`Service::ALL`].
+	pub fn kinds() -> impl Iterator<Item = &'static str> {
+		std::iter::once(Self::ABSTRACT)
+			.chain(Service::ALL.into_iter().map(Service::name))
+	}
 }
 
 /// Why an identity was rejected.
@@ -65,7 +87,7 @@ pub enum IdentityError {
 impl fmt::Display for RemoteIdentity {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Abstract(id) => write!(formatter, "abstract:{id}"),
+			Self::Abstract(id) => write!(formatter, "{}:{id}", Self::ABSTRACT),
 			Self::Service { service, file_id } => {
 				write!(formatter, "{}:{file_id}", service.name())
 			}
@@ -87,13 +109,12 @@ impl FromStr for RemoteIdentity {
 		if !valid {
 			return Err(IdentityError::BadId(id.to_owned()));
 		}
-		let service = match kind {
-			"abstract" => return Ok(Self::Abstract(id.to_owned())),
-			"canva" => Service::Canva,
-			"google-drive" => Service::GoogleDrive,
-			"miro" => Service::Miro,
-			other => return Err(IdentityError::UnknownKind(other.to_owned())),
-		};
+		if kind == Self::ABSTRACT {
+			return Ok(Self::Abstract(id.to_owned()));
+		}
+
+		let service = Service::from_name(kind)
+			.ok_or_else(|| IdentityError::UnknownKind(kind.to_owned()))?;
 		Ok(Self::Service {
 			service,
 			file_id: id.to_owned(),
@@ -116,5 +137,31 @@ impl fmt::Display for DocumentId {
 			Self::Local(path) => path.fmt(formatter),
 			Self::Remote(identity) => identity.fmt(formatter),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// The kinds keep their spellings and order, and each one parses back to
+	/// an identity that displays it.
+	#[test]
+	fn every_kind_round_trips() {
+		assert_eq!(
+			RemoteIdentity::kinds().collect::<Vec<_>>(),
+			["abstract", "canva", "google-drive", "miro"]
+		);
+
+		for kind in RemoteIdentity::kinds() {
+			let key = format!("{kind}:a-1");
+			let identity: RemoteIdentity = key.parse().unwrap();
+			assert_eq!(identity.to_string(), key);
+		}
+
+		for service in Service::ALL {
+			assert_eq!(Service::from_name(service.name()), Some(service));
+		}
+		assert_eq!(Service::from_name("abstract"), None);
 	}
 }
