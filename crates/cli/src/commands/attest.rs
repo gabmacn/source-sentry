@@ -5,10 +5,11 @@ use std::fmt::Write as _;
 use source_sentry_core::mutate::{AttestRequest, AttestSummary, attest};
 
 use crate::cli::AttestArgs;
+use crate::commands::load;
 use crate::describe;
 use crate::exit::Failure;
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Runs `attest` on the working tree. Without `--expect`, the current state
 /// is recorded, and the summary reports what was bound. The
@@ -69,7 +70,7 @@ fn summary(
 	let mut text = format!(
 		"Attest {} ({})\n",
 		output::bold(&workspace.display_document(&summary.document)),
-		describe::location(workspace, &summary.declared_in)
+		crate::workspace::location(workspace, &summary.declared_in)
 	);
 	for source in &summary.sources {
 		let kind = if source.pattern { " (pattern)" } else { "" };

@@ -10,8 +10,8 @@ use source_sentry_core::model::Outcome;
 use super::super::super::state::{Key as Id, Named as _};
 use super::super::super::{Batch, BulkReread};
 use super::super::app::{App, Kept, Listed, Overlay, Past, Shown, Target};
+use super::super::text::{fit, fit_path, width, wrap};
 use super::pane::thumb;
-use super::text::{fit, fit_path, width, wrap};
 use super::{
 	ADDED, BLUE, CREAM, DIM, DIM_BLUE, FAINT, INK, NOT_DUE, Pen, REMOVED, dim,
 	hovered, not_due, outcome_color, selected, strong, text,

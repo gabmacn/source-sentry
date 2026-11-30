@@ -86,7 +86,7 @@ pub(super) fn fit_path(path: &str, columns: u16) -> String {
 /// `text` in rows of at most `columns` cells. Each grapheme lands in
 /// exactly one row: a wide character that does not fit moves whole to the
 /// next row, and one that takes no cell stays with the one before it.
-pub(in super::super) fn wrap(text: &str, columns: u16) -> Vec<String> {
+pub(super) fn wrap(text: &str, columns: u16) -> Vec<String> {
 	let mut rows = Vec::new();
 	let mut row = String::new();
 	let mut used: u16 = 0;

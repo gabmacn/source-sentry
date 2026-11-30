@@ -5,9 +5,10 @@ use std::fmt::Write as _;
 use source_sentry_core::mutate::{SchemaReport, migrate};
 
 use crate::cli::MigrateArgs;
+use crate::commands::load;
 use crate::exit::Failure;
 use crate::output::Printer;
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Runs `migrate` on the working tree. Lockfile schema 1 is the only one so
 /// far, so the plan is empty today.

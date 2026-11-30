@@ -3,15 +3,13 @@
 use std::{fmt::Write as _, fs, io};
 
 use source_sentry_core::model::DocumentId;
-use source_sentry_core::mutate::{
-	RenameRequest, RenameSourceKind, RenameSummary, rename,
-};
+use source_sentry_core::mutate::{RenameRequest, RenameSummary, rename};
 
 use crate::cli::RenameArgs;
-use crate::describe;
+use crate::commands::load;
 use crate::exit::{self, Failure};
 use crate::output::Printer;
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Plans, confirms and applies a rename using filesystem document paths.
 pub(super) fn run(
@@ -124,8 +122,8 @@ fn summary(workspace: &Workspace, summary: &RenameSummary) -> String {
 		"Rename {} to {}\n  declaration: {} -> {}\n  keep every source review, document review, seal and completion\n  old tombstones stay in place\n",
 		workspace.display_path(&summary.old),
 		workspace.display_path(&summary.new),
-		describe::location(workspace, &summary.from),
-		describe::location(workspace, &summary.to)
+		crate::workspace::location(workspace, &summary.from),
+		crate::workspace::location(workspace, &summary.to)
 	);
 	let _ = writeln!(
 		text,
@@ -133,8 +131,8 @@ fn summary(workspace: &Workspace, summary: &RenameSummary) -> String {
 		workspace.display_path(&summary.project_before),
 		workspace.display_path(&summary.project_after)
 	);
-	super::track::settings_preview(&mut text, &summary.settings);
-	source_changes(workspace, &mut text, &summary.sources);
+	super::moved::settings_preview(&mut text, &summary.settings);
+	super::moved::source_changes(workspace, &mut text, &summary.sources);
 	if summary.series_before != summary.series_after {
 		if let (Some(before), Some(after)) =
 			(&summary.series_before, &summary.series_after)
@@ -183,40 +181,5 @@ fn scope(
 			format!("directory {}", workspace.display_path(path))
 		}
 		other => other.to_string(),
-	}
-}
-
-/// Lists every rewritten source and reviewed member before confirmation.
-pub(super) fn source_changes(
-	workspace: &Workspace,
-	text: &mut String,
-	sources: &[source_sentry_core::mutate::RenamedSource],
-) {
-	for source in sources {
-		let document = workspace.display_document(&source.document);
-		match source.kind {
-			RenameSourceKind::UnmatchedPattern => {
-				let _ = writeln!(
-					text,
-					"  {document}: pattern `{}` no longer matches the renamed member; leave it unchanged for `check`",
-					source.before
-				);
-			}
-			kind => {
-				let label = match kind {
-					RenameSourceKind::Provenance => "provenance",
-					RenameSourceKind::Path => "path",
-					RenameSourceKind::Pattern | RenameSourceKind::UnmatchedPattern => {
-						"pattern"
-					}
-					RenameSourceKind::Member => "reviewed member (keep review)",
-				};
-				let _ = writeln!(
-					text,
-					"  {document}: {label} `{}` -> `{}`",
-					source.before, source.after
-				);
-			}
-		}
 	}
 }

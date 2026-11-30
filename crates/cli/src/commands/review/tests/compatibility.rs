@@ -7,7 +7,7 @@ use source_sentry_core::mutate::{
 
 use super::super::Answer;
 use super::support::{Repo, Script, local};
-use crate::workspace::load;
+use crate::commands::load;
 
 /// Registers a fixture document through the ordinary planner and backend.
 fn register(

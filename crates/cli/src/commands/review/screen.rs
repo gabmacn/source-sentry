@@ -7,6 +7,8 @@
 
 mod app;
 mod draw;
+mod geometry;
+mod text;
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +37,7 @@ use crate::workspace::Workspace;
 pub(super) fn supported() -> bool {
 	let room =
 		ratatui::crossterm::terminal::size().is_ok_and(|(columns, rows)| {
-			columns >= draw::MINIMUM.0 && rows >= draw::MINIMUM.1
+			columns >= geometry::MINIMUM.0 && rows >= geometry::MINIMUM.1
 		});
 	crate::output::full_colour() && room
 }

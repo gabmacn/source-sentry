@@ -27,8 +27,9 @@ use super::opening::Opening;
 use super::state::{Named as _, State};
 use super::{Answer, Batch, Bulk, BulkReread, Interface, View};
 use crate::cli::ReviewArgs;
+use crate::commands::load_project;
 use crate::exit::{self, Failure};
-use crate::workspace::{Workspace, load_project};
+use crate::workspace::Workspace;
 use source_sentry_core::review::{
 	self, Checkpoint, Restore, Unrestorable, changed_sources,
 };

@@ -1,7 +1,7 @@
 //! The question about what is selected, and the buttons below it.
 
 use super::super::app::{App, Cursor, Focus, Pane};
-use super::text::width;
+use super::super::text::width;
 use super::{Pen, button, dim, strong, text};
 
 /// One form of a key's label: its cap, its full label and its short one.

@@ -22,7 +22,7 @@ pub(super) use self::sidebar::Sidebar;
 use super::super::changes::Row;
 use super::super::session::Session;
 use super::super::state::Key as Id;
-use super::draw::Drawing;
+use super::geometry::{SIDEBAR, change_rows, pane_width, sides, text_rows};
 use crate::cli::ReviewArgs;
 use crate::describe;
 use crate::exit::Failure;
@@ -278,6 +278,22 @@ pub(super) struct Layout {
 	pub(super) hits: Vec<(Rect, Target)>,
 }
 
+/// What a drawing tells the controller about the screen as drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Drawing {
+	/// What a click acts on, and where, in drawing order: later entries lie
+	/// over earlier ones.
+	pub(super) hits: Vec<(Rect, Target)>,
+	/// Whether the window held the layout.
+	pub(super) fits: bool,
+	/// The width where the changes and the document wrapped their lines,
+	/// when the layout was drawn.
+	pub(super) columns: Option<u16>,
+	/// How far the open box's content scrolls at most, and how many of its
+	/// rows are in sight, when a box that scrolls inside itself was drawn.
+	pub(super) extent: Option<(usize, usize)>,
+}
+
 /// The mouse's pointer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Pointer {
@@ -350,7 +366,7 @@ impl<'a> App<'a> {
 			mode: Mode::Browse,
 			picks: Picks::default(),
 			layout: Layout {
-				columns: super::draw::MINIMUM.0,
+				columns: super::geometry::MINIMUM.0,
 				fits: true,
 				page: 10,
 				hits: Vec::new(),
@@ -700,5 +716,23 @@ impl<'a> App<'a> {
 			.and_then(|shown| shown.files().get(self.file))
 			.map(|file| file.entry.rows.as_slice())
 			.unwrap_or_default()
+	}
+}
+
+/// How many rows the changes or the document take on a screen `columns`
+/// wide, once their lines are wrapped: the rows that scrolling reaches. The
+/// drawing wraps them in the same sides of the pane.
+pub(super) fn pane_rows(app: &App, pane: Pane, columns: u16) -> usize {
+	let Some(shown) = &app.shown else {
+		return 0;
+	};
+	let (changes, document, _) =
+		sides(Rect::new(SIDEBAR + 2, 0, pane_width(columns), 0));
+	match pane {
+		Pane::Changes => change_rows(app.rows(), changes.width).len(),
+		Pane::Document => shown
+			.text
+			.as_ref()
+			.map_or(0, |lines| text_rows(lines, document.width).len()),
 	}
 }

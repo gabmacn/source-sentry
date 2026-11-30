@@ -4,8 +4,8 @@
 
 use std::rc::Rc;
 
-use super::super::app::{App, Area, Key, Pane};
-use super::super::draw;
+use super::super::app::{App, Area, Key, Pane, pane_rows};
+use super::super::{geometry, text};
 use super::{Repo, drawn, fixture, json, press, shows};
 
 /// Forty-eight different ideographs, each two cells wide.
@@ -19,13 +19,13 @@ fn ideographs() -> String {
 #[test]
 fn rows_wrap_by_the_cells_each_character_takes() {
 	let wide = ideographs();
-	let rows = draw::wrap(&wide, 9);
+	let rows = text::wrap(&wide, 9);
 	assert!(rows.iter().all(|row| row.chars().count() == 4), "{rows:?}");
 	assert_eq!(rows.concat(), wide);
 	let combined = "e\u{301}e\u{301}e\u{301}";
-	assert_eq!(draw::wrap(combined, 2), ["e\u{301}e\u{301}", "e\u{301}"]);
-	assert_eq!(draw::wrap("ab\u{200b}cd", 2), ["ab\u{200b}", "cd"]);
-	assert_eq!(draw::wrap("", 5), [""]);
+	assert_eq!(text::wrap(combined, 2), ["e\u{301}e\u{301}", "e\u{301}"]);
+	assert_eq!(text::wrap("ab\u{200b}cd", 2), ["ab\u{200b}", "cd"]);
+	assert_eq!(text::wrap("", 5), [""]);
 }
 
 /// A line of wide characters shows every one of them, in the changes and in
@@ -76,7 +76,7 @@ fn a_line_taller_than_the_pane_scrolls_to_its_last_row() {
 	assert!(!shows(&drawn(&mut app, 80, 20), "WRAPPED_TAIL"));
 	// At 80 columns, a change's text takes 38 cells of each row, so the line
 	// alone takes 32 rows.
-	let last = draw::pane_rows(&app, Pane::Changes, 80) - 1;
+	let last = pane_rows(&app, Pane::Changes, 80) - 1;
 	assert!(last >= 32, "{last}");
 	press(&mut app, &[Key::PageDown]);
 	assert_eq!(app.scroll.0, 6);
@@ -88,7 +88,7 @@ fn a_line_taller_than_the_pane_scrolls_to_its_last_row() {
 	// At 120 columns the line takes 16 rows; the position drawn and the next
 	// page start from the last of them.
 	press(&mut app, &[Key::PageDown; 10]);
-	let wider = draw::pane_rows(&app, Pane::Changes, 120) - 1;
+	let wider = pane_rows(&app, Pane::Changes, 120) - 1;
 	assert!(wider < last, "{wider}");
 	assert!(shows(&drawn(&mut app, 120, 30), "WRAPPED_TAIL"));
 	press(&mut app, &[Key::PageUp]);
@@ -148,7 +148,7 @@ fn the_screen_draws_at_its_smallest_size_and_below() {
 	shown.live_mut().unwrap().facts =
 		format!("{}, {}", "y".repeat(60), "z".repeat(60));
 	shown.compared_mut().unwrap().files.clear();
-	let (columns, rows) = draw::MINIMUM;
+	let (columns, rows) = geometry::MINIMUM;
 	for _ in ["changes", "document"] {
 		for (width, height) in [
 			(columns, rows),
@@ -157,7 +157,7 @@ fn the_screen_draws_at_its_smallest_size_and_below() {
 			(columns - 1, rows - 1),
 		] {
 			let screen = drawn(&mut app, width, height);
-			if (width, height) != draw::MINIMUM {
+			if (width, height) != geometry::MINIMUM {
 				continue;
 			}
 			for row in &screen[2..usize::from(rows) - 3] {

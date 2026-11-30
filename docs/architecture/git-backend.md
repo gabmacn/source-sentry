@@ -16,7 +16,7 @@ Two invariants govern every module in `crates/git/`:
 | File | Responsibility |
 |---|---|
 | `crates/git/src/lib.rs` | Public API surface: `GitRepository`, `ReviewerNames`, `WorkingTreeSnapshot`, `CommitSnapshot`, `ApplyError`, `Unwritable`, `AssumeUnchangedPlaceholder`, `PathCommit`, `PathCommits`. |
-| `crates/git/src/repository.rs` | Repository opening (`open`, `open_from_env`), `HEAD` and revision resolution, snapshot construction, git configuration queries (including `reviewer_names`, the raw values of `source-sentry.reviewer` and `user.name`), working-tree status helpers, temporary-index detection, and alternate object database attachment. |
+| `crates/git/src/repository.rs` | Repository opening (`open`, `open_from_env`), `HEAD` and revision resolution, git configuration queries (including `reviewer_names`, the raw values of `source-sentry.reviewer` and `user.name`), working-tree status helpers, temporary-index detection, and alternate object database attachment. |
 | `crates/git/src/discover.rs` | Environment-honouring discovery via `git rev-parse --path-format=absolute` and `git count-objects -v` to resolve `git_dir`, `common_dir`, `objects`, `work_dir`, `prefix`, and `GIT_ALTERNATE_OBJECT_DIRECTORIES`. |
 | `crates/git/src/command.rs` | Bound and unbound `git` subprocess execution (`Git`), environment sanitization, concurrent stdin/stdout piping, and Windows long-path diagnostics. |
 | `crates/git/src/ids.rs` | Conversions between `git2::Oid` / `git2::ObjectFormat` and `ObjectId` / `HashAlgorithm`, plus native in-memory blob hashing (`blob_oid`) for SHA-1 and SHA-256. |
@@ -24,7 +24,7 @@ Two invariants govern every module in `crates/git/`:
 | `crates/git/src/advice.rs` | `AssumeUnchangedPlaceholder`, the `BackendError` source whose message advises a git command. It names the command as a core `Suggestion`, which the caller's `RenderContext` spells. |
 | `crates/git/src/index.rs` | Index reading via `git ls-files -z --stage -t`, handling sparse/split indexes, skip-worktree entries, gitlinks, symlinks, and unmerged conflict stages. |
 | `crates/git/src/presence.rs` | Non-symlink-following filesystem probing (`Probe`, `Presence`), ancestor directory caching, and cross-platform symlink target encoding. |
-| `crates/git/src/snapshot.rs` | `WorkingTreeSnapshot` and `CommitSnapshot` implementations of `Snapshot`, including canonical byte reads and symlink placeholder handling under `core.symlinks=false`. |
+| `crates/git/src/snapshot.rs` | `WorkingTreeSnapshot` and `CommitSnapshot` implementations of `Snapshot`, including canonical byte reads and symlink placeholder handling under `core.symlinks=false`, and their construction (`GitRepository::working_tree_snapshot`, `GitRepository::commit_snapshot`). It builds on `repository.rs`, which does not name the snapshot types. |
 | `crates/git/src/canonical.rs` | `Canonicalizer` batching working-tree canonical blob ID computation across attributes, Git LFS, EOL checks, `git hash-object`, and `git diff`. |
 | `crates/git/src/attributes/mod.rs` | Batched `git check-attr -z --stdin` queries for `filter`, `working-tree-encoding`, `text`, `crlf`, and `ident`. |
 | `crates/git/src/attributes/origin.rs` | Git-compatible `.gitattributes` stack evaluator used to locate the defining line of an unsupported filter or disambiguate reserved filter driver names. |

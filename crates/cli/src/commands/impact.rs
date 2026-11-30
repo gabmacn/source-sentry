@@ -824,14 +824,14 @@ pub(super) fn cited_by(
 	}
 	if !answer.documents.is_empty() {
 		let revision = rev.map_or_else(String::new, |revision| {
-			format!(" --rev {}", super::shell_word(revision))
+			format!(" --rev {}", crate::quote::shell_word(revision))
 		});
 		let _ = writeln!(
 			text,
 			"  `{} impact {}{revision}` also lists the documents that cite \
 			 these in turn",
 			workspace.command_prefix(),
-			super::shell_word(&workspace.document_argument(path))
+			crate::quote::shell_word(&workspace.document_argument(path))
 		);
 	}
 	let outside = search.outside();

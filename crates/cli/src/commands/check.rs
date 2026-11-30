@@ -16,10 +16,11 @@ use source_sentry_core::report::{CheckReport, to_project_json};
 use source_sentry_git::GitRepository;
 
 use crate::cli::{CheckArgs, EvaluationArgs, Format};
+use crate::commands::valid_contexts;
 use crate::describe;
 use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, valid_contexts};
+use crate::workspace::Workspace;
 
 /// Runs `check`. The exit code is the evaluation's under `--fail-on`.
 /// `--no-cache` changes nothing yet, because no cache exists.
@@ -365,7 +366,7 @@ fn diagnostic_line(workspace: &Workspace, diagnostic: &Diagnostic) -> String {
 	format!(
 		"{}  {}  {}",
 		diagnostic_head(diagnostic),
-		describe::location(workspace, &diagnostic.location),
+		crate::workspace::location(workspace, &diagnostic.location),
 		diagnostic.message
 	)
 }
@@ -437,7 +438,7 @@ fn add_hints(
 				diagnostic.message,
 				". If it was renamed, run `{} rename {} <new>` after moving the file with `git mv`",
 				workspace.command_prefix(),
-				super::shell_word(&argument)
+				crate::quote::shell_word(&argument)
 			);
 		} else if diagnostic.kind == DiagnosticKind::OutsideAuthority
 			&& diagnostic
@@ -460,12 +461,12 @@ fn add_hints(
 				"`{}` is declared outside its project. Run `{} track {} --from {} --to {}` to move the declaration into its project",
 				workspace.display_path(path),
 				workspace.command_prefix(),
-				super::shell_word(&argument),
-				super::shell_word(&format!(
+				crate::quote::shell_word(&argument),
+				crate::quote::shell_word(&format!(
 					"lockfile:{}",
 					workspace.display_path(&from)
 				)),
-				super::shell_word(&format!(
+				crate::quote::shell_word(&format!(
 					"lockfile:{}",
 					workspace.display_path(&project)
 				))

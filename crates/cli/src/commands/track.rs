@@ -8,16 +8,17 @@ use source_sentry_core::model::{
 	parse_date,
 };
 use source_sentry_core::mutate::{
-	CarriedTombstone, PatternMatches, Placement, Registered, Setting,
-	SettingsPreview, Target, TrackFromRequest, TrackFromSummary, TrackRequest,
-	TrackSummary, track, track_from,
+	CarriedTombstone, PatternMatches, Placement, Registered, Target,
+	TrackFromRequest, TrackFromSummary, TrackRequest, TrackSummary, track,
+	track_from,
 };
 
 use crate::cli::{DocumentArg, PlacementArg, TrackArgs};
+use crate::commands::load;
 use crate::describe;
 use crate::exit::Failure;
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Resolves an owner placement's project, refusing a directory inside a project.
 fn remote_project(
@@ -82,7 +83,7 @@ pub(super) fn run(
 			Placement::OnFile => workspace.scope.clone(),
 		};
 		let (configs, inventory) =
-			crate::workspace::load_project(workspace, &snapshot, &source)?;
+			crate::commands::load_project(workspace, &snapshot, &source)?;
 		let planned = track_from(&snapshot, &configs, &inventory, &request)
 			.map_err(|error| Failure::mutate(workspace, &error))?;
 		(planned.plan, moved_summary(workspace, &planned.summary))
@@ -271,7 +272,7 @@ pub(super) fn registration(
 			 it will read:",
 			output::bold(&workspace.display_document(&registered.document)),
 			placement_name(workspace, &registered.placement),
-			describe::location(workspace, &registered.declared_in)
+			crate::workspace::location(workspace, &registered.declared_in)
 		);
 	} else {
 		let _ = writeln!(
@@ -279,7 +280,7 @@ pub(super) fn registration(
 			"Track {} as unattested, {} ({}{created})",
 			output::bold(&workspace.display_document(&registered.document)),
 			placement_name(workspace, &registered.placement),
-			describe::location(workspace, &registered.declared_in)
+			crate::workspace::location(workspace, &registered.declared_in)
 		);
 	}
 	if let Some(inherited) = &registered.inherited {
@@ -410,8 +411,8 @@ fn moved_summary(workspace: &Workspace, summary: &TrackFromSummary) -> String {
 			text,
 			"Move {} from {} to {}{created}",
 			output::bold(&workspace.display_document(&moved.document)),
-			describe::location(workspace, &moved.from),
-			describe::location(workspace, &moved.to)
+			crate::workspace::location(workspace, &moved.from),
+			crate::workspace::location(workspace, &moved.to)
 		);
 		let _ = writeln!(
 			text,
@@ -419,79 +420,9 @@ fn moved_summary(workspace: &Workspace, summary: &TrackFromSummary) -> String {
 			workspace.display_path(&moved.project_before),
 			workspace.display_path(&moved.project_after)
 		);
-		settings_preview(&mut text, &moved.settings);
-		super::rename::source_changes(workspace, &mut text, &moved.sources);
+		super::moved::settings_preview(&mut text, &moved.settings);
+		super::moved::source_changes(workspace, &mut text, &moved.sources);
 	}
 	carried(workspace, &mut text, &summary.carried);
 	text
-}
-
-/// Class names separated by commas, or `none`.
-fn class_names(classes: &[ClassName]) -> String {
-	names(&classes.iter().map(ClassName::as_str).collect::<Vec<_>>())
-}
-
-/// Names separated by commas, or `none`.
-fn names<T: AsRef<str>>(names: &[T]) -> String {
-	if names.is_empty() {
-		"none".to_owned()
-	} else {
-		names
-			.iter()
-			.map(AsRef::as_ref)
-			.collect::<Vec<_>>()
-			.join(", ")
-	}
-}
-
-/// A cadence or a reread schedule, or `none`.
-fn cadence(cadence: Option<&Cadence>) -> String {
-	cadence.map_or_else(
-		|| "none".to_owned(),
-		|cadence| format!("{} from {}", cadence.rrule, cadence.dtstart),
-	)
-}
-
-/// Prints every effective setting whose value changes in a move.
-pub(super) fn settings_preview(text: &mut String, preview: &SettingsPreview) {
-	if preview.changed.is_empty() && preview.configuration.is_empty() {
-		text.push_str("  its effective settings stay the same\n");
-	}
-	for setting in &preview.changed {
-		let (name, before, after) = match setting {
-			Setting::Classes => (
-				"classes",
-				class_names(&preview.before.classes.value),
-				class_names(&preview.after.classes.value),
-			),
-			Setting::Owners => (
-				"owners",
-				names(&preview.before.owners.value),
-				names(&preview.after.owners.value),
-			),
-			Setting::Grace => (
-				"grace",
-				describe::count(preview.before.grace.value as usize, "day", "days"),
-				describe::count(preview.after.grace.value as usize, "day", "days"),
-			),
-			Setting::Cadence => (
-				"cadence",
-				cadence(preview.before.cadence.value.as_ref()),
-				cadence(preview.after.cadence.value.as_ref()),
-			),
-			Setting::Reread => (
-				"reread",
-				cadence(preview.before.reread.value.as_ref()),
-				cadence(preview.after.reread.value.as_ref()),
-			),
-		};
-		let _ = writeln!(text, "  {name} changes: {before} → {after}");
-	}
-	for change in &preview.configuration {
-		let _ = writeln!(
-			text,
-			"  {} changes: {} -> {}",
-			change.setting, change.before, change.after
-		);
-	}
 }

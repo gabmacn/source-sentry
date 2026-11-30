@@ -10,8 +10,6 @@ use crate::{
 	command::{Git, exit_failure},
 	error::{self, caused, failure},
 	ids::{algorithm_of_format, git_oid, object_id},
-	index::read_index,
-	snapshot::{CommitSnapshot, WorkingTreeSnapshot},
 };
 
 /// The names git's configuration gives for recording a review, as
@@ -281,41 +279,6 @@ impl GitRepository {
 				error::git(format!("cannot resolve the revision `{revision}`"), source)
 			})?;
 		Ok(CommitId(object_id(commit.id(), self.algorithm)?))
-	}
-
-	/// A snapshot of the working tree on top of `HEAD`.
-	///
-	/// Its membership is the index's at this moment: tracked paths only, with
-	/// paths that sparse checkout omits present through their index blobs.
-	/// File contents are read when asked for.
-	///
-	/// # Errors
-	///
-	/// Fails for a bare repository, when `HEAD` cannot be read, and when
-	/// `git ls-files` fails or lists a path that Source Sentry cannot
-	/// represent.
-	pub fn working_tree_snapshot(
-		&self,
-	) -> Result<WorkingTreeSnapshot<'_>, BackendError> {
-		self.require_work_dir()?;
-		let head = self.head()?;
-		let index = read_index(&self.git, self.algorithm)?;
-		Ok(WorkingTreeSnapshot::new(self, head, index))
-	}
-
-	/// A snapshot of a commit's tree, for `--rev`. `revision` is
-	/// resolved like [`GitRepository::resolve`].
-	///
-	/// # Errors
-	///
-	/// Fails like [`GitRepository::resolve`], and when the commit's tree
-	/// cannot be read completely.
-	pub fn commit_snapshot(
-		&self,
-		revision: &str,
-	) -> Result<CommitSnapshot<'_>, BackendError> {
-		let commit = self.resolve(revision)?;
-		CommitSnapshot::new(self, commit)
 	}
 
 	/// The two names git's configuration gives for recording a review, as

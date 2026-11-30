@@ -409,8 +409,8 @@ impl App<'_> {
 		if self.shown.is_none() {
 			return;
 		}
-		let last = super::super::draw::pane_rows(self, pane, self.layout.columns)
-			.saturating_sub(1);
+		let last =
+			super::pane_rows(self, pane, self.layout.columns).saturating_sub(1);
 		let scroll = match pane {
 			Pane::Changes => &mut self.scroll.0,
 			Pane::Document => &mut self.scroll.1,

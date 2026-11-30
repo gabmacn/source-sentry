@@ -6,7 +6,7 @@ use source_sentry_core::model::Outcome;
 
 use super::super::super::state::{Key as Id, Named as _};
 use super::super::app::{App, Cursor, Focus, Kind, Target};
-use super::text::{fit, fit_path};
+use super::super::text::{fit, fit_path};
 use super::{
 	BLUE, CREAM, DIM, INK, NOT_DUE, Pen, dim, hovered, muted, not_due,
 	outcome_color, picked_bar, selected, text,

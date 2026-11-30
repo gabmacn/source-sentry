@@ -244,7 +244,7 @@ mod tests {
 			.unwrap();
 			format!(
 				"sh {} --wait",
-				crate::commands::shell_word(&script.to_string_lossy())
+				crate::quote::shell_word(&script.to_string_lossy())
 			)
 		};
 		launch(&command, &target).unwrap();

@@ -6,10 +6,11 @@ use source_sentry_core::model::SourceDecl;
 use source_sentry_core::mutate::{self, UntrackRequest, UntrackSummary};
 
 use crate::cli::UntrackArgs;
+use crate::commands::load;
 use crate::describe;
 use crate::exit::Failure;
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Runs `untrack` on the working tree.
 ///
@@ -55,7 +56,7 @@ fn summary(workspace: &Workspace, summary: &UntrackSummary) -> String {
 		"Remove sources from the declaration of {}, {} ({})\n",
 		output::bold(&workspace.display_document(&summary.document)),
 		super::track::placement_name(workspace, &summary.placement),
-		describe::location(workspace, &summary.declared_in)
+		crate::workspace::location(workspace, &summary.declared_in)
 	);
 	for source in &summary.removed {
 		let (kind, declared) = match source {

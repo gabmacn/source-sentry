@@ -7,10 +7,11 @@ use source_sentry_core::mutate::{
 };
 
 use crate::cli::RecordArgs;
+use crate::commands::load;
 use crate::describe;
 use crate::exit::Failure;
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Runs `seal` on the working tree. `--by` defaults as `--reviewer` does.
 ///

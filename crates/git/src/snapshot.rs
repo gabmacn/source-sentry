@@ -14,7 +14,9 @@ use crate::{
 	canonical::Canonicalizer,
 	error::{self, failure},
 	ids::{blob_oid, object_id},
-	index::{IndexRecord, MODE_GITLINK, MODE_SYMLINK, is_regular, repo_path},
+	index::{
+		IndexRecord, MODE_GITLINK, MODE_SYMLINK, is_regular, read_index, repo_path,
+	},
 	presence::{Presence, Probe, native},
 	repository::GitRepository,
 };
@@ -49,7 +51,7 @@ pub struct WorkingTreeSnapshot<'repo> {
 
 impl<'repo> WorkingTreeSnapshot<'repo> {
 	/// A snapshot over `index`, based on `head`.
-	pub(crate) fn new(
+	fn new(
 		repository: &'repo GitRepository,
 		head: Option<CommitId>,
 		index: BTreeMap<RepoPath, IndexRecord>,
@@ -247,7 +249,7 @@ enum TreeFile {
 
 impl<'repo> CommitSnapshot<'repo> {
 	/// Reads the complete tree of `commit`.
-	pub(crate) fn new(
+	fn new(
 		repository: &'repo GitRepository,
 		commit: CommitId,
 	) -> Result<Self, BackendError> {
@@ -374,6 +376,43 @@ fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
 		converted.push(byte);
 	}
 	converted
+}
+
+impl GitRepository {
+	/// A snapshot of the working tree on top of `HEAD`.
+	///
+	/// Its membership is the index's at this moment: tracked paths only, with
+	/// paths that sparse checkout omits present through their index blobs.
+	/// File contents are read when asked for.
+	///
+	/// # Errors
+	///
+	/// Fails for a bare repository, when `HEAD` cannot be read, and when
+	/// `git ls-files` fails or lists a path that Source Sentry cannot
+	/// represent.
+	pub fn working_tree_snapshot(
+		&self,
+	) -> Result<WorkingTreeSnapshot<'_>, BackendError> {
+		self.require_work_dir()?;
+		let head = self.head()?;
+		let index = read_index(self.git(), self.algorithm())?;
+		Ok(WorkingTreeSnapshot::new(self, head, index))
+	}
+
+	/// A snapshot of a commit's tree, for `--rev`. `revision` is
+	/// resolved like [`GitRepository::resolve`].
+	///
+	/// # Errors
+	///
+	/// Fails like [`GitRepository::resolve`], and when the commit's tree
+	/// cannot be read completely.
+	pub fn commit_snapshot(
+		&self,
+		revision: &str,
+	) -> Result<CommitSnapshot<'_>, BackendError> {
+		let commit = self.resolve(revision)?;
+		CommitSnapshot::new(self, commit)
+	}
 }
 
 #[cfg(test)]

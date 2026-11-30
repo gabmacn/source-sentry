@@ -5,10 +5,13 @@ use ratatui::style::{Modifier, Style};
 
 use super::super::super::changes::Row;
 use super::super::app::{App, Focus, Pane, Shown, Target};
-use super::text::{fit_path, width, wrap};
+use super::super::geometry::{
+	CHANGE_MARGIN, TEXT_MARGIN, change_rows, sides, text_rows,
+};
+use super::super::text::{fit_path, width};
 use super::{
-	ADDED, CREAM, DIM, Pen, REMOVED, SIDEBAR, WIDE, dim, faint, hovered, muted,
-	outcome_color, picked_bar, selected, strong, text,
+	ADDED, CREAM, DIM, Pen, REMOVED, dim, faint, hovered, muted, outcome_color,
+	picked_bar, selected, strong, text,
 };
 use crate::output;
 
@@ -97,107 +100,6 @@ pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 	}
 }
 
-/// The pane's width on a screen `columns` wide: what the sidebar, its
-/// divider and the margins leave.
-pub(super) fn pane_width(columns: u16) -> u16 {
-	columns.saturating_sub(SIDEBAR + 3)
-}
-
-/// Where the changes and the document go in `below`, the pane under its
-/// heading: side by side on a wide screen, with the column of the divider
-/// between them, and otherwise each in the whole of it.
-fn sides(below: Rect) -> (Rect, Rect, Option<u16>) {
-	if below.width.saturating_add(SIDEBAR + 3) < WIDE {
-		return (below, below, None);
-	}
-	let half = below.width.saturating_sub(3) / 2;
-	let divider = below.x + half + 1;
-	let right = Rect::new(
-		divider + 2,
-		below.y,
-		below.right().saturating_sub(divider + 2),
-		below.height,
-	);
-	(
-		Rect::new(below.x, below.y, half, below.height),
-		right,
-		Some(divider),
-	)
-}
-
-/// The cells a side of the pane keeps for a change's number, its sign and
-/// the scrollbar, beside the change's text.
-const CHANGE_MARGIN: u16 = 9;
-/// The cells a side of the pane keeps for a line's number and the
-/// scrollbar, beside the document's text.
-const TEXT_MARGIN: u16 = 7;
-
-/// `lines` wrapped to `columns` cells, row by row: each row with the index of
-/// its line and whether it is the line's first.
-fn wrapped<S: AsRef<str>>(
-	lines: impl IntoIterator<Item = S>,
-	columns: u16,
-) -> Vec<(usize, bool, String)> {
-	lines
-		.into_iter()
-		.enumerate()
-		.flat_map(|(index, line)| {
-			wrap(line.as_ref(), columns)
-				.into_iter()
-				.enumerate()
-				.map(move |(part, row)| (index, part == 0, row))
-		})
-		.collect()
-}
-
-/// What a row of the changes says: where a group of changes starts, a note,
-/// or a line's text.
-fn said(row: &Row) -> std::borrow::Cow<'_, str> {
-	match row {
-		Row::Hunk(line) => format!("from line {line}").into(),
-		Row::NoNewline => "\\ No newline at end of file".into(),
-		Row::Note(note) => (*note).into(),
-		Row::Line { text, .. } => text.as_str().into(),
-	}
-}
-
-/// The selected file's changes as drawn on a side of the pane `width` cells
-/// wide, row by row.
-fn change_rows(app: &App, width: u16) -> Vec<(usize, bool, String)> {
-	wrapped(
-		app.rows().iter().map(said),
-		width.saturating_sub(CHANGE_MARGIN),
-	)
-}
-
-/// The document's text as drawn on a side of the pane `width` cells wide,
-/// row by row.
-fn text_rows(lines: &[String], width: u16) -> Vec<(usize, bool, String)> {
-	wrapped(lines, width.saturating_sub(TEXT_MARGIN))
-}
-
-/// How many rows the changes or the document take on a screen `columns`
-/// wide, once their lines are wrapped: the rows that scrolling reaches. The
-/// drawing wraps them in the same sides of the pane.
-pub(in super::super) fn pane_rows(
-	app: &App,
-	pane: Pane,
-	columns: u16,
-) -> usize {
-	let Some(shown) = &app.shown else {
-		return 0;
-	};
-	let (changes, document, _) =
-		sides(Rect::new(SIDEBAR + 2, 0, pane_width(columns), 0));
-	match pane {
-		Pane::Changes => change_rows(app, changes.width).len(),
-		Pane::Document => shown
-			.text
-			.as_ref()
-			.map_or(0, |lines| text_rows(lines, document.width).len()),
-	}
-}
-
 /// The changed files, then the selected file's changes.
 fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 	let heading = if app.pane() == Pane::Changes {
@@ -241,7 +143,7 @@ fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 		area.width,
 		area.bottom().saturating_sub(y + 1),
 	);
-	let drawn = change_rows(app, area.width);
+	let drawn = change_rows(app.rows(), area.width);
 	// A resize can leave the position past the last row; it shows that row.
 	let at = app.scroll.0.min(drawn.len().saturating_sub(1));
 	rows(app, drawn.get(at..).unwrap_or_default(), pen, below);

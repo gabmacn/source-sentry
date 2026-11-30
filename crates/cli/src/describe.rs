@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
-use source_sentry_core::claims::Location;
 use source_sentry_core::config::{Origin, Scope};
 use source_sentry_core::evaluate::schedule::{Deadline, DeadlineKind};
 use source_sentry_core::evaluate::settings::SettingOrigin;
@@ -105,7 +104,7 @@ pub(crate) fn inheritance_hint(
 	let command = format!(
 		"{} track {}",
 		workspace.command_prefix(),
-		crate::commands::shell_word(&path)
+		crate::quote::shell_word(&path)
 	);
 	let predecessor = workspace.display_path(predecessor);
 	Some(format!(
@@ -500,26 +499,6 @@ pub(crate) fn setting_origin(
 	}
 }
 
-/// Where a diagnostic points: `file:line:column`, or the file and field
-/// when the line is unknown.
-pub(crate) fn location(workspace: &Workspace, location: &Location) -> String {
-	let mut text = workspace.display_path(&location.file);
-	match (location.line, location.column) {
-		(Some(line), Some(column)) => {
-			let _ = write!(text, ":{line}:{column}");
-		}
-		(Some(line), None) => {
-			let _ = write!(text, ":{line}");
-		}
-		(None, _) => {
-			if let Some(field) = &location.field {
-				let _ = write!(text, " `{field}`");
-			}
-		}
-	}
-	text
-}
-
 /// A subject's deadline in full; see [`deadline`]. A series asks for its
 /// next entry rather than a review.
 pub(crate) fn subject_deadline(subject: &Subject) -> Option<String> {
@@ -586,7 +565,7 @@ pub(crate) fn reread_hint(
 	let command = format!(
 		"{} attest {} --reread",
 		workspace.command_prefix(),
-		crate::commands::shell_word(&argument)
+		crate::quote::shell_word(&argument)
 	);
 	Some(format!("Reread it whole, then run `{command}`"))
 }

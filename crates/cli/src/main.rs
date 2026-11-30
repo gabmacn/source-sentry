@@ -12,6 +12,7 @@ mod describe;
 mod exit;
 mod mark;
 mod output;
+mod quote;
 mod workspace;
 
 use std::io::{self, IsTerminal as _};

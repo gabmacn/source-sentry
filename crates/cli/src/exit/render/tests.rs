@@ -23,7 +23,8 @@ use source_sentry_core::ports::{BackendError, BackendErrorKind, Refusal};
 use source_sentry_git::{ApplyError, AssumeUnchangedPlaceholder};
 
 use super::super::Failure;
-use crate::workspace::{Workspace, load};
+use crate::commands::load;
+use crate::workspace::Workspace;
 
 /// Every refusal, with variations for each branch of its message, whose
 /// paths lie below `base`.
@@ -593,7 +594,7 @@ fn other_failures(start: &Path) -> String {
 /// `text` with the shell word of `start` replaced by `<repo>`.
 fn anonymous(text: &str, start: &Path) -> String {
 	text.replace(
-		&crate::commands::shell_word(&start.display().to_string()),
+		&crate::quote::shell_word(&start.display().to_string()),
 		"<repo>",
 	)
 }

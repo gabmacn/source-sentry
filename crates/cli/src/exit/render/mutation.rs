@@ -9,7 +9,6 @@ use source_sentry_core::claims::{
 use source_sentry_core::model::{DocumentId, PathDisplay, RepoPath};
 use source_sentry_core::mutate::{MutateError, RenderContext, Suggestion};
 
-use crate::describe;
 use crate::workspace::Workspace;
 
 /// Shows a refusal from the workspace, with the inventory the planner read
@@ -46,7 +45,7 @@ impl<'a> WorkspaceContext<'a> {
 			return format!(
 				"{} track {} --from on-file --to {unknown}",
 				workspace.command_prefix(),
-				crate::commands::shell_word(&workspace.display_document(document))
+				crate::quote::shell_word(&workspace.display_document(document))
 			);
 		};
 
@@ -60,7 +59,7 @@ impl<'a> WorkspaceContext<'a> {
 						LockfileKind::Remote { .. } => None,
 					})
 					.unwrap_or_else(|| path.parent().unwrap_or(RepoPath::ROOT));
-				crate::commands::shell_word(&format!(
+				crate::quote::shell_word(&format!(
 					"lockfile:{}",
 					workspace.display_path(&directory)
 				))
@@ -69,7 +68,7 @@ impl<'a> WorkspaceContext<'a> {
 		format!(
 			"{} track {} --from on-file --to {to}",
 			workspace.command_prefix(),
-			crate::commands::shell_word(&workspace.document_argument(path))
+			crate::quote::shell_word(&workspace.document_argument(path))
 		)
 	}
 }
@@ -102,13 +101,13 @@ impl RenderContext for WorkspaceContext<'_> {
 	}
 
 	fn location(&self, location: &Location) -> String {
-		describe::location(self.workspace, location)
+		crate::workspace::location(self.workspace, location)
 	}
 
 	fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
 		format!(
 			"{}: {}",
-			describe::location(self.workspace, &diagnostic.location),
+			crate::workspace::location(self.workspace, &diagnostic.location),
 			diagnostic.message
 		)
 	}

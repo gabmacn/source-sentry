@@ -10,10 +10,11 @@ use source_sentry_core::mutate::{
 };
 
 use crate::cli::InitArgs;
+use crate::commands::load;
 use crate::describe;
 use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// Runs `init` on the working tree.
 ///

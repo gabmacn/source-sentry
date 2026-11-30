@@ -10,7 +10,6 @@ mod header;
 mod pane;
 mod question;
 mod sidebar;
-mod text;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -21,21 +20,13 @@ use self::boxes::{overlay_box, step_back};
 use self::header::header;
 #[cfg(test)]
 pub(super) use self::pane::joint;
-pub(super) use self::pane::pane_rows;
-use self::pane::{pane, pane_width};
+use self::pane::pane;
 use self::question::question;
 use self::sidebar::sidebar;
-#[cfg(test)]
-pub(super) use self::text::wrap;
-use self::text::{fit, width};
-use super::app::{App, Area, Key, Target};
+use super::app::{App, Area, Drawing, Key, Target};
+use super::geometry::{MINIMUM, SIDEBAR, WIDE, pane_width};
+use super::text::{fit, width};
 
-/// The smallest screen the layout fits: columns, then rows.
-pub(super) const MINIMUM: (u16, u16) = (80, 20);
-/// The sidebar's width.
-const SIDEBAR: u16 = 30;
-/// The width from which the changes and the document sit side by side.
-const WIDE: u16 = 200;
 /// The rows the header and the question take around the body.
 const HEADER: u16 = 2;
 /// The rows of the question: a rule, the question and the keys' line.
@@ -158,22 +149,6 @@ struct Pen<'b> {
 	/// How far the open box's content scrolls at most, and how many of its
 	/// rows are in sight, once a box that scrolls inside itself is drawn.
 	extent: Option<(usize, usize)>,
-}
-
-/// What a drawing tells the controller about the screen as drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Drawing {
-	/// What a click acts on, and where, in drawing order: later entries lie
-	/// over earlier ones.
-	pub(super) hits: Vec<(Rect, Target)>,
-	/// Whether the window held the layout.
-	pub(super) fits: bool,
-	/// The width where the changes and the document wrapped their lines,
-	/// when the layout was drawn.
-	pub(super) columns: Option<u16>,
-	/// How far the open box's content scrolls at most, and how many of its
-	/// rows are in sight, when a box that scrolls inside itself was drawn.
-	pub(super) extent: Option<(usize, usize)>,
 }
 
 impl Pen<'_> {

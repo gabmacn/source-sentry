@@ -4,7 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::super::app::{App, Cursor, Field, Target};
-use super::text::{fit, width};
+use super::super::text::{fit, width};
 use super::{BLUE, Pen, dim, hovered, selected, text};
 
 /// The product, the session's facts and its progress.

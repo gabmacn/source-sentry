@@ -1,18 +1,18 @@
 //! The repository a command works on, and the conversion of command-line
 //! paths into repository paths.
 
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use source_sentry_core::claims::{Inventory, discover};
-use source_sentry_core::config::{ConfigSet, project_of, project_roots};
-use source_sentry_core::evaluate::context_errors;
+use source_sentry_core::claims::Location;
+use source_sentry_core::config::{project_of, project_roots};
 use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::ports::Snapshot;
 use source_sentry_git::GitRepository;
 
 use crate::cli::DocumentArg;
-use crate::exit::{self, Failure};
+use crate::exit::Failure;
 
 mod sources;
 
@@ -304,11 +304,31 @@ impl Workspace {
 				format!(
 					"{} -C{separator}{}",
 					source_sentry_core::SLUG,
-					crate::commands::shell_word(&argument)
+					crate::quote::shell_word(&argument)
 				)
 			},
 		)
 	}
+}
+
+/// Where a diagnostic points: `file:line:column`, or the file and field
+/// when the line is unknown.
+pub(crate) fn location(workspace: &Workspace, location: &Location) -> String {
+	let mut text = workspace.display_path(&location.file);
+	match (location.line, location.column) {
+		(Some(line), Some(column)) => {
+			let _ = write!(text, ":{line}:{column}");
+		}
+		(Some(line), None) => {
+			let _ = write!(text, ":{line}");
+		}
+		(None, _) => {
+			if let Some(field) = &location.field {
+				let _ = write!(text, " `{field}`");
+			}
+		}
+	}
+	text
 }
 
 /// `path` relative to `current`, a directory below the working tree `root`,
@@ -363,67 +383,9 @@ fn git_command_line(
 	words.extend(paths);
 	words
 		.iter()
-		.map(|word| crate::commands::shell_word(word))
+		.map(|word| crate::quote::shell_word(word))
 		.collect::<Vec<_>>()
 		.join(" ")
-}
-
-/// Loads the configs of `snapshot` and discovers its inventory.
-///
-/// # Errors
-///
-/// Exit 3 for invalid configs, including an invalid context, and 4 when the
-/// snapshot cannot be read.
-pub(crate) fn load<S: Snapshot>(
-	workspace: &Workspace,
-	snapshot: &S,
-) -> Result<(ConfigSet, Inventory), Failure> {
-	load_project(workspace, snapshot, &workspace.scope)
-}
-
-/// Loads a particular project for a document or placement operation, and
-/// refuses an invalid context of it as [`valid_contexts`] does.
-///
-/// # Errors
-///
-/// Exit 3 for invalid configs, including an invalid context, and 4 when the
-/// snapshot cannot be read.
-pub(crate) fn load_project<S: Snapshot>(
-	workspace: &Workspace,
-	snapshot: &S,
-	project: &RepoPath,
-) -> Result<(ConfigSet, Inventory), Failure> {
-	let configs = ConfigSet::load_project(snapshot, project)
-		.map_err(|error| Failure::load(workspace, &error))?;
-	valid_contexts(workspace, &configs)?;
-	let inventory = discover(snapshot, &configs)
-		.map_err(|error| Failure::backend_in(workspace, &error))?;
-	Ok((configs, inventory))
-}
-
-/// Refuses `configs` when a context of its project is invalid: the command
-/// stops, as for any other configuration error, with the diagnostics that
-/// `check` prints for it. A command works in this project, so its contexts
-/// are its own, unlike those of a project that a document only cites,
-/// which are never validated for the citing project.
-///
-/// # Errors
-///
-/// Exit 3, listing every invalid context.
-pub(crate) fn valid_contexts(
-	workspace: &Workspace,
-	configs: &ConfigSet,
-) -> Result<(), Failure> {
-	let invalid = context_errors(configs);
-	if invalid.is_empty() {
-		return Ok(());
-	}
-	let mut message = String::from("the configs are invalid:");
-	for line in crate::commands::diagnostic_lines(workspace, &invalid) {
-		message.push_str("\n  - ");
-		message.push_str(&line);
-	}
-	Err(Failure::new(exit::CONFIGURATION, message))
 }
 
 /// Resolves `.` and `..` lexically, as git does for pathspecs.

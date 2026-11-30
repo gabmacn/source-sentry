@@ -12,10 +12,11 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 |---|---|
 | `crates/cli/src/main.rs` | Process entrypoint, `clap` parsing (injecting the terminal emblem on TTY top-level help), color initialization, command dispatch, error rendering, and stdout flush verification (`output::finish`). |
 | `crates/cli/src/cli.rs` | `clap` argument definitions (`Cli`, `Command`, shared flag groups) and order-preserving `--source` / `--pattern` extraction (`Cli::from_matches`, `ordered_sources`). |
-| `crates/cli/src/commands.rs` | Central command dispatch (`run`), project scope adjustment for document-targeted commands, second-truncated timestamps (`now`), and reviewer name fallback (`person`, and `default_reviewer`, which applies the core's `mutate::default_reviewer` to the names `GitRepository::reviewer_names` reads). |
-| `crates/cli/src/workspace.rs` | `Workspace` wrapper managing `-C`, canonical vs. display roots (`root` / `root_shown`), effective working directory (`current`), project discovery (`projects`), lexical path normalization, and display formatting, including the git commands that hints advise (`git_command`). |
+| `crates/cli/src/commands.rs` | Central command dispatch (`run`), project scope adjustment for document-targeted commands, loading a command's configs and inventory (`load`, `load_project`) after refusing its project's invalid contexts (`valid_contexts`), second-truncated timestamps (`now`), and reviewer name fallback (`person`, and `default_reviewer`, which applies the core's `mutate::default_reviewer` to the names `GitRepository::reviewer_names` reads). |
+| `crates/cli/src/workspace.rs` | `Workspace` wrapper managing `-C`, canonical vs. display roots (`root` / `root_shown`), effective working directory (`current`), project discovery (`projects`), lexical path normalization, and display formatting, including the git commands that hints advise (`git_command`) and where a diagnostic points (`location`). |
 | `crates/cli/src/workspace/sources.rs` | Source specifier rebasing (`source_spec`), typed source selection (`selection`, `selection_from`), pattern spelling helpers, removals, and `--expect` parsing/display. |
 | `crates/cli/src/output.rs` | Global color state (`set_color`, `full_colour`), `Printer`, `--quiet`-immune data output (`data`), `stderr` errors (`error`), styling helpers, and the `FAILED_WRITE` exit-code latch. |
+| `crates/cli/src/quote.rs` | Cross-shell quoting (`shell_word`) for the commands that hints print for copying; it uses no other module, so every layer can quote. |
 | `crates/cli/src/mark.rs` | Half-block terminal emblem (`MARK`, `SMALL`) and 24-bit RGB gradient shading (`Gradient`, `dressed`, `shaded`). |
 | `crates/cli/src/describe.rs` | Shared human phrasing for subjects, facts, deadlines, source changes, deciding rules, config origins, and hints across `check`, `explain`, and `review`. |
 | `crates/cli/src/exit.rs` | Exit code constants (`0`, `1`, `2`, `3`, `4`, `64`), `Failure`, `refusal_code`, error chaining, and `ApplyError` formatting. |
@@ -30,12 +31,13 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), untracked-file notes, nested-project notices, and diagnostic deduplication. |
 | `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
 | `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), and partial-failure reporting. |
-| `diff.rs` | Unified diff rendering via `similar`, round-trip selector disambiguation (`command_selector`), copy-pasteable `attest` command generation, and cross-shell quoting (`shell_word`). |
+| `diff.rs` | Unified diff rendering via `similar`, round-trip selector disambiguation (`command_selector`), and copy-pasteable `attest` command generation. |
 | `attest.rs` | Plans and applies `AttestRequest` (`--source`, `--expect`, `--reviewer`, `--reread`). |
 | `records.rs` | `seal` and `retire` commands (`SealRequest`, `RetireRequest`). |
-| `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), schedule parsing, and settings preview. |
+| `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), and schedule parsing. |
 | `untrack.rs` | Selective source/pattern removal (`UntrackRequest`). |
 | `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`exists_exactly`). |
+| `moved.rs` | What moving a document changes, as `rename` and `track --from` both preview it: the effective settings that change (`settings_preview`) and the rewritten sources and reviewed members (`source_changes`). |
 | `init.rs` | Adoption preview and candidate registration (`init`). |
 | `migrate.rs` | Schema validation and lockfile migration (`migrate`). |
 | `completions.rs` | Buffered shell completion generation via `clap_complete` (requires no repository). |
@@ -53,8 +55,10 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `banner.rs`, `opening.rs`, `closing.rs` | Emblem banner, opening summary, and two-part closing summary (`Part::Known` followed by in-place `Remaining` update after final evaluation). |
 | `external.rs` | Editor (`VISUAL`, `EDITOR`, `core.editor`) and pager (`GIT_PAGER`, `PAGER`, `core.pager`) resolution and safe cross-platform command execution. |
 | `screen.rs` | Full-screen `ratatui` + `crossterm` event loop, terminal setup/teardown (`take_over`, `hand_back`), panic mouse release, idle prefetching, and editor hand-off. |
-| `screen/app.rs` | Pure, terminal-free TUI state machine (`App`): multi-select picking, two-step armed answers, diff caching, source commit history, undo log, and modal overlays. |
-| `screen/draw.rs` | Cell-grid renderer (`MINIMUM = (80, 20)`, `SIDEBAR = 30`, `WIDE = 200` side-by-side layout), hit-target recording, grapheme-aware wrapping, hover states, and modal dialogs. |
+| `screen/app.rs` | Pure, terminal-free TUI state machine (`App`): multi-select picking, two-step armed answers, diff caching, source commit history, undo log, modal overlays, what it keeps of the screen as drawn (`Drawing`), and the rows the changes and the document scroll through (`pane_rows`). |
+| `screen/draw.rs` | Cell-grid renderer: hit-target recording, hover states, and modal dialogs. It reads the state, and the state never uses it. |
+| `screen/geometry.rs` | The layout both the renderer and the state measure with: `MINIMUM = (80, 20)`, `SIDEBAR = 30`, `WIDE = 200` side-by-side layout, the pane's sides and margins, and the changes and the document wrapped into rows. |
+| `screen/text.rs` | Grapheme-aware text measuring in grid cells: widths, cutting to fit, and wrapping. |
 
 ## Standard command lifecycle
 
@@ -117,7 +121,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 ### Round-trip `diff` to `attest` binding
 
-`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). `commands::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths.
+`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). `quote::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths.
 
 ## Interactive review architecture
 
@@ -171,6 +175,6 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 - **Extending full-screen `review`:**
   - Keep `screen/app.rs` and `session.rs` completely free of terminal/crossterm/inquire calls.
   - Translate keys in `screen::translate` (preserving Windows `KeyEventKind::Release` filtering and `AltGr` = `Ctrl+Alt` handling), respect `App::fits`, register hit regions (`Target`) in `screen/draw.rs`, and update `keys_box` and `Overlay::scrolls` for any scrollable overlay.
-  - Measure and wrap text using grapheme cell widths (`changes::expand_tabs`, `draw::graphemes`), never byte lengths or `.chars().count()`.
+  - Measure and wrap text using grapheme cell widths (`changes::expand_tabs`, `text::graphemes`), never byte lengths or `.chars().count()`.
   - Gate 24-bit ANSI styling behind `output::full_colour()`.
-- **Printing paths and commands:** Always format user-facing paths with `Workspace::display_path` and `root_shown` (never canonicalized `root`), and quote shell arguments with `commands::shell_word`.
+- **Printing paths and commands:** Always format user-facing paths with `Workspace::display_path` and `root_shown` (never canonicalized `root`), and quote shell arguments with `quote::shell_word`.

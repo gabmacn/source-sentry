@@ -12,8 +12,9 @@ use source_sentry_core::policy::Threshold;
 use source_sentry_core::review::{self, Checkpoint};
 use source_sentry_git::WorkingTreeSnapshot;
 
+use crate::commands::load_project;
 use crate::exit::{self, Failure};
-use crate::workspace::{Workspace, load_project};
+use crate::workspace::Workspace;
 use source_sentry_core::config::{project_of, project_roots};
 use source_sentry_core::ports::Snapshot;
 

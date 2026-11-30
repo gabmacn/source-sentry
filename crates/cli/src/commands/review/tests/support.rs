@@ -16,8 +16,9 @@ use super::super::opening::Opening;
 use super::super::render::{self, Paint};
 use super::super::{Answer, Batch, Bulk, Interface, View, session};
 use crate::cli::{DocumentArg, ReviewArgs};
+use crate::commands::load;
 use crate::exit::Failure;
-use crate::workspace::{Workspace, load};
+use crate::workspace::Workspace;
 
 /// A tracked fixture repository, never the product repository.
 pub(in crate::commands::review) struct Repo {
