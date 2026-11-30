@@ -114,16 +114,6 @@ pub(super) fn remote_lockfile_path(
 		.map_err(|_| invalid())
 }
 
-/// Whether `path` is one of Source Sentry's own files: anything under
-/// `.source-sentry/`, a lockfile or a directory config.
-pub(super) fn is_own_file(path: &RepoPath) -> bool {
-	path.components().any(|part| part == DIR_NAME)
-		|| matches!(
-			path.file_name(),
-			Some(name) if name == LOCKFILE_NAME || name == crate::CONFIG_NAME
-		)
-}
-
 /// Checks a reviewer's name before it is written: names only,
 /// never emails, and never blank.
 ///

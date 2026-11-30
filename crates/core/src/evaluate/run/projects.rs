@@ -76,6 +76,14 @@ pub fn check<S: Snapshot, H: History>(
 		Coverage::Project(context),
 		&elsewhere,
 	)?;
+
+	// With no other project cited, `combined` holds only this project's
+	// claims, and nothing can be unloaded, so the evaluation is already
+	// propagated, sorted and judged.
+	if loaded.is_empty() {
+		return Ok(result);
+	}
+
 	result.diagnostics.extend(unloaded);
 	let mut foreign = Vec::new();
 	for cited in loaded.values().flatten() {

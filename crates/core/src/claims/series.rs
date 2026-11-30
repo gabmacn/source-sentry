@@ -5,8 +5,8 @@ use std::iter;
 
 use super::{
 	Claim, Diagnostic, DiagnosticKind, Directories, Location, MemberState,
-	Presence, SeriesMember, SeriesMembers, Tombstone, Version, in_tool_directory,
-	is_own_file,
+	Presence, SeriesMember, SeriesMembers, Tombstone, Version,
+	is_source_sentry_file,
 };
 use crate::config::{ConfigSet, Scope, Series};
 use crate::model::{DocumentId, RepoPath};
@@ -144,7 +144,7 @@ fn candidates(
 ) -> BTreeMap<RepoPath, MemberState> {
 	let mut candidates: BTreeMap<RepoPath, MemberState> = tracked
 		.iter()
-		.filter(|path| !in_tool_directory(path) && !is_own_file(path))
+		.filter(|path| !is_source_sentry_file(path))
 		.map(|path| (path.clone(), MemberState::Present))
 		.collect();
 	let missing = claims

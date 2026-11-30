@@ -902,3 +902,36 @@ fn lookups_accept_a_temporary_key() {
 	assert_eq!(claims.count(), 1);
 	assert_eq!(upstreams.collect::<Vec<_>>(), [&path("docs/b.md")]);
 }
+
+#[test]
+fn combining_inventories_keeps_the_tombstones_in_retirement_order() {
+	let tombstones: Vec<String> = (1..=12)
+		.map(|day| {
+			format!(
+				r#"{{"retired": {{"at": "2026-10-{day:02}T00:00:00Z", "by": null}}}}"#
+			)
+		})
+		.collect();
+	let inventory = inventory(&[
+		(REPOSITORY, BASE),
+		(
+			"docs/source-sentry.lock",
+			&lockfile(&[], &[("old.md", &tombstones.join(", "))]),
+		),
+	]);
+	assert_clean(&inventory);
+
+	let mut combined = inventory.clone();
+	combined.extend(inventory.clone());
+
+	let fields: Vec<&str> = combined
+		.tombstones
+		.iter()
+		.map(|tombstone| tombstone.field.as_str())
+		.collect();
+	let expected: Vec<String> = (0..12)
+		.map(|index| format!(r#"retired["old.md"][{index}]"#))
+		.collect();
+	assert_eq!(fields, expected);
+	assert_eq!(combined.tombstones, inventory.tombstones);
+}

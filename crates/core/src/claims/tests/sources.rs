@@ -8,10 +8,12 @@ use super::{
 };
 use crate::claims::sources::resolve;
 use crate::claims::{
-	Claim, Dependency, DiagnosticKind, Inventory, Mode, Presence,
+	Claim, Dependency, DiagnosticKind, Inventory, Mode, PatternProblem, Presence,
 	ResolvedPattern, ResolvedSource, Severity, SourceGlob,
 };
-use crate::model::{Declaration, PathSource, PatternSource, SourceDecl};
+use crate::model::{
+	Declaration, PathSource, PatternSource, RepoPath, SourceDecl,
+};
 use crate::testing::path;
 
 /// Both local and remote lockfiles are forbidden, even for sealed records;
@@ -1067,4 +1069,28 @@ fn a_source_path_that_does_not_resolve_is_a_configuration_error() {
 		.map(ResolvedSource::index)
 		.collect();
 	assert_eq!(indices, [1]);
+}
+
+#[test]
+fn patterns_reject_unportable_spellings_one_rule_at_a_time() {
+	let problem = |declared: &str| {
+		SourceGlob::compile_project(
+			&RepoPath::ROOT,
+			Some(&path("docs/a.md")),
+			declared,
+		)
+		.err()
+	};
+
+	assert_eq!(problem(""), Some(PatternProblem::Empty));
+	assert_eq!(problem("C:\\*\n"), Some(PatternProblem::ControlCharacter));
+	assert_eq!(problem("C:\\*"), Some(PatternProblem::Backslash));
+	assert_eq!(problem("C:/*"), Some(PatternProblem::FilesystemAbsolute));
+	assert_eq!(
+		problem("//server/*"),
+		Some(PatternProblem::FilesystemAbsolute)
+	);
+	assert_eq!(problem("/../*"), Some(PatternProblem::EscapesRepository));
+	assert_eq!(problem("*/../a"), Some(PatternProblem::ParentAfterWildcard));
+	assert_eq!(problem("./../src//*.rs"), None);
 }

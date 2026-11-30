@@ -2,6 +2,7 @@
 
 use globset::GlobBuilder;
 
+use super::path::{GLOB_SYNTAX, Segment, has_glob, segments};
 use super::{PathError, RepoPath};
 
 /// Why a source cannot be re-expressed safely.
@@ -65,16 +66,15 @@ pub fn rebase_pattern(
 	}
 	// Validate characters before interpreting the glob components.
 	from.join(declared)?;
-	let Some(first) = declared.find(['*', '?', '[', ']', '{', '}']) else {
+	let Some(first) = declared.find(GLOB_SYNTAX) else {
 		return literal(rebase_path(declared, from, to)?, from);
 	};
 	let split = declared[..first].rfind('/').map_or(0, |index| index + 1);
 	let (prefix, suffix) = declared.split_at(split);
 	let mut components: Vec<&str> = Vec::new();
-	for component in suffix.split('/') {
-		match component {
-			"" | "." => {}
-			".." => {
+	for segment in segments(suffix) {
+		match segment {
+			Segment::Parent => {
 				if components
 					.last()
 					.is_none_or(|component| has_glob(component))
@@ -83,7 +83,7 @@ pub fn rebase_pattern(
 				}
 				components.pop();
 			}
-			component => components.push(component),
+			Segment::Name(component) => components.push(component),
 		}
 	}
 	GlobBuilder::new(declared)
@@ -109,11 +109,6 @@ fn literal(spelled: String, from: &RepoPath) -> Result<String, RebaseError> {
 	} else {
 		Ok(spelled)
 	}
-}
-
-/// Whether text contains a glob metacharacter.
-fn has_glob(value: &str) -> bool {
-	value.contains(['*', '?', '[', ']', '{', '}'])
 }
 
 /// A canonical target relative to a canonical directory.

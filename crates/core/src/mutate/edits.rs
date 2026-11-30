@@ -370,13 +370,7 @@ fn write_local(
 	let reread =
 		LocalLockfile::parse_in_project(project, &lockfile.directory, &bytes)
 			.map_err(invalid)?;
-	let same = reread.documents.keys().eq(lockfile.documents.keys())
-		&& reread.retired.keys().eq(lockfile.retired.keys());
-	if same {
-		Ok(bytes)
-	} else {
-		Err(MutateError::RoundTrip { path: path.clone() })
-	}
+	round_tripped(path, bytes, &lockfile.canonical(), &reread)
 }
 
 /// The canonical bytes of a remote owner lockfile, parsed back.
@@ -392,9 +386,23 @@ fn write_remote(
 	let bytes = lockfile.to_bytes_in_project(project).map_err(invalid)?;
 	let reread =
 		RemoteLockfile::parse_in_project(project, &bytes).map_err(invalid)?;
-	let same = reread.documents.keys().eq(lockfile.documents.keys())
-		&& reread.retired.keys().eq(lockfile.retired.keys());
-	if same {
+	round_tripped(path, bytes, &lockfile.canonical(), &reread)
+}
+
+/// `bytes`, the lockfile written to `path`, when `reread`, parsed back from
+/// them, equals `written` in every value, not only in its keys. `written` is
+/// the lockfile in the canonical form that writing gives it.
+///
+/// # Errors
+///
+/// Fails with [`MutateError::RoundTrip`] when the two differ.
+pub(super) fn round_tripped<T: PartialEq>(
+	path: &RepoPath,
+	bytes: Vec<u8>,
+	written: &T,
+	reread: &T,
+) -> Result<Vec<u8>, MutateError> {
+	if written == reread {
 		Ok(bytes)
 	} else {
 		Err(MutateError::RoundTrip { path: path.clone() })

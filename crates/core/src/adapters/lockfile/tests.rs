@@ -232,6 +232,33 @@ fn writing_sorts_sources_and_members() {
 	assert_eq!(written, expected);
 	let reparsed = parse_local(&written).unwrap();
 	assert_eq!(reparsed.to_bytes().unwrap(), written.as_bytes());
+	assert_eq!(reparsed, lockfile.canonical());
+	assert_ne!(reparsed, lockfile);
+}
+
+#[test]
+fn the_canonical_remote_lockfile_is_what_parses_back() {
+	let source = |declared: &str| {
+		SourceDecl::Path(PathSource {
+			oid: None,
+			path: declared.to_owned(),
+			reviewed: None,
+		})
+	};
+	let mut lockfile = RemoteLockfile::default();
+	lockfile.documents.insert(
+		"abstract:video".parse().unwrap(),
+		Declaration {
+			sources: vec![source("/z.rs"), source("/a.rs")],
+			..Declaration::default()
+		},
+	);
+
+	let written = lockfile.to_bytes().unwrap();
+	let reparsed = RemoteLockfile::parse(&written).unwrap();
+
+	assert_eq!(reparsed, lockfile.canonical());
+	assert_ne!(reparsed, lockfile);
 }
 
 #[test]
@@ -254,9 +281,16 @@ fn a_path_may_be_both_retired_and_reused() {
 
 #[test]
 fn only_schema_1_is_read() {
-	for (schema, found) in
-		[("2", "2"), ("0", "0"), ("\"1\"", "\"1\""), ("1.0", "1.0")]
-	{
+	for (schema, found) in [
+		("2", "2"),
+		("0", "0"),
+		("\"1\"", "\"1\""),
+		("1.0", "1.0"),
+		("1e0", "1.0"),
+		("-1", "-1"),
+		("null", "null"),
+		("{\"version\": 1}", "{\"version\":1}"),
+	] {
 		let text = format!(
 			"{{\"documents\": {{\"a.md\": {{\"future\": true}}}}, \"retired\": {{}}, \
 			 \"schema\": {schema}}}"
@@ -273,6 +307,21 @@ fn only_schema_1_is_read() {
 		invalid(parse_local("{\"documents\": {}, \"retired\": {}}"));
 	assert_eq!(at, "");
 	assert!(message.contains("missing field `schema`"), "{message}");
+
+	// A schema is read only from an object; anything else is malformed as a
+	// whole.
+	for text in ["1", "\"schema\"", "null", "true"] {
+		let (at, _, message) = invalid(parse_local(text));
+		assert_eq!(at, "", "{text}");
+		assert!(message.contains("a lockfile object"), "{text}: {message}");
+	}
+	// The schema is checked before any other field is interpreted.
+	assert_eq!(
+		parse_local("{\"documents\": 7, \"retired\": \"none\", \"schema\": 2}"),
+		Err(LockfileError::UnsupportedSchema {
+			found: "2".to_owned()
+		})
+	);
 }
 
 #[test]

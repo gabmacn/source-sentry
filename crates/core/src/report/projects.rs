@@ -115,7 +115,7 @@ fn rebase(
 			}
 		}
 		Value::String(text) => match key {
-			"file" | "path" | "declared-in" | "root" | "anchor" | "inherit-from"
+			"file" | "path" | "declared-in" | "root" | "inherit-from"
 			| "stale-upstreams" | "due-upstreams" | "import-chain" => {
 				*text = relative(text, project);
 			}

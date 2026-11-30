@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
 	Claim, Diagnostic, DiagnosticKind, Directories, Location, LockfileInfo,
-	LockfileKind, Mode, Presence, Tombstone, in_tool_directory, is_own_file,
+	LockfileKind, Mode, Presence, Tombstone, in_tool_directory,
+	is_source_sentry_file,
 };
 use crate::adapters::frontmatter::{self, FrontmatterError};
 use crate::adapters::lockfile::{LocalLockfile, LockfileError, RemoteLockfile};
@@ -281,7 +282,7 @@ pub(super) fn on_file<S: Snapshot>(
 	diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), BackendError> {
 	for path in paths {
-		if in_tool_directory(path) || is_own_file(path) {
+		if is_source_sentry_file(path) {
 			continue;
 		}
 		let Some(adapter) = directories

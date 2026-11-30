@@ -141,16 +141,8 @@ pub fn discover<S: Snapshot>(
 		mut claims,
 		mut tombstones,
 	} = found;
-	claims.sort_by(|left, right| {
-		(&left.document, &left.declared_in, &left.field).cmp(&(
-			&right.document,
-			&right.declared_in,
-			&right.field,
-		))
-	});
-	tombstones.sort_by(|left, right| {
-		(&left.document, &left.lockfile).cmp(&(&right.document, &right.lockfile))
-	});
+	claims.sort_by(inventory::claim_order);
+	tombstones.sort_by(inventory::tombstone_order);
 
 	validate::validate(
 		&lockfiles,
@@ -252,7 +244,7 @@ pub fn outside_the_index(
 		.iter()
 		.filter(|path| configs.owns(path))
 		.filter_map(|path| {
-			let outside = if in_tool_directory(path) || is_own_file(path) {
+			let outside = if is_source_sentry_file(path) {
 				Outside::Own
 			} else if configs.root_of(path).is_some()
 				&& directories.of(path).eligibility(path).is_eligible()
@@ -276,6 +268,12 @@ fn in_tool_directory(path: &RepoPath) -> bool {
 /// documents.
 fn is_own_file(path: &RepoPath) -> bool {
 	matches!(path.file_name(), Some(LOCKFILE_NAME | CONFIG_NAME))
+}
+
+/// Whether `path` is one of Source Sentry's own files: anything under
+/// `.source-sentry/`, a lockfile or a directory config.
+pub(crate) fn is_source_sentry_file(path: &RepoPath) -> bool {
+	in_tool_directory(path) || is_own_file(path)
 }
 
 #[cfg(test)]

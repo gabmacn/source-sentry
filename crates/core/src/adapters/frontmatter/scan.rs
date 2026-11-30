@@ -330,114 +330,186 @@ impl Open {
 	}
 }
 
+/// Where a closing quote or bracket stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enclosure {
+	/// In block context, outside any flow collection.
+	Block,
+	/// Inside a flow collection.
+	Flow,
+}
+
+impl Enclosure {
+	/// The enclosure of what `open` holds.
+	fn of(open: Open) -> Self {
+		if open.depth > 0 {
+			Self::Flow
+		} else {
+			Self::Block
+		}
+	}
+}
+
 /// Whether `rest`, the bytes after a closing quote or bracket, can follow it
 /// in YAML: nothing, a comment, or the `:` that makes the value a key.
 /// Inside a flow collection, `,` and the collection's end may follow too.
-fn closes_cleanly(rest: &[u8], in_flow: bool) -> bool {
+fn closes_cleanly(rest: &[u8], enclosure: Enclosure) -> bool {
 	let trimmed = rest.trim_ascii_start();
 	match trimmed.first() {
 		None | Some(b':') => true,
 		Some(b'#') => trimmed.len() < rest.len(),
-		Some(b',' | b']' | b'}') => in_flow,
+		Some(b',' | b']' | b'}') => enclosure == Enclosure::Flow,
 		Some(_) => false,
 	}
+}
+
+/// How a line's text relates to the value being scanned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+	/// The text is a value as it follows `key:`, `- `, `? ` or `: `, which
+	/// opens a quote or a flow collection only with its first token, after
+	/// any anchor or tag.
+	Value,
+	/// The text continues what is already open.
+	Continuation,
 }
 
 /// What stays open after `text`, or `None` when `text` cannot continue the
 /// value at all. In YAML a quote ends a quoted scalar unless it is escaped,
 /// so a quote or bracket that would close the value or a scalar in it, but
 /// is followed by text that cannot follow it, shows that the line is not
-/// part of the value. With `starts_value`, `text` is a value as it follows
-/// `key:`, `- `, `? ` or `: `, which opens a quote or a flow collection only
-/// with its first token, after any anchor or tag; otherwise it continues
-/// what `open` holds.
-fn advance(mut open: Open, text: &[u8], starts_value: bool) -> Option<Open> {
-	let mut index = 0;
-	if starts_value {
-		loop {
-			while text
-				.get(index)
-				.is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-			{
-				index += 1;
-			}
-			if !matches!(text.get(index), Some(b'&' | b'!')) {
-				break;
-			}
-			while text
-				.get(index)
-				.is_some_and(|byte| !matches!(byte, b' ' | b'\t'))
-			{
-				index += 1;
-			}
+/// part of the value. `start` says whether `text` starts a value or
+/// continues what `open` holds.
+fn advance(open: Open, text: &[u8], start: Start) -> Option<Open> {
+	let mut scan = Scan {
+		open,
+		index: 0,
+		token_start: true,
+	};
+	if start == Start::Value {
+		scan.index = after_properties(text);
+		match text.get(scan.index) {
+			Some(&quote @ (b'"' | b'\'')) => scan.open.quote = Some(quote),
+			Some(b'[' | b'{') => scan.open.depth = 1,
+			_ => return Some(scan.open),
 		}
-		match text.get(index) {
-			Some(&quote @ (b'"' | b'\'')) => open.quote = Some(quote),
-			Some(b'[' | b'{') => open.depth = 1,
-			_ => return Some(open),
-		}
-		index += 1;
+		scan.index += 1;
 	}
-	// Whether a quote here would start a scalar, as after `[`, `,` or `: `.
-	let mut token_start = true;
-	while index < text.len() {
-		let byte = text[index];
+
+	while scan.index < text.len() {
+		let byte = text[scan.index];
 		// Whether this byte closes a quoted scalar, or the value as a whole.
-		let closes = match open.quote {
-			Some(b'"') => match byte {
-				b'\\' => {
-					index += 1;
-					false
-				}
-				b'"' => true,
-				_ => false,
-			},
-			Some(_) if byte == b'\'' => {
-				let doubled = text.get(index + 1) == Some(&b'\'');
-				if doubled {
-					index += 1;
-				}
-				!doubled
-			}
-			Some(_) => false,
-			None if open.depth == 0 => break,
-			None => match byte {
-				b'"' | b'\'' if token_start => {
-					open.quote = Some(byte);
-					false
-				}
-				b'[' | b'{' | b',' => {
-					open.depth += usize::from(byte != b',');
-					token_start = true;
-					false
-				}
-				b']' | b'}' => {
-					open.depth -= 1;
-					token_start = false;
-					open.depth == 0
-				}
-				b':' => {
-					token_start = true;
-					false
-				}
-				b'#' if index == 0 || matches!(text[index - 1], b' ' | b'\t') => break,
-				b' ' | b'\t' => false,
-				_ => {
-					token_start = false;
-					false
-				}
+		let closes = match scan.open.quote {
+			Some(quote) => scan.closes_quote(text, quote, byte),
+			None if scan.open.depth == 0 => break,
+			None => match scan.in_flow(text, byte) {
+				Some(closes) => closes,
+				None => break,
 			},
 		};
 		if closes {
-			open.quote = None;
-			token_start = false;
-			if !closes_cleanly(&text[index + 1..], open.depth > 0) {
+			scan.open.quote = None;
+			scan.token_start = false;
+			if !closes_cleanly(&text[scan.index + 1..], Enclosure::of(scan.open)) {
 				return None;
 			}
 		}
-		index += 1;
+		scan.index += 1;
 	}
-	Some(open)
+	Some(scan.open)
+}
+
+/// The index of the first token of a value in `text`, after any leading
+/// blanks and any anchors (`&name`) and tags (`!tag`) before it.
+fn after_properties(text: &[u8]) -> usize {
+	let mut index = 0;
+	loop {
+		while text
+			.get(index)
+			.is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+		{
+			index += 1;
+		}
+		if !matches!(text.get(index), Some(b'&' | b'!')) {
+			return index;
+		}
+		while text
+			.get(index)
+			.is_some_and(|byte| !matches!(byte, b' ' | b'\t'))
+		{
+			index += 1;
+		}
+	}
+}
+
+/// [`advance`]'s progress through one line.
+struct Scan {
+	/// What is open so far.
+	open: Open,
+	/// The byte being read.
+	index: usize,
+	/// Whether a quote here would start a scalar, as after `[`, `,` or `: `.
+	token_start: bool,
+}
+
+impl Scan {
+	/// Whether `byte`, read inside a scalar quoted with `quote`, closes it.
+	/// An escaped character in a double-quoted scalar, and a doubled quote
+	/// in a single-quoted one, are stepped over.
+	fn closes_quote(&mut self, text: &[u8], quote: u8, byte: u8) -> bool {
+		match (quote, byte) {
+			(b'"', b'\\') => {
+				self.index += 1;
+				false
+			}
+			(b'"', b'"') => true,
+			(b'"', _) => false,
+			(_, b'\'') => {
+				let doubled = text.get(self.index + 1) == Some(&b'\'');
+				if doubled {
+					self.index += 1;
+				}
+				!doubled
+			}
+			_ => false,
+		}
+	}
+
+	/// Whether `byte`, read in a flow collection outside any quote, closes
+	/// the value as a whole, or `None` when a comment starts at it.
+	fn in_flow(&mut self, text: &[u8], byte: u8) -> Option<bool> {
+		let closes = match byte {
+			b'"' | b'\'' if self.token_start => {
+				self.open.quote = Some(byte);
+				false
+			}
+			b'[' | b'{' | b',' => {
+				self.open.depth += usize::from(byte != b',');
+				self.token_start = true;
+				false
+			}
+			b']' | b'}' => {
+				self.open.depth -= 1;
+				self.token_start = false;
+				self.open.depth == 0
+			}
+			b':' => {
+				self.token_start = true;
+				false
+			}
+			b'#'
+				if self.index == 0 || matches!(text[self.index - 1], b' ' | b'\t') =>
+			{
+				return None;
+			}
+			b' ' | b'\t' => false,
+			_ => {
+				self.token_start = false;
+				false
+			}
+		};
+		Some(closes)
+	}
 }
 
 /// Marks as continuations the lines that continue a quoted scalar or a flow
@@ -464,12 +536,12 @@ fn mark_continuations(bytes: &[u8], body: &mut [(Line, Kind)]) {
 		let Some(start) = start else {
 			continue;
 		};
-		let mut open = advance(Open::default(), &content[start..], true);
+		let mut open = advance(Open::default(), &content[start..], Start::Value);
 		let mut end = index;
 		while let Some(still) = open.filter(|open| open.is_open())
 			&& end < body.len()
 		{
-			open = advance(still, body[end].0.content(bytes), false);
+			open = advance(still, body[end].0.content(bytes), Start::Continuation);
 			end += 1;
 		}
 		if open.is_some_and(|open| !open.is_open()) {

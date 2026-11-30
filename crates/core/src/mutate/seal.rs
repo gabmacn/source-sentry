@@ -65,18 +65,13 @@ pub fn seal<S: Snapshot>(
 		});
 	};
 	let claim = repo.claim(&request.document)?;
-	match claim.mode {
-		Mode::LocalLockfile => {}
-		Mode::OnFile => {
-			return Err(MutateError::OnFileRecord {
-				document: claim.document.clone(),
-			});
-		}
-		Mode::RemoteLockfile { .. } => {
-			return Err(MutateError::RemoteRecord {
-				document: claim.document.clone(),
-			});
-		}
+
+	// A local document is claimed on-file or by a local lockfile, never by a
+	// remote one.
+	if matches!(claim.mode, Mode::OnFile) {
+		return Err(MutateError::OnFileRecord {
+			document: claim.document.clone(),
+		});
 	}
 	if let Some(seal) = &claim.declaration.seal {
 		return Err(MutateError::AlreadySealed {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 mod sharing;
 
-use super::error::{ConfigError, ConfigErrorKind, LoadError};
+use super::error::{ConfigError, ConfigErrorKind, LoadError, Position};
 use super::parse::{self, ConfigKind, Parsed};
 use super::pattern::quote;
 use super::resolve::{
@@ -398,44 +398,73 @@ impl Declarations {
 	}
 
 	/// Reports every class and context that `file` uses without a
-	/// declaration.
+	/// declaration: in its `classes`, then in its `rules`, then in the rules
+	/// of the contexts it defines.
 	fn check(&self, file: &Parsed, errors: &mut Vec<ConfigError>) {
-		let own_classes: BTreeSet<_> = file
-			.define
-			.iter()
-			.flat_map(|define| define.classes.keys())
-			.collect();
-		let own_contexts: BTreeSet<_> = file
-			.define
-			.iter()
-			.flat_map(|define| define.contexts.keys())
-			.collect();
-		let undeclared_class = |class: &ClassName, setting: String, position| {
-			ConfigError::new(
-				&file.path,
-				ConfigErrorKind::UndeclaredClass {
-					class: class.to_string(),
-				},
-			)
-			.at(Some(position))
-			.in_setting(setting)
-			.correct(self.correction("classes"))
+		let own = OwnDeclarations::of(file);
+		self.check_classes(file, &own, errors);
+		self.check_rules(file, &own, errors);
+		self.check_defined_contexts(file, &own, errors);
+	}
+
+	/// Whether `class` is declared for `file`, by the repository config or
+	/// by `file` itself.
+	fn knows_class(&self, own: &OwnDeclarations<'_>, class: &ClassName) -> bool {
+		self.classes.contains(class) || own.classes.contains(class)
+	}
+
+	/// The error for `class`, used without a declaration in `setting` of
+	/// `file` at `position`.
+	fn undeclared_class(
+		&self,
+		file: &Parsed,
+		class: &ClassName,
+		setting: String,
+		position: Position,
+	) -> ConfigError {
+		ConfigError::new(
+			&file.path,
+			ConfigErrorKind::UndeclaredClass {
+				class: class.to_string(),
+			},
+		)
+		.at(Some(position))
+		.in_setting(setting)
+		.correct(self.correction("classes"))
+	}
+
+	/// Reports the undeclared classes of `file`'s own `classes`.
+	fn check_classes(
+		&self,
+		file: &Parsed,
+		own: &OwnDeclarations<'_>,
+		errors: &mut Vec<ConfigError>,
+	) {
+		let Some(classes) = &file.classes else {
+			return;
 		};
-		if let Some(classes) = &file.classes {
-			for (index, class) in classes.value.iter().enumerate() {
-				if !self.classes.contains(&class.value)
-					&& !own_classes.contains(&class.value)
-				{
-					errors.push(undeclared_class(
-						&class.value,
-						format!("classes[{index}]"),
-						class.position,
-					));
-				}
+		for (index, class) in classes.value.iter().enumerate() {
+			if !self.knows_class(own, &class.value) {
+				errors.push(self.undeclared_class(
+					file,
+					&class.value,
+					format!("classes[{index}]"),
+					class.position,
+				));
 			}
 		}
+	}
+
+	/// Reports each undeclared context of `file`'s `rules`, followed by the
+	/// undeclared classes of its rules.
+	fn check_rules(
+		&self,
+		file: &Parsed,
+		own: &OwnDeclarations<'_>,
+		errors: &mut Vec<ConfigError>,
+	) {
 		for (context, list) in file.rules.iter().flat_map(|rules| &rules.value) {
-			if !self.contexts.contains(context) && !own_contexts.contains(context) {
+			if !self.contexts.contains(context) && !own.contexts.contains(context) {
 				errors.push(
 					ConfigError::new(
 						&file.path,
@@ -449,19 +478,26 @@ impl Declarations {
 				);
 			}
 			for (index, rule) in list.value.iter().enumerate() {
-				for class in &rule.value.classes {
-					if !self.classes.contains(class) && !own_classes.contains(class) {
-						let setting = format!("rules.{context}[{index}].classes");
-						let position = file
-							.field_positions
-							.get(&setting)
-							.copied()
-							.unwrap_or(rule.position);
-						errors.push(undeclared_class(class, setting, position));
-					}
-				}
+				self.check_rule_classes(
+					file,
+					own,
+					&rule.value.classes,
+					&format!("rules.{context}[{index}].classes"),
+					rule.position,
+					errors,
+				);
 			}
 		}
+	}
+
+	/// Reports the undeclared classes of the rules of every context that
+	/// `file` defines.
+	fn check_defined_contexts(
+		&self,
+		file: &Parsed,
+		own: &OwnDeclarations<'_>,
+		errors: &mut Vec<ConfigError>,
+	) {
 		let contexts = file.define.iter().flat_map(|define| &define.contexts);
 		for (name, context) in contexts {
 			let rules = context
@@ -472,19 +508,69 @@ impl Declarations {
 				.zip(&context.value.rules)
 				.enumerate();
 			for (index, (rule, position)) in rules {
-				for class in &rule.classes {
-					if !self.classes.contains(class) && !own_classes.contains(class) {
-						let setting =
-							format!("define.contexts.{name}.rules[{index}].classes");
-						let position = file
-							.field_positions
-							.get(&setting)
-							.copied()
-							.unwrap_or(*position);
-						errors.push(undeclared_class(class, setting, position));
-					}
-				}
+				self.check_rule_classes(
+					file,
+					own,
+					&rule.classes,
+					&format!("define.contexts.{name}.rules[{index}].classes"),
+					*position,
+					errors,
+				);
 			}
+		}
+	}
+
+	/// Reports each undeclared class among `classes`, those of one rule
+	/// written at `setting`. The error points at the setting's own position
+	/// when it is known, and at the rule's `position` otherwise.
+	fn check_rule_classes(
+		&self,
+		file: &Parsed,
+		own: &OwnDeclarations<'_>,
+		classes: &[ClassName],
+		setting: &str,
+		position: Position,
+		errors: &mut Vec<ConfigError>,
+	) {
+		for class in classes {
+			if !self.knows_class(own, class) {
+				let position = file
+					.field_positions
+					.get(setting)
+					.copied()
+					.unwrap_or(position);
+				errors.push(self.undeclared_class(
+					file,
+					class,
+					setting.to_owned(),
+					position,
+				));
+			}
+		}
+	}
+}
+
+/// The classes and contexts that one config declares under its own
+/// `define`.
+struct OwnDeclarations<'a> {
+	classes: BTreeSet<&'a ClassName>,
+	contexts: BTreeSet<&'a String>,
+}
+
+impl<'a> OwnDeclarations<'a> {
+	/// The declarations of `file`.
+	fn of(file: &'a Parsed) -> Self {
+		Self {
+			classes: file
+				.define
+				.iter()
+				.flat_map(|define| define.classes.keys())
+				.collect(),
+			contexts: file
+				.define
+				.iter()
+				.flat_map(|define| define.contexts.keys())
+				.collect(),
 		}
 	}
 }

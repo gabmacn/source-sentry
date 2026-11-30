@@ -275,3 +275,35 @@ fn a_cadence_start_is_read_only_as_yyyy_mm_dd() {
 		"{error}"
 	);
 }
+
+#[test]
+fn a_spelling_that_breaks_several_rules_reports_the_first() {
+	assert_eq!(forbidden("C:\\a\tb"), Some(Forbidden::ControlCharacter));
+	assert_eq!(forbidden("C:\\ab"), Some(Forbidden::Backslash));
+	assert_eq!(forbidden("C:/ab"), Some(Forbidden::FilesystemAbsolute));
+	assert_eq!(forbidden("//server/share"), None);
+	assert_eq!(forbidden("a/b"), None);
+}
+
+#[test]
+fn segments_leave_out_empty_and_current_components() {
+	assert_eq!(
+		segments("/a/./b//../c/").collect::<Vec<_>>(),
+		[
+			Segment::Name("a"),
+			Segment::Name("b"),
+			Segment::Parent,
+			Segment::Name("c"),
+		]
+	);
+	assert_eq!(segments("").count(), 0);
+	assert_eq!(segments("./.").count(), 0);
+}
+
+#[test]
+fn glob_syntax_is_found_anywhere_in_the_text() {
+	for text in ["*.md", "a?", "[ab]", "x]", "{a,b}", "y}"] {
+		assert!(has_glob(text), "{text}");
+	}
+	assert!(!has_glob("plain/name.md"));
+}

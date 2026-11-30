@@ -123,7 +123,8 @@ pub fn rename<S: Snapshot, H: History>(
 	let inventory = &combined;
 	let repo = Repo::new(snapshot, inventory)?;
 	let destination_configs = ConfigSet::load_project(snapshot, new)?;
-	let (mut declaration, original, from) = origin(&repo, history, request)?;
+	let (mut declaration, original, from) =
+		origin(&repo, history, request, old, new)?;
 	let destination =
 		destination(&repo, &original, &destination_configs, request, new)?;
 	let to = location(&request.new, &destination)?;
@@ -189,6 +190,8 @@ pub fn rename<S: Snapshot, H: History>(
 	update_dependents(
 		&repo,
 		request,
+		old,
+		new,
 		original == Placement::OnFile,
 		&mut edits,
 		&mut changes,
@@ -225,11 +228,14 @@ fn refused(request: &RenameRequest, reason: &'static str) -> MutateError {
 
 /// The declaration to carry and its original site. A missing origin and
 /// the requested pair's temporary duplicate version are tolerated; other
-/// errors must be corrected first.
+/// errors must be corrected first. `old` and `new` are the request's two
+/// paths.
 fn origin<S: Snapshot, H: History>(
 	repo: &Repo<'_, S>,
 	history: &H,
 	request: &RenameRequest,
+	old: &RepoPath,
+	new: &RepoPath,
 ) -> Result<(Declaration, Placement, Location), MutateError> {
 	if repo.inventory.claims_of(&request.old).next().is_some() {
 		let claim = repo.claim(&request.old)?;
@@ -237,7 +243,7 @@ fn origin<S: Snapshot, H: History>(
 			DiagnosticKind::MissingDocument,
 			DiagnosticKind::MissingRecord,
 		];
-		if requested_pair_duplicates(repo.inventory, request) {
+		if requested_pair_duplicates(repo.inventory, old, new) {
 			tolerated.push(DiagnosticKind::DuplicateVersion);
 		}
 		repo.refuse_errors(&request.old, &tolerated)?;
@@ -253,9 +259,6 @@ fn origin<S: Snapshot, H: History>(
 			claim.location(),
 		));
 	}
-	let DocumentId::Local(old) = &request.old else {
-		return Err(refused(request, "remote identities cannot be renamed"));
-	};
 	let previous = committed_declaration(
 		repo.snapshot,
 		history,
@@ -267,9 +270,6 @@ fn origin<S: Snapshot, H: History>(
 			request,
 			"the old path has no live declaration; restore it, or commit its on-file declaration before moving it",
 		));
-	};
-	let DocumentId::Local(new) = &request.new else {
-		return Err(refused(request, "remote identities cannot be renamed"));
 	};
 	let claims: Vec<_> = repo.inventory.claims_of(&request.new).collect();
 	if !matches!(
@@ -325,13 +325,9 @@ fn origin<S: Snapshot, H: History>(
 /// remain errors, and final verification still checks the destination.
 fn requested_pair_duplicates(
 	inventory: &Inventory,
-	request: &RenameRequest,
+	old: &RepoPath,
+	new: &RepoPath,
 ) -> bool {
-	let (DocumentId::Local(old), DocumentId::Local(new)) =
-		(&request.old, &request.new)
-	else {
-		return false;
-	};
 	inventory.series.iter().any(|series| {
 		let Some(member) = series.members.iter().find(|member| &member.path == old)
 		else {
@@ -400,19 +396,17 @@ fn membership(
 	})
 }
 
-/// Updates source references in every affected project, preserving their reviews.
+/// Updates source references in every affected project, preserving their
+/// reviews. `old` and `new` are the request's two paths.
 fn update_dependents<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	request: &RenameRequest,
+	old: &RepoPath,
+	new: &RepoPath,
 	carried: bool,
 	edits: &mut Edits,
 	changes: &mut Vec<RenamedSource>,
 ) -> Result<(), MutateError> {
-	let (DocumentId::Local(old), DocumentId::Local(new)) =
-		(&request.old, &request.new)
-	else {
-		return Err(refused(request, "remote identities cannot be renamed"));
-	};
 	for claim in &repo.inventory.claims {
 		if claim.document == request.old
 			|| (carried && claim.document == request.new)

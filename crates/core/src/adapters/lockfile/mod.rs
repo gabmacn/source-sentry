@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{
 	Deserialize,
-	de::{Error as _, SeqAccess, Visitor},
+	de::{Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 
 use super::{
@@ -304,9 +304,30 @@ impl LocalLockfile {
 		})?;
 		Ok((key.to_owned(), at))
 	}
+
+	/// This lockfile as writing it and parsing the bytes back gives it, with
+	/// every declaration's sources and members in their written order.
+	#[must_use]
+	pub(crate) fn canonical(&self) -> Self {
+		Self {
+			directory: self.directory.clone(),
+			documents: canonical_documents(&self.documents),
+			retired: self.retired.clone(),
+		}
+	}
 }
 
 impl RemoteLockfile {
+	/// This lockfile as writing it and parsing the bytes back gives it, with
+	/// every declaration's sources and members in their written order.
+	#[must_use]
+	pub(crate) fn canonical(&self) -> Self {
+		Self {
+			documents: canonical_documents(&self.documents),
+			retired: self.retired.clone(),
+		}
+	}
+
 	/// Parses a remote owner lockfile from its bytes.
 	///
 	/// # Errors
@@ -509,19 +530,61 @@ fn parse_raw(bytes: &[u8]) -> Result<RawLockfile, LockfileError> {
 /// Rejects any `schema` other than [`SCHEMA`] before anything else is
 /// interpreted, since another schema may lay its fields out differently. A
 /// missing `schema` is left to the full parse, which reports it.
+///
+/// `shape::check` has already accepted `bytes` as one JSON value. A value
+/// that is not an object has no `schema`, and the full parse reports it too.
 fn check_schema(bytes: &[u8]) -> Result<(), LockfileError> {
-	let value: serde_json::Value =
-		serde_json::from_slice(bytes).map_err(|error| {
-			let (position, message) = position_of(&error);
-			LockfileError::Syntax { position, message }
-		})?;
-	match value.get("schema") {
-		Some(schema) if schema.as_u64() != Some(u64::from(SCHEMA)) => {
-			Err(LockfileError::UnsupportedSchema {
-				found: schema.to_string(),
-			})
+	let Ok(WrittenSchema(Some(schema))) = serde_json::from_slice(bytes) else {
+		return Ok(());
+	};
+	if schema.as_u64() == Some(u64::from(SCHEMA)) {
+		Ok(())
+	} else {
+		Err(LockfileError::UnsupportedSchema {
+			found: schema.to_string(),
+		})
+	}
+}
+
+/// The `schema` field of a lockfile object as written, whatever its type,
+/// or `None` when the object has none. Every other field is skipped without
+/// being kept.
+struct WrittenSchema(Option<serde_json::Value>);
+
+impl<'de> Deserialize<'de> for WrittenSchema {
+	/// Reads only an object, so that no other value yields a schema.
+	fn deserialize<D: serde::Deserializer<'de>>(
+		deserializer: D,
+	) -> Result<Self, D::Error> {
+		deserializer.deserialize_map(WrittenSchemaVisitor)
+	}
+}
+
+/// Finds `schema` among a lockfile object's fields.
+struct WrittenSchemaVisitor;
+
+impl<'de> Visitor<'de> for WrittenSchemaVisitor {
+	type Value = WrittenSchema;
+
+	/// Describes the object that holds the schema.
+	fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		formatter.write_str("a lockfile object")
+	}
+
+	/// Keeps the value of `schema` and skips every other field.
+	fn visit_map<A: MapAccess<'de>>(
+		self,
+		mut map: A,
+	) -> Result<Self::Value, A::Error> {
+		let mut schema = None;
+		while let Some(key) = map.next_key::<String>()? {
+			if key == "schema" {
+				schema = Some(map.next_value()?);
+			} else {
+				map.next_value::<IgnoredAny>()?;
+			}
 		}
-		_ => Ok(()),
+		Ok(WrittenSchema(schema))
 	}
 }
 
@@ -583,6 +646,16 @@ fn canonical_order(declaration: &Declaration) -> Declaration {
 		}
 	}
 	declaration
+}
+
+/// `documents` with every declaration in [`canonical_order`].
+fn canonical_documents<K: Clone + Ord>(
+	documents: &BTreeMap<K, Declaration>,
+) -> BTreeMap<K, Declaration> {
+	documents
+		.iter()
+		.map(|(key, declaration)| (key.clone(), canonical_order(declaration)))
+		.collect()
 }
 
 /// The canonical bytes of `lockfile`.

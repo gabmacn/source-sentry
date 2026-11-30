@@ -56,6 +56,50 @@ fn a_class_used_in_a_rule_must_be_declared() {
 }
 
 #[test]
+fn every_undeclared_name_of_one_config_is_reported_with_its_place() {
+	let found = errors(&[(
+		REPOSITORY,
+		"version: 1\nclasses: ['a']\nrules:\n  prodution:\n    - classes: ['b', \
+		 'c']\n      facts: ['stale']\n      outcome: fail\ndefine:\n  contexts:\n    \
+		 staging:\n      fallback: warn\n      rules:\n        - classes: ['d']\n          \
+		 facts: ['stale']\n          outcome: fail\n",
+	)]);
+	let places: Vec<_> = found
+		.iter()
+		.map(|error| {
+			(
+				match &error.kind {
+					ConfigErrorKind::UndeclaredClass { class } => class.clone(),
+					ConfigErrorKind::UndeclaredContext { context } => context.clone(),
+					kind => panic!("unexpected error {kind:?}"),
+				},
+				error.setting.clone(),
+				error
+					.position
+					.map(|position| (position.line, position.column)),
+			)
+		})
+		.collect();
+	let place = |name: &str, setting: &str, line, column| {
+		(
+			name.to_owned(),
+			Some(setting.to_owned()),
+			Some((line, column)),
+		)
+	};
+	assert_eq!(
+		places,
+		[
+			place("a", "classes[0]", 2, 11),
+			place("prodution", "rules.prodution", 5, 5),
+			place("b", "rules.prodution[0].classes", 5, 7),
+			place("c", "rules.prodution[0].classes", 5, 7),
+			place("d", "define.contexts.staging.rules[0].classes", 13, 11),
+		]
+	);
+}
+
+#[test]
 fn a_rule_context_must_be_declared() {
 	let error = directory_error(
 		"rules:\n  prodution:\n    - facts: ['stale']\n      outcome: fail\n",

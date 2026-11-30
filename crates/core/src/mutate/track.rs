@@ -6,9 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::edits::Edits;
-use super::repo::{
-	Placement, Repo, is_own_file, lockfile_path, remote_lockfile_path,
-};
+use super::repo::{Placement, Repo, lockfile_path, remote_lockfile_path};
 use super::select::declared;
 use super::verify::verify;
 use super::{Inherited, MutateError, Planned};
@@ -560,6 +558,11 @@ pub(super) fn confirm(
 			let found: Vec<RepoPath> =
 				pattern.matches.iter().flatten().cloned().collect();
 			let declared = declared(claim, pattern.index);
+
+			// Not redundant with the check while planning. That check sees
+			// only the requested patterns, not those inherited from a
+			// predecessor, and verification refuses only fatal diagnostics,
+			// while a pattern that matches nothing is a warning.
 			if found.is_empty() && pending.new_patterns.contains(&declared) {
 				return Err(MutateError::EmptyPattern {
 					document: pending.document,
@@ -604,7 +607,7 @@ pub(super) fn rediscovered<'a>(
 		})
 		.collect();
 	match claims.as_slice() {
-		[claim] if Placement::of(claim) == *placement => Ok(claim),
+		[claim] => Ok(claim),
 		_ => Err(MutateError::RoundTrip {
 			path: declared_in.file.clone(),
 		}),
@@ -622,7 +625,7 @@ fn unclaimed_local<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	path: &RepoPath,
 ) -> Result<(), MutateError> {
-	if is_own_file(path) {
+	if crate::claims::is_source_sentry_file(path) {
 		return Err(MutateError::NotADocument { path: path.clone() });
 	}
 	if !repo.tracked.contains(path) {

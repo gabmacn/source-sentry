@@ -1,5 +1,6 @@
 //! The inventory: what discovery found in one snapshot.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Diagnostic, Location, Version};
@@ -33,7 +34,8 @@ pub struct Inventory {
 	/// [`DoubleClaim`](super::DiagnosticKind::DoubleClaim) diagnostic, and
 	/// all of its claims are kept.
 	pub claims: Vec<Claim>,
-	/// Every tombstone, sorted by document, then by lockfile.
+	/// Every tombstone, sorted by document, then by lockfile, then by its
+	/// position there, oldest retirement first.
 	pub tombstones: Vec<Tombstone>,
 	/// Every remote identity that another project's owner lockfiles track,
 	/// with the entries that track it there. An identity may appear in only
@@ -66,26 +68,13 @@ impl Inventory {
 			.lockfiles
 			.dedup_by(|left, right| left.path == right.path);
 		self.claims.extend(other.claims);
-		self.claims.sort_by(|left, right| {
-			(&left.document, &left.declared_in, &left.field).cmp(&(
-				&right.document,
-				&right.declared_in,
-				&right.field,
-			))
-		});
-		self.claims.dedup_by(|left, right| {
-			left.document == right.document
-				&& left.declared_in == right.declared_in
-				&& left.field == right.field
-		});
+		self.claims.sort_by(claim_order);
+		self
+			.claims
+			.dedup_by(|left, right| claim_order(left, right).is_eq());
+
 		self.tombstones.extend(other.tombstones);
-		self.tombstones.sort_by(|left, right| {
-			(&left.document, &left.lockfile, &left.field).cmp(&(
-				&right.document,
-				&right.lockfile,
-				&right.field,
-			))
-		});
+		self.tombstones.sort_by(tombstone_order);
 		self.tombstones.dedup();
 		for (document, locations) in other.elsewhere {
 			self
@@ -109,13 +98,7 @@ impl Inventory {
 		self.unclaimed.sort();
 		self.unclaimed.dedup();
 		self.series.extend(other.series);
-		self.series.sort_by(|left, right| {
-			(&left.series.anchor, &left.series.name, &left.series.scope).cmp(&(
-				&right.series.anchor,
-				&right.series.name,
-				&right.series.scope,
-			))
-		});
+		self.series.sort_by(series_order);
 		self.series.dedup();
 		self.diagnostics.extend(other.diagnostics);
 		self
@@ -170,23 +153,13 @@ impl Inventory {
 	/// list `path`. `None` when no local lockfile contains it.
 	#[must_use]
 	pub fn lockfile_for(&self, path: &RepoPath) -> Option<&LockfileInfo> {
-		self
-			.lockfiles
-			.iter()
-			.filter(|lockfile| {
-				crate::config::project_of(&self.projects, &lockfile.path)
-					== crate::config::project_of(&self.projects, path)
-			})
-			.filter_map(|lockfile| match &lockfile.kind {
-				LockfileKind::Local { directory }
-					if path != directory && path.starts_with(directory) =>
-				{
-					Some((directory.components().count(), lockfile))
-				}
-				LockfileKind::Local { .. } | LockfileKind::Remote { .. } => None,
-			})
-			.max_by_key(|(depth, _)| *depth)
-			.map(|(_, lockfile)| lockfile)
+		let project = crate::config::project_of(&self.projects, path);
+		nearest_lockfile(
+			self.lockfiles.iter().filter(|lockfile| {
+				crate::config::project_of(&self.projects, &lockfile.path) == project
+			}),
+			path,
+		)
 	}
 
 	/// The series that `path` belongs to, with its membership, when it is a
@@ -223,14 +196,56 @@ impl Inventory {
 	}
 }
 
+/// The order of [`Inventory::claims`]: by document, then by the file and
+/// field that declare it.
+pub(super) fn claim_order(left: &Claim, right: &Claim) -> Ordering {
+	(&left.document, &left.declared_in, &left.field).cmp(&(
+		&right.document,
+		&right.declared_in,
+		&right.field,
+	))
+}
+
+/// The order of [`Inventory::tombstones`]: by document, then by lockfile,
+/// then by position in the lockfile's list, oldest retirement first.
+///
+/// The tombstones of one document in one lockfile have fields that differ
+/// only in their final `[<index>]`, so a shorter field has a smaller index,
+/// and fields of equal length compare as their indices do.
+pub(super) fn tombstone_order(left: &Tombstone, right: &Tombstone) -> Ordering {
+	(
+		&left.document,
+		&left.lockfile,
+		left.field.len(),
+		&left.field,
+	)
+		.cmp(&(
+			&right.document,
+			&right.lockfile,
+			right.field.len(),
+			&right.field,
+		))
+}
+
+/// The order of [`Inventory::series`]: by scope, then by name, as discovery
+/// lists them. The anchor tells apart the series of two projects that share
+/// a scope and a name.
+fn series_order(left: &SeriesMembers, right: &SeriesMembers) -> Ordering {
+	(&left.series.scope, &left.series.name, &left.series.anchor).cmp(&(
+		&right.series.scope,
+		&right.series.name,
+		&right.series.anchor,
+	))
+}
+
 /// The local lockfile among `lockfiles` whose directory is the nearest that
 /// strictly contains `path`, parsed or not.
 pub(super) fn nearest_lockfile<'a>(
-	lockfiles: &'a [LockfileInfo],
+	lockfiles: impl IntoIterator<Item = &'a LockfileInfo>,
 	path: &RepoPath,
 ) -> Option<&'a LockfileInfo> {
 	lockfiles
-		.iter()
+		.into_iter()
 		.filter_map(|lockfile| match &lockfile.kind {
 			LockfileKind::Local { directory }
 				if path != directory && path.starts_with(directory) =>

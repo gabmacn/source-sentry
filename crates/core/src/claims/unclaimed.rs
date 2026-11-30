@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Claim, Directories, Unclaimed, in_tool_directory, is_own_file};
+use super::{Claim, Directories, Unclaimed, is_source_sentry_file};
 use crate::config::ConfigSet;
 use crate::model::{DocumentId, RepoPath};
 
@@ -36,7 +36,7 @@ pub(super) fn scan(
 		.collect();
 	let mut unclaimed = Vec::new();
 	for path in tracked {
-		if in_tool_directory(path) || is_own_file(path) || claimed.contains(path) {
+		if is_source_sentry_file(path) || claimed.contains(path) {
 			continue;
 		}
 		let Some(root) = configs.root_of(path) else {

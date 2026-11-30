@@ -260,17 +260,72 @@ pub fn resolve_rooted(declared: &str) -> Result<RepoPath, PathError> {
 
 /// Rejects spellings that no Source Sentry path may use.
 fn reject_forbidden(path: &str) -> Result<(), PathError> {
-	if path.chars().any(char::is_control) {
-		return Err(PathError::ControlCharacter(path.to_owned()));
+	match forbidden(path) {
+		Some(Forbidden::ControlCharacter) => {
+			Err(PathError::ControlCharacter(path.to_owned()))
+		}
+		Some(Forbidden::Backslash) => Err(PathError::Backslash(path.to_owned())),
+		Some(Forbidden::FilesystemAbsolute) => {
+			Err(PathError::FilesystemAbsolute(path.to_owned()))
+		}
+		None => Ok(()),
 	}
-	if path.contains('\\') {
-		return Err(PathError::Backslash(path.to_owned()));
-	}
+}
+
+/// A spelling that no Source Sentry path or pattern may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Forbidden {
+	/// A control character.
+	ControlCharacter,
+	/// A backslash, which is not a separator.
+	Backslash,
+	/// A Windows drive prefix, such as `C:`.
+	FilesystemAbsolute,
+}
+
+/// The first rule that `path` breaks, checked in the order of
+/// [`Forbidden`]'s variants, if it breaks one.
+pub(crate) fn forbidden(path: &str) -> Option<Forbidden> {
 	let bytes = path.as_bytes();
-	if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-		return Err(PathError::FilesystemAbsolute(path.to_owned()));
+	if path.chars().any(char::is_control) {
+		Some(Forbidden::ControlCharacter)
+	} else if path.contains('\\') {
+		Some(Forbidden::Backslash)
+	} else if bytes.len() >= 2
+		&& bytes[0].is_ascii_alphabetic()
+		&& bytes[1] == b':'
+	{
+		Some(Forbidden::FilesystemAbsolute)
+	} else {
+		None
 	}
-	Ok(())
+}
+
+/// One component of a `/`-separated spelling that moves along the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Segment<'a> {
+	/// `..`, the parent of what comes before.
+	Parent,
+	/// Any other name.
+	Name(&'a str),
+}
+
+/// The segments of `path` in order, leaving out the empty and `.`
+/// components, which stay where they are.
+pub(crate) fn segments(path: &str) -> impl Iterator<Item = Segment<'_>> {
+	path.split('/').filter_map(|component| match component {
+		"" | "." => None,
+		".." => Some(Segment::Parent),
+		name => Some(Segment::Name(name)),
+	})
+}
+
+/// The characters that give a component glob meaning.
+pub(crate) const GLOB_SYNTAX: [char; 6] = ['*', '?', '[', ']', '{', '}'];
+
+/// Whether `text` contains a glob metacharacter.
+pub(crate) fn has_glob(text: &str) -> bool {
+	text.contains(GLOB_SYNTAX)
 }
 
 /// Applies `relative` to `base` component by component. `original` is the
@@ -281,15 +336,14 @@ fn normalize(
 	original: &str,
 ) -> Result<RepoPath, PathError> {
 	let mut components: Vec<&str> = base.components().collect();
-	for component in relative.split('/') {
-		match component {
-			"" | "." => {}
-			".." => {
+	for segment in segments(relative) {
+		match segment {
+			Segment::Parent => {
 				if components.pop().is_none() {
 					return Err(PathError::EscapesRepository(original.to_owned()));
 				}
 			}
-			name => components.push(name),
+			Segment::Name(name) => components.push(name),
 		}
 	}
 	Ok(RepoPath(components.join("/")))

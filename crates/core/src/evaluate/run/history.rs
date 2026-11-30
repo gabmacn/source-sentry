@@ -479,7 +479,132 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 	}
 }
 
+/// What [`Predicate`] reads of one commit's declaring files.
+enum Reading {
+	/// The answer, settled before every owner lockfile was read.
+	Settled(bool),
+	/// The evidence of every file read.
+	Read(Evidence),
+}
+
 impl<H: History> Predicate<'_, '_, H> {
+	/// The matches of the condition in one readable entry, in its live
+	/// declaration and in all of it. Its tombstones count only while the
+	/// walk is at the `original` identity.
+	fn count(
+		&self,
+		original: bool,
+		own_path_exists: bool,
+		project: &RepoPath,
+		document: &DocumentId,
+		declaration: Option<&Declaration>,
+		retired: &[Retired],
+	) -> (usize, usize) {
+		let live =
+			self.occurrences(project, document, declaration, &[], own_path_exists);
+		let earlier = self.occurrences(
+			project,
+			document,
+			None,
+			if original { retired } else { &[] },
+			own_path_exists,
+		);
+		(live, live + earlier)
+	}
+
+	/// What the active identity's declaring files say at `commit`, given
+	/// their blobs in `view`. A remote document at its `original` identity
+	/// may have been declared by another owner too, so the other owner
+	/// lockfiles are read until the answer is settled.
+	fn read_commit(
+		&self,
+		commit: &Commit,
+		view: &[Option<&ObjectId>],
+		original: bool,
+		required: usize,
+		own_path_exists: bool,
+	) -> Result<Reading, BackendError> {
+		let mut count = |project: &RepoPath,
+		                 document: &DocumentId,
+		                 declaration: Option<&Declaration>,
+		                 retired: &[Retired]| {
+			self.count(
+				original,
+				own_path_exists,
+				project,
+				document,
+				declaration,
+				retired,
+			)
+		};
+		let mut evidence =
+			identity_evidence(self.reader, &self.provenance, view, &mut count)?;
+
+		let remote = matches!(self.query.document, DocumentId::Remote(_));
+		if !remote || !original {
+			return Ok(Reading::Read(evidence));
+		}
+		if let Some(answer) = self.settled(&evidence, required, own_path_exists) {
+			return Ok(Reading::Settled(answer));
+		}
+
+		self.read_other_owners(
+			commit,
+			required,
+			own_path_exists,
+			&mut count,
+			&mut evidence,
+		)?;
+		Ok(Reading::Read(evidence))
+	}
+
+	/// Adds to `evidence` the owner lockfiles at `commit` that are not the
+	/// active identity's sites, in this project and then in every other,
+	/// until the condition holds. Another owner may have declared the
+	/// document at this commit, before a move to its current one.
+	fn read_other_owners(
+		&self,
+		commit: &Commit,
+		required: usize,
+		own_path_exists: bool,
+		count: &mut impl FnMut(
+			&RepoPath,
+			&DocumentId,
+			Option<&Declaration>,
+			&[Retired],
+		) -> (usize, usize),
+		evidence: &mut Evidence,
+	) -> Result<(), BackendError> {
+		let projects = std::iter::once(&self.query.project).chain(
+			self
+				.query
+				.projects
+				.iter()
+				.filter(|project| **project != self.query.project),
+		);
+		for project in projects {
+			let lockfiles = self.reader.owner_lockfiles(&commit.id, project)?;
+			for (site, oid) in lockfiles.iter() {
+				if self.query.sites.iter().any(|known| known.path == site.path) {
+					continue;
+				}
+				read_site(
+					self.reader,
+					&self.provenance,
+					site,
+					oid,
+					false,
+					count,
+					evidence,
+				)?;
+				if self.settled(evidence, required, own_path_exists) == Some(true) {
+					return Ok(());
+				}
+			}
+		}
+		Ok(())
+	}
+
 	/// Whether `evidence` makes the condition hold.
 	fn answer(
 		&self,
@@ -533,7 +658,6 @@ impl<H: History> RunPredicate for Predicate<'_, '_, H> {
 		let own_path_exists = blobs
 			.get(self.query.sites.len())
 			.is_some_and(Option::is_some);
-		let remote = matches!(self.query.document, DocumentId::Remote(_));
 		loop {
 			let historical;
 			let view = if self.provenance.original() {
@@ -553,70 +677,18 @@ impl<H: History> RunPredicate for Predicate<'_, '_, H> {
 			} else {
 				1
 			};
-			let evidence = {
-				let mut count = |project: &RepoPath,
-				                 document: &DocumentId,
-				                 declaration: Option<&Declaration>,
-				                 retired: &[Retired]| {
-					let live = self.occurrences(
-						project,
-						document,
-						declaration,
-						&[],
-						own_path_exists,
-					);
-					let earlier = self.occurrences(
-						project,
-						document,
-						None,
-						if original { retired } else { &[] },
-						own_path_exists,
-					);
-					(live, live + earlier)
-				};
-				let mut evidence =
-					identity_evidence(self.reader, &self.provenance, &view, &mut count)?;
-				if remote && original {
-					if let Some(answer) =
-						self.settled(&evidence, required, own_path_exists)
-					{
-						return Ok(answer);
-					}
-					// Another owner may have declared the document at this
-					// commit, before a move to its current one, in this
-					// project or in another.
-					let projects = std::iter::once(&self.query.project).chain(
-						self
-							.query
-							.projects
-							.iter()
-							.filter(|project| **project != self.query.project),
-					);
-					'projects: for project in projects {
-						let lockfiles = self.reader.owner_lockfiles(&commit.id, project)?;
-						for (site, oid) in lockfiles.iter() {
-							if self.query.sites.iter().any(|known| known.path == site.path) {
-								continue;
-							}
-							read_site(
-								self.reader,
-								&self.provenance,
-								site,
-								oid,
-								false,
-								&mut count,
-								&mut evidence,
-							)?;
-							if self.settled(&evidence, required, own_path_exists)
-								== Some(true)
-							{
-								break 'projects;
-							}
-						}
-					}
-				}
-				evidence
+
+			let evidence = match self.read_commit(
+				commit,
+				&view,
+				original,
+				required,
+				own_path_exists,
+			)? {
+				Reading::Settled(answer) => return Ok(answer),
+				Reading::Read(evidence) => evidence,
 			};
+
 			if self.provenance.follow(
 				&evidence,
 				required,

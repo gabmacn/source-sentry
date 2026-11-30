@@ -198,7 +198,7 @@ pub(super) fn paths<'a, S: Snapshot>(
 			"the new file is absent or not tracked by git; move the file first with `git mv`, or add its path with `git add -N`",
 		));
 	}
-	if crate::mutate::repo::is_own_file(new) {
+	if crate::claims::is_source_sentry_file(new) {
 		return Err(MutateError::NotADocument { path: new.clone() });
 	}
 	Ok((old, new))

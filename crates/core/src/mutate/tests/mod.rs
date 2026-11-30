@@ -3,6 +3,7 @@
 
 mod attest;
 mod diff;
+mod edits;
 mod expectation;
 mod init;
 mod migrate;

@@ -11,9 +11,6 @@ pub const NAME: &str = "Source Sentry";
 /// The slug of the product, used in CLI commands and configuration files where
 /// spaces are not allowed.
 pub const SLUG: &str = "source-sentry";
-/// Shorthand slug of the product, used in CLI commands and configuration files
-/// where spaces are not allowed.
-pub const SLUG_SHORT: &str = "ss";
 /// The file name of a YAML config: either a directory config, or the
 /// repository config inside [`DIR_NAME`].
 pub const CONFIG_NAME: &str = "source-sentry.yaml";

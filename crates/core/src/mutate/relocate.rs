@@ -1,7 +1,8 @@
 //! `track --from`: moving claims between tracking modes, lockfiles and
 //! remote owners.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::edits::Edits;
 use super::repo::{Placement, Repo, remote_lockfile_path};
@@ -162,12 +163,14 @@ pub fn track_from<S: Snapshot>(
 			(_, DocumentId::Remote(_)) => configs.project().clone(),
 		})
 		.collect();
+	let mut loaded = BTreeMap::new();
 	for project in targets
 		.iter()
 		.filter(|project| *project != configs.project())
 	{
 		let target_configs = ConfigSet::load_project(snapshot, project)?;
 		combined.extend(crate::claims::discover(snapshot, &target_configs)?);
+		loaded.insert(project.clone(), Rc::new(target_configs));
 	}
 	let repo = Repo::new(snapshot, &combined)?;
 	if request.documents.is_empty() {
@@ -192,6 +195,7 @@ pub fn track_from<S: Snapshot>(
 			edits: &mut edits,
 			carried: &mut carried,
 			moving: &moving,
+			loaded: &mut loaded,
 		};
 		let (one, target) = step.move_one(document, request)?;
 		moved.push(one);
@@ -215,9 +219,30 @@ struct Step<'s, 'a, S> {
 	edits: &'s mut Edits,
 	carried: &'s mut Vec<CarriedTombstone>,
 	moving: &'s BTreeSet<DocumentId>,
+	/// The configuration of each destination project, loaded once.
+	loaded: &'s mut BTreeMap<RepoPath, Rc<ConfigSet>>,
 }
 
 impl<S: Snapshot> Step<'_, '_, S> {
+	/// The configuration of `project`, loaded on first use.
+	///
+	/// # Errors
+	///
+	/// Fails when the configuration cannot be loaded.
+	fn configs_of(
+		&mut self,
+		project: &RepoPath,
+	) -> Result<Rc<ConfigSet>, MutateError> {
+		if let Some(configs) = self.loaded.get(project) {
+			return Ok(Rc::clone(configs));
+		}
+
+		let configs =
+			Rc::new(ConfigSet::load_project(self.repo.snapshot, project)?);
+		self.loaded.insert(project.clone(), Rc::clone(&configs));
+		Ok(configs)
+	}
+
 	/// Plans moving `document`, and returns what it changes and where it
 	/// goes.
 	fn move_one(
@@ -239,8 +264,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 			}
 			(_, DocumentId::Remote(_)) => self.configs.project().clone(),
 		};
-		let destination_configs =
-			ConfigSet::load_project(self.repo.snapshot, &project_after)?;
+		let destination_configs = self.configs_of(&project_after)?;
 		super::settings::validate_classes(
 			&destination_configs,
 			&claim.declaration,

@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 
 use globset::{GlobBuilder, GlobMatcher};
 
-use crate::model::{PathError, RepoPath};
+use crate::model::{
+	Forbidden, GLOB_SYNTAX, PathError, RepoPath, Segment, forbidden, has_glob,
+	segments,
+};
 
 /// A pattern source, resolved against the repository root and compiled.
 ///
@@ -97,14 +100,6 @@ pub enum PatternProblem {
 	Glob(String),
 }
 
-/// The characters that give a component glob meaning.
-const GLOB_SYNTAX: [char; 6] = ['*', '?', '[', ']', '{', '}'];
-
-/// Whether a component holds a wildcard, an alternation or a class.
-fn is_wildcard(component: &str) -> bool {
-	component.contains(GLOB_SYNTAX)
-}
-
 /// One component of a resolved pattern.
 #[derive(Clone, Copy)]
 enum Component<'a> {
@@ -126,7 +121,7 @@ impl<'a> Component<'a> {
 	fn is_wildcard(self) -> bool {
 		match self {
 			Self::Base(_) => false,
-			Self::Authored(name) => is_wildcard(name),
+			Self::Authored(name) => has_glob(name),
 		}
 	}
 
@@ -196,10 +191,9 @@ impl SourceGlob {
 		};
 		let mut components: Vec<Component> =
 			base.components().map(Component::Base).collect();
-		for component in body.split('/') {
-			match component {
-				"" | "." => {}
-				".." => match components.last() {
+		for segment in segments(body) {
+			match segment {
+				Segment::Parent => match components.last() {
 					None => return Err(PatternProblem::EscapesRepository),
 					Some(last) if last.is_wildcard() => {
 						return Err(PatternProblem::ParentAfterWildcard);
@@ -208,7 +202,7 @@ impl SourceGlob {
 						components.pop();
 					}
 				},
-				name => components.push(Component::Authored(name)),
+				Segment::Name(name) => components.push(Component::Authored(name)),
 			}
 		}
 		if components.is_empty() {
@@ -275,17 +269,16 @@ fn reject_forbidden(declared: &str) -> Result<(), PatternProblem> {
 	if declared.is_empty() {
 		return Err(PatternProblem::Empty);
 	}
-	if declared.chars().any(char::is_control) {
-		return Err(PatternProblem::ControlCharacter);
+	match forbidden(declared) {
+		Some(Forbidden::ControlCharacter) => Err(PatternProblem::ControlCharacter),
+		Some(Forbidden::Backslash) => Err(PatternProblem::Backslash),
+		Some(Forbidden::FilesystemAbsolute) => {
+			Err(PatternProblem::FilesystemAbsolute)
+		}
+		// A pattern also may not start with `//`, the UNC spelling.
+		None if declared.starts_with("//") => {
+			Err(PatternProblem::FilesystemAbsolute)
+		}
+		None => Ok(()),
 	}
-	if declared.contains('\\') {
-		return Err(PatternProblem::Backslash);
-	}
-	let bytes = declared.as_bytes();
-	let drive =
-		bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-	if drive || declared.starts_with("//") {
-		return Err(PatternProblem::FilesystemAbsolute);
-	}
-	Ok(())
 }

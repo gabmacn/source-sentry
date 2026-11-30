@@ -312,3 +312,36 @@ fn versions_parse_by_kind() {
 		assert_eq!(error.text, text);
 	}
 }
+
+#[test]
+fn combining_inventories_keeps_the_series_in_discovery_order() {
+	let inventory = inventory(&[
+		(
+			REPOSITORY,
+			&config("later", r"logs/log-(?P<version>\d+)\.md", "integer"),
+		),
+		(
+			"source-sentry.yaml",
+			"series:\n  earlier:\n    pattern: 'notes/(?P<version>\\d+)\\.md'\n    \
+			 version-kind: integer\n    lifecycle: living\n",
+		),
+	]);
+	assert_clean(&inventory);
+	let scopes: Vec<(Scope, &str)> = inventory
+		.series
+		.iter()
+		.map(|series| (series.series.scope.clone(), series.series.name.as_str()))
+		.collect();
+	assert_eq!(
+		scopes,
+		[
+			(Scope::Repository, "later"),
+			(Scope::Directory(path("")), "earlier")
+		]
+	);
+
+	let mut combined = inventory.clone();
+	combined.extend(inventory.clone());
+
+	assert_eq!(combined.series, inventory.series);
+}
