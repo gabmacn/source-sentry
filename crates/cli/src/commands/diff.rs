@@ -324,34 +324,26 @@ fn entry_text(workspace: &Workspace, text: &mut String, entry: &EntryDiff) {
 	if !entry.is_changed() {
 		return;
 	}
-	let old = match &entry.baseline {
-		Baseline::Unattested => Some(""),
-		Baseline::Unavailable { .. } => {
-			text.push_str(
-				"  baseline unavailable: the attested version is not in the object \
-				 database, so the whole current file follows; review all of it\n",
-			);
-			Some("")
-		}
-		Baseline::Available { content, .. } => std::str::from_utf8(content).ok(),
-	};
-	let new = match &entry.current {
-		Current::Missing => Some(""),
-		Current::Present { content: None, .. } => {
+	let versions = versions(entry);
+	if versions.baseline_unavailable {
+		text.push_str(
+			"  baseline unavailable: the attested version is not in the object \
+			 database, so the whole current file follows; review all of it\n",
+		);
+	}
+	let (old, new) = match versions.texts {
+		Texts::Both(old, new) => (old, new),
+		Texts::Unrebuilt => {
 			text.push_str(
 				"  content not shown: git stores this file converted, for example \
 				 by `working-tree-encoding`; `git add` it to show its changes\n",
 			);
 			return;
 		}
-		Current::Present {
-			content: Some(content),
-			..
-		} => std::str::from_utf8(content).ok(),
-	};
-	let (Some(old), Some(new)) = (old, new) else {
-		text.push_str("  binary content is not shown\n");
-		return;
+		Texts::Binary => {
+			text.push_str("  binary content is not shown\n");
+			return;
+		}
 	};
 	let path = workspace.display_path(&entry.path);
 	let _ = writeln!(
@@ -373,6 +365,63 @@ fn entry_text(workspace: &Workspace, text: &mut String, entry: &EntryDiff) {
 		))
 	);
 	coloured_hunks(text, old, new);
+}
+
+/// A changed file's two versions as texts to compare, and whether its
+/// attested version is missing, as every way of showing its changes reads
+/// them.
+pub(super) struct Versions<'a> {
+	/// Whether the attested version is not in the object database, so that
+	/// the whole current file stands for the change.
+	pub(super) baseline_unavailable: bool,
+	/// The two texts, or why they cannot be compared.
+	pub(super) texts: Texts<'a>,
+}
+
+/// The texts of a changed file's two versions, or why they cannot be
+/// compared.
+pub(super) enum Texts<'a> {
+	/// The attested text, then the current one. A side that does not exist,
+	/// or whose attested version is unavailable, is empty.
+	Both(&'a str, &'a str),
+	/// Git stores the current file converted, so its content as committed
+	/// cannot be rebuilt. This wins over a side that is not text.
+	Unrebuilt,
+	/// A side is not text.
+	Binary,
+}
+
+/// Reads `entry`'s two versions as texts to compare.
+pub(super) fn versions(entry: &EntryDiff) -> Versions<'_> {
+	let old = match &entry.baseline {
+		Baseline::Unattested | Baseline::Unavailable { .. } => Some(""),
+		Baseline::Available { content, .. } => std::str::from_utf8(content).ok(),
+	};
+	let baseline_unavailable =
+		matches!(entry.baseline, Baseline::Unavailable { .. });
+
+	let new = match &entry.current {
+		Current::Missing => Some(""),
+		Current::Present { content: None, .. } => {
+			return Versions {
+				baseline_unavailable,
+				texts: Texts::Unrebuilt,
+			};
+		}
+		Current::Present {
+			content: Some(content),
+			..
+		} => std::str::from_utf8(content).ok(),
+	};
+
+	let texts = match (old, new) {
+		(Some(old), Some(new)) => Texts::Both(old, new),
+		_ => Texts::Binary,
+	};
+	Versions {
+		baseline_unavailable,
+		texts,
+	}
 }
 
 /// The hunks of a unified diff, coloured, indented by two spaces.
@@ -452,7 +501,10 @@ pub(crate) fn shell_word(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-	use super::{plain_hunks, shell_word};
+	use source_sentry_core::model::{HashAlgorithm, ObjectId, RepoPath};
+	use source_sentry_core::mutate::{Baseline, Current, EntryDiff};
+
+	use super::{Texts, plain_hunks, shell_word, versions};
 
 	/// PowerShell treats leading at signs as expression or splatting syntax.
 	#[test]
@@ -509,6 +561,83 @@ mod tests {
 		// Only with something double quotes would expand as well, the POSIX
 		// form remains.
 		assert_eq!(shell_word("it's $5"), r"'it'\''s $5'");
+	}
+
+	/// The one oid every version in these tests carries.
+	fn oid() -> ObjectId {
+		ObjectId::new(HashAlgorithm::Sha1, &"a".repeat(40)).unwrap()
+	}
+
+	/// An attested version with this content.
+	fn available(content: &[u8]) -> Baseline {
+		Baseline::Available {
+			oid: oid(),
+			content: content.to_vec(),
+		}
+	}
+
+	/// A current version with this content, or one that cannot be rebuilt.
+	fn present(content: Option<&[u8]>) -> Current {
+		Current::Present {
+			oid: oid(),
+			content: content.map(<[u8]>::to_vec),
+		}
+	}
+
+	/// The texts to compare of a file with these versions, and whether its
+	/// attested version is unavailable.
+	fn read(baseline: Baseline, current: Current) -> (bool, String) {
+		let entry = EntryDiff {
+			path: RepoPath::new("src/a.rs").unwrap(),
+			baseline,
+			current,
+		};
+		let versions = versions(&entry);
+		let texts = match versions.texts {
+			Texts::Both(old, new) => format!("{old:?} -> {new:?}"),
+			Texts::Unrebuilt => "unrebuilt".to_owned(),
+			Texts::Binary => "binary".to_owned(),
+		};
+		(versions.baseline_unavailable, texts)
+	}
+
+	/// A side that does not exist, or whose attested version is missing,
+	/// compares as empty text.
+	#[test]
+	fn absent_sides_read_as_empty_text() {
+		assert_eq!(
+			read(Baseline::Unattested, present(Some(b"new\n"))),
+			(false, r#""" -> "new\n""#.to_owned())
+		);
+		assert_eq!(
+			read(available(b"old\n"), Current::Missing),
+			(false, r#""old\n" -> """#.to_owned())
+		);
+		assert_eq!(
+			read(
+				Baseline::Unavailable { oid: oid() },
+				present(Some(b"now\n"))
+			),
+			(true, r#""" -> "now\n""#.to_owned())
+		);
+	}
+
+	/// A current file that cannot be rebuilt is said so before any side is
+	/// found not to be text, and an unavailable baseline is still reported.
+	#[test]
+	fn an_unrebuilt_file_wins_over_binary_content() {
+		assert_eq!(
+			read(available(&[0xff, 0xfe]), present(None)),
+			(false, "unrebuilt".to_owned())
+		);
+		assert_eq!(
+			read(Baseline::Unavailable { oid: oid() }, present(None)),
+			(true, "unrebuilt".to_owned())
+		);
+		assert_eq!(
+			read(available(b"old\n"), present(Some(&[0xff, 0xfe]))),
+			(false, "binary".to_owned())
+		);
 	}
 
 	#[test]

@@ -355,38 +355,23 @@ impl<'a> Session<'a> {
 	/// The comparison of `id` against the snapshot the latest evaluation
 	/// read. It skips the reading that [`Self::compare`] repeats, so the full
 	/// screen can show a document at once; a write still checks every
-	/// expectation against a fresh snapshot, and refuses what has changed.
+	/// expectation against a fresh snapshot, and refuses what has changed. A
+	/// document whose project the latest evaluation did not read is compared
+	/// as [`Self::compare`] does.
 	pub(super) fn compare_evaluated(
 		&self,
 		id: &DocumentId,
 	) -> Result<DocumentDiff, Failure> {
-		if self.state.inventories.contains_key(&id.project) {
-			self.compare_selected(id, &Selection::All)
-		} else {
-			self.compare(id)
-		}
-	}
-
-	/// The comparison of the selected sources of `id` alone, against the
-	/// snapshot the latest evaluation read, for a review that covers only
-	/// them. Its expectations are those a write of that selection checks.
-	pub(super) fn compare_selected(
-		&self,
-		id: &DocumentId,
-		selection: &Selection,
-	) -> Result<DocumentDiff, Failure> {
 		let Some(inventory) = self.state.inventories.get(&id.project) else {
-			return Err(Failure::new(
-				exit::OPERATIONAL,
-				"the document's project was not evaluated",
-			));
+			return self.compare(id);
 		};
+
 		diff(
 			&self.snapshot,
 			&self.workspace.repository,
 			inventory,
 			id,
-			selection,
+			&Selection::All,
 		)
 		.map_err(|error| Failure::mutate(self.workspace, &error))
 	}

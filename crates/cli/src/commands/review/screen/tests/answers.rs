@@ -23,17 +23,17 @@ fn a_picked_source_changed_after_it_was_shown_refuses_the_answer() {
 		Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert!(shows(&drawn(&app, 120, 30), "+ old a"));
+	assert!(shows(&drawn(&mut app, 120, 30), "+ old a"));
 	press(&mut app, &[Key::Right, Key::Char(' ')]);
-	assert_eq!(app.picked_sources.len(), 1);
+	assert_eq!(app.picks.sources.len(), 1);
 	repo.write("src/a.rs", "changed while shown\n");
-	assert!(!shows(&drawn(&app, 120, 30), "changed while shown"));
+	assert!(!shows(&drawn(&mut app, 120, 30), "changed while shown"));
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
 	assert_eq!(app.session.recorded, Vec::new());
 	assert_eq!(app.notice.as_deref(), Some(CHANGED));
-	assert!(shows(&drawn(&app, 120, 30), "+ changed while shown"));
+	assert!(shows(&drawn(&mut app, 120, 30), "+ changed while shown"));
 
 	press(&mut app, &[Key::Right, Key::Char(' ')]);
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
@@ -64,9 +64,9 @@ fn a_picked_pattern_is_recorded_as_it_was_shown() {
 	repo.git(&["rm", "--quiet", "src/b.rs"]);
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.shown.as_ref().unwrap().owners, [0, 1, 1]);
+	assert_eq!(app.shown.as_ref().unwrap().owners(), [0, 1, 1]);
 	press(&mut app, &[Key::Right, Key::Down, Key::Char(' ')]);
-	assert_eq!((app.focus, app.picked_sources.len()), (Focus::Sources, 1));
+	assert_eq!((app.focus, app.picks.sources.len()), (Focus::Sources, 1));
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	let entry = repo.entry("docs/a.md");
@@ -82,7 +82,7 @@ fn a_picked_pattern_is_recorded_as_it_was_shown() {
 			.unwrap()
 			.contains("1 picked source alone")
 	);
-	assert_eq!(app.open.len(), 1, "its other source still waits");
+	assert_eq!(app.sidebar.open.len(), 1, "its other source still waits");
 }
 
 /// A held answer belongs to the document it was given for: dragging onto
@@ -96,11 +96,11 @@ fn a_drag_onto_another_document_withdraws_a_held_answer() {
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
 	// Without sources, a yes records a reread, which its question names.
 	press(&mut app, &[Key::Char('y')]);
-	assert_eq!(app.armed, Some(true));
+	assert_eq!(app.held(), Some(true));
 
 	app.drag(Target::Row(Cursor::Open(1)));
 	assert!(app.shown.as_ref().unwrap().name.ends_with("b.md"));
-	assert_eq!((app.armed, app.picked.len()), (None, 2));
+	assert_eq!((app.held(), app.picks.documents.len()), (None, 2));
 	press(&mut app, &[Key::Enter]);
 	assert_eq!(app.session.recorded, Vec::new());
 	assert!(repo.entry("docs/a.md")["reviewed"].is_null());
@@ -120,11 +120,11 @@ fn leaving_the_header_keeps_the_cursor_and_the_pane_on_one_document() {
 		&mut app,
 		&[Key::Char('o'), Key::Down, Key::Down, Key::Char('o')],
 	);
-	assert!(!app.expanded);
+	assert!(!app.sidebar.expanded);
 	assert!(app.shown.as_ref().unwrap().name.ends_with("b.md"));
 	app.click(Target::Field(Field::Projects)).unwrap();
 	press(&mut app, &[Key::Escape, Key::Down]);
-	assert_eq!(app.cursor, Cursor::Open(0));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(0));
 	assert!(app.shown.as_ref().unwrap().name.ends_with("a.md"));
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
@@ -145,7 +145,7 @@ fn a_document_edited_outside_the_screen_is_shown_as_it_is_now() {
 	repo.write("docs/b.md", "Current text\n");
 	press(&mut app, &[Key::Char('y'), Key::Enter, Key::Char('v')]);
 	assert!(app.shown.as_ref().unwrap().name.ends_with("b.md"));
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	assert!(shows(&rows, "Current text"), "{rows:#?}");
 	assert!(!shows(&rows, "Old text"));
 }
@@ -171,13 +171,14 @@ fn a_document_whose_review_changed_outside_the_screen_is_compared_again() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	while app.prefetch() {}
 	let b = app
+		.sidebar
 		.open
 		.iter()
 		.position(|id| id.document.to_string() == "docs/b.md")
 		.unwrap();
-	let id = app.open[b].clone();
+	let id = app.sidebar.open[b].clone();
 	let before = Rc::clone(&app.cache[&id]);
-	assert_eq!(before.reports[0].3, SourceState::Drifted);
+	assert_eq!(before.live().unwrap().reports[0].3, SourceState::Drifted);
 
 	let mut lock: serde_json::Value =
 		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
@@ -188,6 +189,7 @@ fn a_document_whose_review_changed_outside_the_screen_is_compared_again() {
 	source.remove("reviewed");
 	repo.write("source-sentry.lock", &lock.to_string());
 	let a = app
+		.sidebar
 		.open
 		.iter()
 		.position(|id| id.document.to_string() == "docs/a.md")
@@ -201,11 +203,16 @@ fn a_document_whose_review_changed_outside_the_screen_is_compared_again() {
 			.is_none_or(|now| !Rc::ptr_eq(&before, now))
 	);
 
-	let b = app.open.iter().position(|open| open == &id).unwrap();
+	let b = app
+		.sidebar
+		.open
+		.iter()
+		.position(|open| open == &id)
+		.unwrap();
 	app.click(Target::Row(Cursor::Open(b))).unwrap();
 	let rows = app.every_source();
-	assert_eq!(rows[0].kept, Some(Kept::New));
-	assert_eq!(rows[1].kept, Some(Kept::Changed));
+	assert_eq!(rows[0].kept(), Some(Kept::New));
+	assert_eq!(rows[1].kept(), Some(Kept::Changed));
 }
 
 /// A picked document that needs review is recorded when its confirmation
@@ -228,7 +235,7 @@ fn a_confirmed_document_outside_the_named_ones_is_recorded() {
 			Key::Char('y'),
 		],
 	);
-	let Some(Overlay::Picked(comparisons, _, false)) = &app.overlay else {
+	let Some(Overlay::Picked(comparisons, _, false)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	assert_eq!(comparisons.len(), 1);
@@ -264,7 +271,7 @@ fn a_batch_that_fails_partway_accounts_for_what_it_recorded() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('a')]);
-	let Some(Overlay::All(batch)) = &app.overlay else {
+	let Some(Overlay::All(batch)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	let due: Vec<_> = batch
@@ -283,8 +290,9 @@ fn a_batch_that_fails_partway_accounts_for_what_it_recorded() {
 	let flow = app.key(Key::Char('y'));
 	std::fs::set_permissions(&lock, writable).unwrap();
 
-	assert_eq!(flow.unwrap(), Flow::Quit);
-	let failure = app.failed.take().unwrap();
+	let Flow::Stop(failure) = flow.unwrap() else {
+		panic!("expected the session to stop");
+	};
 	assert!(
 		failure.message.starts_with(
 			"Recorded 1 review, then stopped: z/b.md was not recorded: "
@@ -316,7 +324,7 @@ fn the_wheel_ends_a_range_of_picked_rows() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Extend(true)]);
-	assert_eq!(app.picked.len(), 2);
+	assert_eq!(app.picks.documents.len(), 2);
 	press(
 		&mut app,
 		&[
@@ -324,11 +332,12 @@ fn the_wheel_ends_a_range_of_picked_rows() {
 			Key::Wheel(true, Area::Sidebar),
 		],
 	);
-	assert_eq!(app.cursor, Cursor::Open(3));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(3));
 
 	press(&mut app, &[Key::Extend(true)]);
 	let picked: Vec<_> = app
-		.picked
+		.picks
+		.documents
 		.iter()
 		.map(|id| id.document.to_string())
 		.collect();
@@ -372,7 +381,7 @@ fn a_session_with_nothing_to_review_closes_after_a_final_evaluation() {
 	repo.attest("docs/a.md");
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.open, Vec::new());
+	assert_eq!(app.sidebar.open, Vec::new());
 	repo.write("src/a.rs", "changed after the first evaluation\n");
 
 	super::super::review(&mut app, true).unwrap();
@@ -422,7 +431,7 @@ fn a_change_between_the_writes_of_a_batch_refuses_taking_it_back() {
 		Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}, "docs/c.md": {}}));
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let [a, b] = [0, 1].map(|index| app.open[index].clone());
+	let [a, b] = [0, 1].map(|index| app.sidebar.open[index].clone());
 	assert!(a.document.to_string().ends_with("a.md"));
 	assert!(b.document.to_string().ends_with("b.md"));
 	let first = app.session.compare(&a).unwrap();
@@ -460,7 +469,7 @@ fn a_comparison_from_another_reviewed_version_is_unseen() {
 	repo.write("src/a.rs", "third a\n");
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let a = app.open[0].clone();
+	let a = app.sidebar.open[0].clone();
 	let shown = app.session.compare(&a).unwrap();
 	app.session.see(&a, &shown);
 	assert!(app.session.has_seen(&a, &shown));
@@ -496,13 +505,14 @@ fn a_reviewed_document_waiting_on_an_upstream_one_leaves_the_queue() {
 	repo.write("src/a.rs", "changed\n");
 	let (workspace, args) = (repo.workspace(), repo.args(&["docs/a.md"]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.open.len(), 1);
+	assert_eq!(app.sidebar.open.len(), 1);
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert_eq!(app.session.recorded.len(), 1);
-	assert_eq!(app.open, Vec::new());
+	assert_eq!(app.sidebar.open, Vec::new());
 	assert!(
 		app
+			.sidebar
 			.others
 			.iter()
 			.any(|other| other.id.document.to_string() == "docs/a.md")
@@ -525,14 +535,14 @@ fn a_plain_yes_rereads_a_document_that_needs_only_its_reread() {
 	let earlier = repo.entry("docs/a.md")["reviewed"]["at"].clone();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.open.len(), 1);
+	assert_eq!(app.sidebar.open.len(), 1);
 
 	press(&mut app, &[Key::Char('a')]);
-	let Some(Overlay::All(batch)) = &app.overlay else {
+	let Some(Overlay::All(batch)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	assert_eq!((batch.due.len(), batch.rereads.len()), (1, 1));
-	let screen = drawn(&app, 120, 30);
+	let screen = drawn(&mut app, 120, 30);
 	assert!(
 		shows(
 			&screen,
@@ -543,21 +553,21 @@ fn a_plain_yes_rereads_a_document_that_needs_only_its_reread() {
 	assert!(shows(&screen, "left out"), "{screen:#?}");
 	// Nothing it would take is due until the rereads are included.
 	press(&mut app, &[Key::Char('y')]);
-	assert!(matches!(app.overlay, Some(Overlay::All(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::All(_))));
 	press(&mut app, &[Key::Char('r')]);
 	assert!(shows(
-		&drawn(&app, 120, 30),
+		&drawn(&mut app, 120, 30),
 		"Recorded as reread, each read whole"
 	));
 	press(&mut app, &[Key::Char('n')]);
 	assert_eq!(repo.entry("docs/a.md")["reviewed"]["at"], earlier);
 
 	press(&mut app, &[Key::Char('y')]);
-	assert_eq!(app.armed, Some(true));
-	assert!(shows(&drawn(&app, 120, 30), "reread in full"));
+	assert_eq!(app.held(), Some(true));
+	assert!(shows(&drawn(&mut app, 120, 30), "reread in full"));
 	press(&mut app, &[Key::Enter]);
 	assert_ne!(repo.entry("docs/a.md")["reviewed"]["at"], earlier);
-	assert_eq!(app.open, Vec::new());
+	assert_eq!(app.sidebar.open, Vec::new());
 }
 
 /// `a` records the documents without sources, which can only take a
@@ -608,19 +618,20 @@ fn a_picked_yes_leaves_out_a_reread_beside_an_upstream_change() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	let a = app
+		.sidebar
 		.open
 		.iter()
 		.position(|id| id.document.to_string() == "docs/a.md")
 		.unwrap();
 	app.click(Target::Row(Cursor::Open(a))).unwrap();
 	press(&mut app, &[Key::Char(' ')]);
-	assert_eq!(app.picked.len(), 1);
+	assert_eq!(app.picks.documents.len(), 1);
 
 	press(&mut app, &[Key::Char('y')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert!(app.notice.as_ref().unwrap().contains("r records a reread"));
 	assert_eq!(repo.entry("docs/a.md")["reviewed"]["at"], earlier);
 
 	press(&mut app, &[Key::Char('r')]);
-	assert!(matches!(app.overlay, Some(Overlay::Picked(_, _, true))));
+	assert!(matches!(app.overlay(), Some(Overlay::Picked(_, _, true))));
 }

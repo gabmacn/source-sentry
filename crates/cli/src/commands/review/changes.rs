@@ -7,6 +7,7 @@ use similar::{ChangeTag, TextDiff};
 use source_sentry_core::model::ObjectId;
 use source_sentry_core::mutate::{Baseline, Current, EntryDiff};
 
+use super::super::diff::{Texts, versions};
 use crate::workspace::Workspace;
 
 /// The digits of an object name shown to people; the lockfile holds them all.
@@ -66,33 +67,26 @@ pub(super) fn entry(workspace: &Workspace, entry: &EntryDiff) -> Entry {
 		counts: None,
 		rows: Vec::new(),
 	};
-	let old = match &entry.baseline {
-		Baseline::Unattested => Some(""),
-		Baseline::Unavailable { .. } => {
-			shown.rows.push(Row::Note(
-				"Baseline unavailable; the whole current file follows.",
-			));
-			Some("")
-		}
-		Baseline::Available { content, .. } => std::str::from_utf8(content).ok(),
-	};
-	let new = match &entry.current {
-		Current::Missing => Some(""),
-		Current::Present { content: None, .. } => {
+	let versions = versions(entry);
+	if versions.baseline_unavailable {
+		shown.rows.push(Row::Note(
+			"Baseline unavailable; the whole current file follows.",
+		));
+	}
+	let (old, new) = match versions.texts {
+		Texts::Both(old, new) => (old, new),
+		Texts::Unrebuilt => {
 			shown.rows.push(Row::Note("Lines added and removed unavailable: canonical content cannot be rebuilt; stage this file with git to show its changes."));
 			return shown;
 		}
-		Current::Present {
-			content: Some(content),
-			..
-		} => std::str::from_utf8(content).ok(),
+		Texts::Binary => {
+			shown.rows.push(Row::Note(
+				"Lines added and removed unavailable: binary content is not shown.",
+			));
+			return shown;
+		}
 	};
-	let (Some(old), Some(new)) = (old, new) else {
-		shown.rows.push(Row::Note(
-			"Lines added and removed unavailable: binary content is not shown.",
-		));
-		return shown;
-	};
+
 	let diff = TextDiff::from_lines(old, new);
 	let (mut added, mut removed) = (0, 0);
 	for group in diff.grouped_ops(3) {

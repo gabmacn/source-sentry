@@ -68,6 +68,7 @@ impl Drawn {
 fn boxed(app: &mut App, columns: u16, rows: u16) -> Drawn {
 	let buffer = show(app, columns, rows);
 	let frame = app
+		.layout
 		.hits
 		.iter()
 		.find(|(_, target)| *target == Target::Box)
@@ -94,10 +95,10 @@ fn scroll_through(app: &mut App, columns: u16, rows: u16) -> Vec<Drawn> {
 	press(app, &[Key::PageUp; 40]);
 	let mut drawn = vec![boxed(app, columns, rows)];
 	loop {
-		let at = app.box_scroll;
+		let at = app.box_scroll();
 		press(app, &[Key::Down]);
-		assert!(app.overlay.is_some(), "Down closed the box");
-		if app.box_scroll == at {
+		assert!(app.overlay().is_some(), "Down closed the box");
+		if app.box_scroll() == at {
 			return drawn;
 		}
 		drawn.push(boxed(app, columns, rows));
@@ -124,15 +125,19 @@ fn a_long_whole_value_scrolls_to_its_end_within_its_box() {
 		.name
 		.clone_from(&value);
 	press(&mut app, &[Key::Right, Key::Up, Key::Enter]);
-	assert_eq!(app.overlay, Some(Overlay::Name(value.clone())));
+	assert_eq!(app.overlay(), Some(&Overlay::Name(value.clone())));
 	for kind in ["name", "path"] {
 		if kind == "path" {
 			press(&mut app, &[Key::Escape]);
-			Rc::make_mut(app.shown.as_mut().unwrap()).files[0]
+			Rc::make_mut(app.shown.as_mut().unwrap())
+				.compared_mut()
+				.unwrap()
+				.files[0]
+				.entry
 				.path
 				.clone_from(&value);
 			press(&mut app, &[Key::Down, Key::Enter]);
-			assert_eq!(app.overlay, Some(Overlay::Path(value.clone())));
+			assert_eq!(app.overlay(), Some(&Overlay::Path(value.clone())));
 		}
 		let positions = scroll_through(&mut app, 80, 20);
 		assert!(positions.len() > 1, "the {kind} scrolls");
@@ -176,20 +181,20 @@ fn a_long_whole_value_scrolls_to_its_end_within_its_box() {
 		// The keys and the wheel keep the box open and come back to its top.
 		press(&mut app, &SCROLLING);
 		press(&mut app, &[Key::PageUp; 10]);
-		assert_eq!((app.box_scroll, app.overlay.is_some()), (0, true));
+		assert_eq!((app.box_scroll(), app.overlay().is_some()), (0, true));
 
 		let tall = boxed(&mut app, 120, 40);
 		assert!(tall.inside().concat().contains("WHOLE_VALUE_TAIL"));
 		assert!(!tall.scrollbar(), "it fits on a tall screen");
 		press(&mut app, &[Key::Down, Key::PageDown]);
-		assert_eq!((app.box_scroll, app.overlay.is_some()), (0, true));
+		assert_eq!((app.box_scroll(), app.overlay().is_some()), (0, true));
 	}
 	press(&mut app, &[Key::Escape]);
-	assert!(app.overlay.is_none(), "Escape closes it");
+	assert!(app.overlay().is_none(), "Escape closes it");
 	press(&mut app, &[Key::Enter]);
-	assert!(matches!(app.overlay, Some(Overlay::Path(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 	press(&mut app, &[Key::Enter]);
-	assert!(app.overlay.is_none(), "so does any other key");
+	assert!(app.overlay().is_none(), "so does any other key");
 }
 
 /// A whole value that fits draws no scrollbar, and the keys and the wheel
@@ -200,16 +205,16 @@ fn a_whole_value_that_fits_neither_scrolls_nor_closes_on_the_arrows() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Right, Key::Enter]);
-	assert!(matches!(app.overlay, Some(Overlay::Path(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 	let before = boxed(&mut app, 80, 20);
 	assert!(!before.scrollbar());
 	for key in SCROLLING {
 		press(&mut app, &[key]);
-		assert!(app.overlay.is_some(), "{key:?} closed it");
+		assert!(app.overlay().is_some(), "{key:?} closed it");
 		assert_eq!(boxed(&mut app, 80, 20).rows, before.rows, "{key:?}");
 	}
 	press(&mut app, &[Key::Escape]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 }
 
 /// Thirteen projects: the root and twelve nested ones. The box lists them
@@ -231,7 +236,7 @@ fn every_project_is_listed_and_the_thirteenth_is_reached_by_scrolling() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	assert_eq!(app.session.state.projects.len(), 13);
 	app.click(Target::Field(Field::Projects)).unwrap();
-	assert_eq!(app.overlay, Some(Overlay::Projects));
+	assert_eq!(app.overlay(), Some(&Overlay::Projects));
 
 	let positions = scroll_through(&mut app, 80, 20);
 	assert!(!positions[0].inside().concat().contains("project12"));
@@ -252,7 +257,7 @@ fn every_project_is_listed_and_the_thirteenth_is_reached_by_scrolling() {
 		);
 	}
 	press(&mut app, &SCROLLING);
-	assert_eq!(app.overlay, Some(Overlay::Projects));
+	assert_eq!(app.overlay(), Some(&Overlay::Projects));
 
 	let tall = boxed(&mut app, 120, 40);
 	assert!(tall.inside().concat().contains("project12"));
@@ -260,7 +265,7 @@ fn every_project_is_listed_and_the_thirteenth_is_reached_by_scrolling() {
 	assert!(!tall.scrollbar());
 
 	press(&mut app, &[Key::Escape]);
-	assert!(app.overlay.is_none(), "Escape closes it");
+	assert!(app.overlay().is_none(), "Escape closes it");
 }
 
 /// A list of projects that fits draws no scrollbar, and the keys and the
@@ -272,16 +277,40 @@ fn a_list_of_projects_that_fits_neither_scrolls_nor_closes_on_the_arrows() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Up, Key::Right, Key::Right, Key::Enter]);
-	assert_eq!(app.overlay, Some(Overlay::Projects));
+	assert_eq!(app.overlay(), Some(&Overlay::Projects));
 	let before = boxed(&mut app, 80, 20);
 	assert!(!before.scrollbar());
 	for key in SCROLLING {
 		press(&mut app, &[key]);
-		assert_eq!(app.overlay, Some(Overlay::Projects), "{key:?} closed it");
+		assert_eq!(app.overlay(), Some(&Overlay::Projects), "{key:?} closed it");
 		assert_eq!(boxed(&mut app, 80, 20).rows, before.rows, "{key:?}");
 	}
 	press(&mut app, &[Key::Escape, Key::Down]);
-	assert_eq!((app.overlay.is_none(), app.cursor), (true, Cursor::Open(0)));
+	assert_eq!(
+		(app.overlay().is_none(), app.sidebar.cursor),
+		(true, Cursor::Open(0))
+	);
+}
+
+/// `r` changes what the confirmation of `a` takes, and keeps the box open
+/// where its list was scrolled.
+#[test]
+fn the_confirmation_of_a_keeps_its_scroll_when_r_changes_it() {
+	let repo = many(11);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a')]);
+	boxed(&mut app, 80, 20);
+	press(&mut app, &[Key::PageDown]);
+	let scrolled = app.box_scroll();
+	assert!(scrolled > 0);
+
+	press(&mut app, &[Key::Char('r')]);
+	assert!(matches!(
+		app.overlay(),
+		Some(Overlay::All(batch)) if batch.with_rereads
+	));
+	assert_eq!(app.box_scroll(), scrolled);
 }
 
 /// A repository with `count` documents that need review, `docs/d00.md`
@@ -354,7 +383,7 @@ fn the_confirmation_of_a_lists_every_document_and_records_them_all() {
 		// rereads.
 		press(&mut app, &[Key::Char('a'), Key::Char('r')]);
 		assert!(
-			matches!(&app.overlay, Some(Overlay::All(batch)) if batch.due.len() == count)
+			matches!(app.overlay(), Some(Overlay::All(batch)) if batch.due.len() == count)
 		);
 		let ask = format!("Record the {count} documents that are due");
 		for size in [(80, 20), (120, 30)] {
@@ -367,9 +396,9 @@ fn the_confirmation_of_a_lists_every_document_and_records_them_all() {
 		assert_eq!(boxed(&mut app, 120, 30).scrollbar(), count > 23);
 		press(&mut app, &SCROLLING);
 		press(&mut app, &[Key::PageDown; 10]);
-		assert!(matches!(app.overlay, Some(Overlay::All(_))));
+		assert!(matches!(app.overlay(), Some(Overlay::All(_))));
 		press(&mut app, &[Key::Char('y')]);
-		assert!(app.overlay.is_none());
+		assert!(app.overlay().is_none());
 		assert_eq!(app.session.recorded.len(), count);
 		let last = format!("docs/d{:02}.md", count - 1);
 		assert!(repo.entry(&last)["reviewed"].is_object());
@@ -390,12 +419,12 @@ fn the_confirmation_of_a_still_goes_back_on_its_keys() {
 		for key in SCROLLING {
 			press(&mut app, &[key]);
 			assert!(
-				matches!(app.overlay, Some(Overlay::All(_))),
+				matches!(app.overlay(), Some(Overlay::All(_))),
 				"{key:?} closed it"
 			);
 		}
 		press(&mut app, &[leave]);
-		assert!(app.overlay.is_none(), "{leave:?} goes back");
+		assert!(app.overlay().is_none(), "{leave:?} goes back");
 		assert_eq!(app.session.recorded, Vec::new());
 	}
 }
@@ -409,11 +438,11 @@ fn the_confirmation_of_picked_documents_lists_and_records_them_all() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Extend(true); 10]);
-	assert_eq!(app.picked.len(), 11);
+	assert_eq!(app.picks.documents.len(), 11);
 	press(&mut app, &[Key::Char('y')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	press(&mut app, &[Key::Char('r')]);
-	assert!(matches!(app.overlay, Some(Overlay::Picked(..))));
+	assert!(matches!(app.overlay(), Some(Overlay::Picked(..))));
 	confirmation_lists_each_once(
 		&mut app,
 		(80, 20),
@@ -421,7 +450,7 @@ fn the_confirmation_of_picked_documents_lists_and_records_them_all() {
 		11,
 	);
 	press(&mut app, &[Key::Escape]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert_eq!(app.session.recorded, Vec::new());
 	press(&mut app, &[Key::Char('r')]);
 	press(&mut app, &SCROLLING);
@@ -442,7 +471,7 @@ fn a_confirmation_that_fits_neither_scrolls_nor_closes_on_the_arrows() {
 	assert!(!before.scrollbar());
 	for key in SCROLLING {
 		press(&mut app, &[key]);
-		assert!(matches!(app.overlay, Some(Overlay::All(_))), "{key:?}");
+		assert!(matches!(app.overlay(), Some(Overlay::All(_))), "{key:?}");
 		assert_eq!(boxed(&mut app, 80, 20).rows, before.rows, "{key:?}");
 	}
 }
@@ -464,7 +493,7 @@ fn the_log_lists_every_answer_that_stands_and_scrolls_inside_its_box() {
 		}
 		assert_eq!(app.log().len(), count);
 		press(&mut app, &[Key::Char('u')]);
-		assert_eq!(app.overlay, Some(Overlay::Log(None)));
+		assert_eq!(app.overlay(), Some(&Overlay::Log(None)));
 		let newest_first: Vec<String> = (0..count)
 			.rev()
 			.map(|index| format!("docs/d{index:02}.md"))
@@ -514,17 +543,17 @@ fn the_log_lists_every_answer_that_stands_and_scrolls_inside_its_box() {
 		boxed(&mut app, 80, 20);
 		press(&mut app, &SCROLLING);
 		press(&mut app, &[Key::PageDown; 10]);
-		assert!(app.box_scroll > 0);
-		assert_eq!(app.overlay, Some(Overlay::Log(None)));
+		assert!(app.box_scroll() > 0);
+		assert_eq!(app.overlay(), Some(&Overlay::Log(None)));
 		press(&mut app, &[Key::Char('u')]);
 		let newest = format!("docs/d{:02}.md", count - 1);
 		assert!(repo.entry(&newest)["reviewed"].is_null());
 		assert!(repo.entry("docs/d00.md")["reviewed"].is_object());
 		assert_eq!(app.log().len(), count - 1);
-		assert!(matches!(app.overlay, Some(Overlay::Log(Some(_)))));
-		assert_eq!(app.box_scroll, 0);
+		assert!(matches!(app.overlay(), Some(Overlay::Log(Some(_)))));
+		assert_eq!(app.box_scroll(), 0);
 		press(&mut app, &[Key::Escape]);
-		assert!(app.overlay.is_none(), "Escape closes it");
+		assert!(app.overlay().is_none(), "Escape closes it");
 	}
 }
 
@@ -545,21 +574,21 @@ fn the_context_choices_keep_their_keys() {
 	assert!(app.contexts().len() >= 3, "{:?}", app.contexts());
 	let open = |app: &mut App| {
 		app.click(Target::Field(Field::Context)).unwrap();
-		assert!(matches!(app.overlay, Some(Overlay::Contexts(_))));
+		assert!(matches!(app.overlay(), Some(Overlay::Contexts(_))));
 	};
 	open(&mut app);
-	let Some(Overlay::Contexts(at)) = app.overlay else {
+	let Some(&Overlay::Contexts(at)) = app.overlay() else {
 		panic!("expected the contexts");
 	};
 	press(&mut app, &[Key::Down]);
-	assert_eq!(app.overlay, Some(Overlay::Contexts(at + 1)));
+	assert_eq!(app.overlay(), Some(&Overlay::Contexts(at + 1)));
 	press(&mut app, &[Key::Wheel(true, Area::Pane)]);
-	assert_eq!(app.overlay, Some(Overlay::Contexts(at + 1)));
+	assert_eq!(app.overlay(), Some(&Overlay::Contexts(at + 1)));
 	press(&mut app, &[Key::Up]);
-	assert_eq!(app.overlay, Some(Overlay::Contexts(at)));
+	assert_eq!(app.overlay(), Some(&Overlay::Contexts(at)));
 	for leave in [Key::PageDown, Key::PageUp, Key::Escape] {
 		press(&mut app, &[leave]);
-		assert!(app.overlay.is_none(), "{leave:?} closes it");
+		assert!(app.overlay().is_none(), "{leave:?} closes it");
 		open(&mut app);
 	}
 }

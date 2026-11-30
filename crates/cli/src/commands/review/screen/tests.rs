@@ -1,6 +1,7 @@
 //! Scripted keys and drawn grids against real temporary repositories.
 
 mod layout;
+mod states;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -10,7 +11,8 @@ use super::super::tests::support::Repo;
 use std::rc::Rc;
 
 use super::app::{
-	App, Area, Cursor, Field, Flow, Focus, Kept, Key, Kind, Overlay, Target,
+	App, Area, Cursor, Field, Flow, Focus, Kept, Key, Kind, Listed, Overlay,
+	Target,
 };
 use super::draw;
 
@@ -32,9 +34,13 @@ fn press(app: &mut App, keys: &[Key]) {
 }
 
 /// The screen at a size, as its rows of text.
-fn drawn(app: &App, columns: u16, rows: u16) -> Vec<String> {
+fn drawn(app: &mut App, columns: u16, rows: u16) -> Vec<String> {
 	let mut buffer = Buffer::empty(Rect::new(0, 0, columns, rows));
-	draw::draw(app, &mut buffer);
+	let drawing = draw::draw(app, &mut buffer);
+	// Only the terminal loop and `show` keep what a click acts on.
+	let hits = std::mem::take(&mut app.layout.hits);
+	app.drew(drawing);
+	app.layout.hits = hits;
 	(0..rows)
 		.map(|y| {
 			(0..columns)
@@ -58,14 +64,17 @@ fn an_answer_is_recorded_only_after_enter_and_the_queue_moves_on() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!((app.open.len(), app.cursor), (2, Cursor::Open(0)));
+	assert_eq!(
+		(app.sidebar.open.len(), app.sidebar.cursor),
+		(2, Cursor::Open(0))
+	);
 	assert_eq!(app.progress(), (0, 2));
 
 	press(&mut app, &[Key::Char('y')]);
-	assert_eq!(app.armed, Some(false));
+	assert_eq!(app.held(), Some(false));
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
 	press(&mut app, &[Key::Down]);
-	assert_eq!((app.armed, app.cursor), (None, Cursor::Open(1)));
+	assert_eq!((app.held(), app.sidebar.cursor), (None, Cursor::Open(1)));
 	press(&mut app, &[Key::Enter]);
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
 
@@ -74,8 +83,11 @@ fn an_answer_is_recorded_only_after_enter_and_the_queue_moves_on() {
 		repo.entry("docs/a.md")["sources"][0]["reviewed"]["by"],
 		"Test Reviewer"
 	);
-	assert_eq!((app.open.len(), app.cursor), (1, Cursor::Open(0)));
-	assert_eq!(app.others[0].kind, Kind::Reviewed);
+	assert_eq!(
+		(app.sidebar.open.len(), app.sidebar.cursor),
+		(1, Cursor::Open(0))
+	);
+	assert_eq!(app.sidebar.others[0].kind, Kind::Reviewed);
 	assert_eq!(app.progress(), (1, 2));
 	assert!(app.shown.as_ref().unwrap().name.ends_with("b.md"));
 	assert!(app.notice.as_ref().unwrap().starts_with("Recorded "));
@@ -91,19 +103,22 @@ fn documents_not_due_yet_are_tagged_and_included_only_on_request() {
 	}));
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.open.len(), 2);
-	let screen = drawn(&app, 120, 30);
+	assert_eq!(app.sidebar.open.len(), 2);
+	let screen = drawn(&mut app, 120, 30);
 	assert!(shows(&screen, "not due"), "{screen:#?}");
 
 	press(&mut app, &[Key::Char('a')]);
-	let Some(Overlay::All(batch)) = &app.overlay else {
+	let Some(Overlay::All(batch)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	assert_eq!((batch.due.len(), batch.later.len()), (1, 1));
 	// Both have no sources, so they are recorded only with the rereads.
-	assert!(shows(&drawn(&app, 120, 30), "rereads too"));
+	assert!(shows(&drawn(&mut app, 120, 30), "rereads too"));
 	press(&mut app, &[Key::Char('r')]);
-	assert!(shows(&drawn(&app, 120, 30), "include those not due yet"));
+	assert!(shows(
+		&drawn(&mut app, 120, 30),
+		"include those not due yet"
+	));
 	press(&mut app, &[Key::Char('y')]);
 	assert!(repo.entry("docs/a.md")["reviewed"].is_object());
 	assert!(repo.entry("docs/later.md")["reviewed"].is_null());
@@ -111,7 +126,7 @@ fn documents_not_due_yet_are_tagged_and_included_only_on_request() {
 	// Only the document not due yet is left: `y` does nothing, `i` records.
 	press(&mut app, &[Key::Char('a'), Key::Char('y')]);
 	assert!(
-		matches!(&app.overlay, Some(Overlay::All(batch)) if batch.due.is_empty())
+		matches!(app.overlay(), Some(Overlay::All(batch)) if batch.due.is_empty())
 	);
 	press(&mut app, &[Key::Char('r'), Key::Char('i')]);
 	assert!(repo.entry("docs/later.md")["reviewed"].is_object());
@@ -125,7 +140,7 @@ fn everything_is_recorded_at_once_only_after_a_confirmation() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('a')]);
-	let Some(Overlay::All(batch)) = &app.overlay else {
+	let Some(Overlay::All(batch)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	assert_eq!(
@@ -135,18 +150,24 @@ fn everything_is_recorded_at_once_only_after_a_confirmation() {
 	// `docs/b.md` has no sources, so it is recorded only with the rereads.
 	press(&mut app, &[Key::Char('r')]);
 	assert!(shows(
-		&drawn(&app, 120, 30),
+		&drawn(&mut app, 120, 30),
 		"Record the 2 documents that are due, including 1 you have not seen?"
 	));
 	press(&mut app, &[Key::Enter]);
-	assert_eq!((app.overlay.is_none(), app.open.len()), (true, 2));
+	assert_eq!((app.overlay().is_none(), app.sidebar.open.len()), (true, 2));
 	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
 
 	press(&mut app, &[Key::Char('a'), Key::Char('r'), Key::Char('y')]);
-	assert_eq!((app.open.len(), app.cursor), (0, Cursor::None));
+	assert_eq!(
+		(app.sidebar.open.len(), app.sidebar.cursor),
+		(0, Cursor::None)
+	);
 	assert!(repo.entry("docs/b.md")["reviewed"].is_object());
 	assert_eq!(app.notice.as_deref(), Some("Recorded 2 reviews."));
-	assert!(shows(&drawn(&app, 120, 30), "Nothing is left to review."));
+	assert!(shows(
+		&drawn(&mut app, 120, 30),
+		"Nothing is left to review."
+	));
 	assert_eq!(app.key(Key::Char('q')).unwrap(), Flow::Quit);
 	assert!(
 		app
@@ -164,21 +185,21 @@ fn a_passing_document_takes_a_reread_but_no_yes() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('o'), Key::Down, Key::Down, Key::Down]);
-	assert_eq!(app.cursor, Cursor::Other(0));
+	assert_eq!(app.sidebar.cursor, Cursor::Other(0));
 	assert!(app.shown.as_ref().unwrap().name.ends_with("fresh.md"));
 	assert!(shows(
-		&drawn(&app, 120, 30),
+		&drawn(&mut app, 120, 30),
 		"Nothing changed since the last review."
 	));
 	press(&mut app, &[Key::Char('y')]);
-	assert_eq!(app.armed, None);
+	assert_eq!(app.held(), None);
 	assert!(app.notice.as_ref().unwrap().contains("r records a reread"));
 	press(&mut app, &[Key::Char('r'), Key::Enter]);
 	assert_eq!(app.session.recorded.len(), 1);
 	assert!(app.session.recorded[0].1);
-	assert_eq!(app.cursor, Cursor::Other(0));
-	assert_eq!(app.others[0].kind, Kind::Reviewed);
-	assert_eq!(app.open.len(), 2);
+	assert_eq!(app.sidebar.cursor, Cursor::Other(0));
+	assert_eq!(app.sidebar.others[0].kind, Kind::Reviewed);
+	assert_eq!(app.sidebar.open.len(), 2);
 }
 
 /// Above the first document is the header: the reviewer's name is typed
@@ -190,8 +211,8 @@ fn the_reviewer_and_the_context_change_in_the_header() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Up, Key::Enter]);
 	assert_eq!(
-		app.overlay,
-		Some(Overlay::Reviewer("Test Reviewer".to_owned()))
+		app.overlay(),
+		Some(&Overlay::Reviewer("Test Reviewer".to_owned()))
 	);
 	press(&mut app, &[Key::Backspace; 13]);
 	press(
@@ -209,9 +230,9 @@ fn the_reviewer_and_the_context_change_in_the_header() {
 	assert_eq!(later.session.reviewer.as_deref(), Some("Ann"));
 
 	press(&mut app, &[Key::Right, Key::Enter]);
-	assert!(matches!(app.overlay, Some(Overlay::Contexts(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Contexts(_))));
 	press(&mut app, &[Key::Enter]);
-	assert_eq!(app.cursor, Cursor::Header(Field::Context));
+	assert_eq!(app.sidebar.cursor, Cursor::Header(Field::Context));
 	assert_eq!(app.session.context, "default");
 
 	press(&mut app, &[Key::Down, Key::Char('y'), Key::Enter]);
@@ -240,7 +261,7 @@ fn the_screen_shows_the_queue_the_changes_and_the_question() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	assert!(rows[0].starts_with(" SOURCE SENTRY "), "{}", rows[0]);
 	assert!(rows[0].contains("Reviewer Test Reviewer"), "{}", rows[0]);
 	assert!(rows[0].contains("0 of 2 reviewed"), "{}", rows[0]);
@@ -255,7 +276,7 @@ fn the_screen_shows_the_queue_the_changes_and_the_question() {
 		assert!(shows(&rows, text), "{text}:\n{}", rows.join("\n"));
 	}
 	assert!(rows[28].contains("accurate?"), "{}", rows[28]);
-	let narrow = drawn(&app, 80, 24);
+	let narrow = drawn(&mut app, 80, 24);
 	assert!(narrow[22].starts_with(" Still accurate?"), "{}", narrow[22]);
 	assert!(narrow[22].ends_with(" a  yes to all"), "{}", narrow[22]);
 	// The buttons of the last row: as many as fit whole. Where the swap's
@@ -280,13 +301,13 @@ fn the_screen_shows_the_queue_the_changes_and_the_question() {
 	assert!(narrow[0].ends_with(" 0/2"), "{}", narrow[0]);
 
 	press(&mut app, &[Key::Char('v')]);
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	assert!(shows(&rows, "THE DOCUMENT") && shows(&rows, "1  # Document"));
 	assert!(!shows(&rows, "SOURCES"));
 
-	let wide = drawn(&app, 210, 44);
+	let wide = drawn(&mut app, 210, 44);
 	assert!(shows(&wide, "SOURCES") && shows(&wide, "THE DOCUMENT"));
-	let small = drawn(&app, 60, 12);
+	let small = drawn(&mut app, 60, 12);
 	assert!(
 		shows(&small, "needs 80 by 20 cells"),
 		"{}",
@@ -294,10 +315,10 @@ fn the_screen_shows_the_queue_the_changes_and_the_question() {
 	);
 
 	// The window grows again before the next key, as it must for keys to act.
-	drawn(&app, 120, 30);
+	drawn(&mut app, 120, 30);
 	press(&mut app, &[Key::Char('?')]);
 	assert!(shows(
-		&drawn(&app, 120, 30),
+		&drawn(&mut app, 120, 30),
 		"On a source: list the commits that changed it"
 	));
 }
@@ -315,7 +336,7 @@ fn documents_are_read_once_and_ahead_without_counting_as_seen() {
 	assert_eq!(app.cache.len(), 2);
 	press(&mut app, &[Key::Char('a')]);
 	assert!(
-		matches!(&app.overlay, Some(Overlay::All(batch)) if batch.unseen == 1)
+		matches!(app.overlay(), Some(Overlay::All(batch)) if batch.unseen == 1)
 	);
 
 	press(&mut app, &[Key::Escape]);
@@ -324,7 +345,7 @@ fn documents_are_read_once_and_ahead_without_counting_as_seen() {
 	assert!(Rc::ptr_eq(&first, app.shown.as_ref().unwrap()));
 	press(&mut app, &[Key::Char('a')]);
 	assert!(
-		matches!(&app.overlay, Some(Overlay::All(batch)) if batch.unseen == 0)
+		matches!(app.overlay(), Some(Overlay::All(batch)) if batch.unseen == 0)
 	);
 
 	// The other documents are many and seldom opened: none is read as
@@ -333,7 +354,7 @@ fn documents_are_read_once_and_ahead_without_counting_as_seen() {
 	assert!(!app.prefetch());
 	assert_eq!(app.cache.len(), 2);
 	press(&mut app, &[Key::Down, Key::Down, Key::Down]);
-	assert_eq!((app.cursor, app.cache.len()), (Cursor::Other(0), 3));
+	assert_eq!((app.sidebar.cursor, app.cache.len()), (Cursor::Other(0), 3));
 }
 
 /// The wheel scrolls the pane it is over and moves the cursor over the
@@ -345,15 +366,15 @@ fn the_wheel_scrolls_the_pane_under_it() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('y'), Key::Wheel(true, Area::Pane)]);
-	assert_eq!((app.scroll, app.armed), ((3, 0), Some(false)));
+	assert_eq!((app.scroll, app.held()), ((3, 0), Some(false)));
 	press(&mut app, &[Key::Wheel(true, Area::Document)]);
 	assert_eq!(app.scroll, (3, 0), "the document has a single line");
 	press(&mut app, &[Key::Wheel(false, Area::Changes); 2]);
 	assert_eq!(app.scroll, (0, 0));
 	press(&mut app, &[Key::Wheel(true, Area::Sidebar)]);
-	assert_eq!((app.cursor, app.armed), (Cursor::Open(1), None));
+	assert_eq!((app.sidebar.cursor, app.held()), (Cursor::Open(1), None));
 	press(&mut app, &[Key::Char('?'), Key::Wheel(true, Area::Pane)]);
-	assert_eq!(app.overlay, Some(Overlay::Keys));
+	assert_eq!(app.overlay(), Some(&Overlay::Keys));
 	assert_eq!(draw::area_at(120, 10), Area::Sidebar);
 	assert_eq!(draw::area_at(120, 60), Area::Pane);
 	assert_eq!(draw::area_at(210, 60), Area::Changes);
@@ -369,7 +390,7 @@ fn a_box_does_not_inherit_the_styles_it_covers() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Up, Key::Right, Key::Right, Key::Enter]);
-	assert_eq!(app.overlay, Some(Overlay::Projects));
+	assert_eq!(app.overlay(), Some(&Overlay::Projects));
 	let mut buffer = Buffer::empty(Rect::new(0, 0, 120, 30));
 	draw::draw(&app, &mut buffer);
 	// The rows of the box between its title and its keys, over the diff's
@@ -392,18 +413,21 @@ fn the_focus_moves_between_the_documents_and_their_sources() {
 	);
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!((app.focus, app.cursor), (Focus::Sidebar, Cursor::Open(0)));
+	assert_eq!(
+		(app.focus, app.sidebar.cursor),
+		(Focus::Sidebar, Cursor::Open(0))
+	);
 	press(&mut app, &[Key::Tab]);
-	assert_eq!(app.cursor, Cursor::Open(1));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	press(&mut app, &[Key::Right]);
 	assert_eq!(app.focus, Focus::Title, "no changed source: its name");
 	press(&mut app, &[Key::Left, Key::BackTab, Key::Enter]);
 	assert_eq!(
-		(app.focus, app.cursor, app.file),
+		(app.focus, app.sidebar.cursor, app.file),
 		(Focus::Sources, Cursor::Open(0), 0)
 	);
 
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	assert!(
 		rows[29].contains(" h  history   Enter  whole path"),
 		"{}",
@@ -418,18 +442,18 @@ fn the_focus_moves_between_the_documents_and_their_sources() {
 	);
 
 	press(&mut app, &[Key::Down, Key::Down]);
-	assert_eq!((app.file, app.cursor), (1, Cursor::Open(0)));
+	assert_eq!((app.file, app.sidebar.cursor), (1, Cursor::Open(0)));
 	press(&mut app, &[Key::Tab]);
 	assert_eq!(app.file, 0);
 	press(&mut app, &[Key::Enter]);
-	let Some(Overlay::Path(path)) = &app.overlay else {
+	let Some(Overlay::Path(path)) = app.overlay() else {
 		panic!("expected the whole path");
 	};
 	assert!(path.ends_with("a.rs"));
 	press(&mut app, &[Key::Escape]);
-	assert_eq!((app.overlay.is_none(), app.focus), (true, Focus::Sources));
+	assert_eq!((app.overlay().is_none(), app.focus), (true, Focus::Sources));
 	press(&mut app, &[Key::Char('y'), Key::Escape]);
-	assert_eq!((app.armed, app.focus), (None, Focus::Sources));
+	assert_eq!((app.held(), app.focus), (None, Focus::Sources));
 	press(&mut app, &[Key::Left]);
 	assert_eq!(app.focus, Focus::Sidebar);
 }
@@ -442,27 +466,35 @@ fn the_label_of_the_other_documents_opens_and_closes_them() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Down, Key::Down]);
-	assert_eq!(app.cursor, Cursor::Others);
+	assert_eq!(app.sidebar.cursor, Cursor::Others);
 	assert!(app.shown.as_ref().unwrap().name.ends_with("b.md"));
 	press(&mut app, &[Key::Char('y')]);
-	assert_eq!(app.armed, None, "the label is not a document");
+	assert_eq!(app.held(), None, "the label is not a document");
 	press(&mut app, &[Key::Down]);
-	assert_eq!(app.cursor, Cursor::Others, "nothing is listed below it yet");
+	assert_eq!(
+		app.sidebar.cursor,
+		Cursor::Others,
+		"nothing is listed below it yet"
+	);
 	press(&mut app, &[Key::Enter]);
-	assert!(app.expanded);
+	assert!(app.sidebar.expanded);
 	press(&mut app, &[Key::Down]);
-	assert_eq!(app.cursor, Cursor::Other(0));
+	assert_eq!(app.sidebar.cursor, Cursor::Other(0));
 	press(&mut app, &[Key::Char('o')]);
-	assert_eq!((app.expanded, app.cursor), (false, Cursor::Others));
+	assert_eq!(
+		(app.sidebar.expanded, app.sidebar.cursor),
+		(false, Cursor::Others)
+	);
 	press(&mut app, &[Key::Tab]);
-	assert_eq!(app.cursor, Cursor::Open(0), "Tab goes round");
+	assert_eq!(app.sidebar.cursor, Cursor::Open(0), "Tab goes round");
 }
 
 /// Draws the screen and keeps what a click acts on, as the terminal loop
 /// does.
 fn show(app: &mut App, columns: u16, rows: u16) -> Buffer {
 	let mut buffer = Buffer::empty(Rect::new(0, 0, columns, rows));
-	app.hits = draw::draw(app, &mut buffer);
+	let drawing = draw::draw(app, &mut buffer);
+	app.drew(drawing);
 	buffer
 }
 
@@ -480,24 +512,28 @@ fn a_click_does_what_the_matching_key_does() {
 	assert_eq!(app.target_at(10, 5), Some(Target::Row(Cursor::Open(1))));
 	assert_eq!(app.target_at(60, 15), None, "a diff line takes no click");
 	app.click(Target::Row(Cursor::Open(1))).unwrap();
-	assert_eq!(app.cursor, Cursor::Open(1));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
-	assert_eq!((app.cursor, app.focus), (Cursor::Open(0), Focus::Sidebar));
+	assert_eq!(
+		(app.sidebar.cursor, app.focus),
+		(Cursor::Open(0), Focus::Sidebar)
+	);
 
 	press(&mut app, &[Key::Char('y')]);
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
-	assert_eq!((app.armed, app.focus), (None, Focus::Sources));
+	assert_eq!((app.held(), app.focus), (None, Focus::Sources));
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
 	app.click(Target::Source(1)).unwrap();
 	assert_eq!((app.file, app.focus), (1, Focus::Sources));
 	app.click(Target::Source(1)).unwrap();
-	assert!(matches!(app.overlay, Some(Overlay::Path(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 
 	// Under a box, only the box takes clicks. One on the box itself does
 	// nothing, and one around it closes it.
 	show(&mut app, 120, 30);
 	assert_eq!(app.target_at(10, 5), Some(Target::Outside));
 	let inside = app
+		.layout
 		.hits
 		.iter()
 		.find(|(_, target)| *target == Target::Box)
@@ -505,14 +541,15 @@ fn a_click_does_what_the_matching_key_does() {
 		.unwrap();
 	assert_eq!(app.target_at(inside.x + 1, inside.y + 1), Some(Target::Box));
 	app.click(Target::Box).unwrap();
-	assert!(app.overlay.is_some());
+	assert!(app.overlay().is_some());
 	app.click(Target::Outside).unwrap();
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert_eq!(app.focus, Focus::Sources, "only the box closed");
 	app.click(Target::Source(1)).unwrap();
-	assert!(matches!(app.overlay, Some(Overlay::Path(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 	show(&mut app, 120, 30);
 	let close = app
+		.layout
 		.hits
 		.iter()
 		.find(|(_, target)| *target == Target::Cap(Key::Escape))
@@ -520,20 +557,24 @@ fn a_click_does_what_the_matching_key_does() {
 		.unwrap();
 	let target = app.target_at(close.x, close.y).unwrap();
 	app.click(target).unwrap();
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 
 	app.click(Target::Row(Cursor::Others)).unwrap();
-	assert_eq!((app.expanded, app.cursor), (true, Cursor::Others));
+	assert_eq!(
+		(app.sidebar.expanded, app.sidebar.cursor),
+		(true, Cursor::Others)
+	);
 	app.click(Target::Field(Field::Reviewer)).unwrap();
-	assert!(matches!(app.overlay, Some(Overlay::Reviewer(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Reviewer(_))));
 	press(&mut app, &[Key::Escape]);
 
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
 	app.click(Target::Cap(Key::Char('y'))).unwrap();
-	assert_eq!(app.armed, Some(false));
+	assert_eq!(app.held(), Some(false));
 	show(&mut app, 120, 30);
 	assert!(
 		app
+			.layout
 			.hits
 			.iter()
 			.any(|(_, target)| *target == Target::Cap(Key::Enter))
@@ -549,15 +590,15 @@ fn the_pointer_marks_what_a_click_would_act_on() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	show(&mut app, 120, 30);
-	app.pointer = Some((10, 5));
+	app.pointer.at = Some((10, 5));
 	assert!(app.hover_changed());
-	assert_eq!(app.hover, Some(Target::Row(Cursor::Open(1))));
+	assert_eq!(app.pointer.hover, Some(Target::Row(Cursor::Open(1))));
 	assert!(!app.hover_changed());
 	let buffer = show(&mut app, 120, 30);
 	assert_eq!(buffer[(10, 5)].bg, draw::HOVER);
 	assert_eq!(buffer[(10, 6)].bg, draw::HOVER);
 
-	app.pointer = Some((10, 3));
+	app.pointer.at = Some((10, 3));
 	assert!(app.hover_changed());
 	let buffer = show(&mut app, 120, 30);
 	assert_ne!(
@@ -567,9 +608,9 @@ fn the_pointer_marks_what_a_click_would_act_on() {
 	);
 	assert_ne!(buffer[(10, 5)].bg, draw::HOVER);
 
-	app.pointer = Some((60, 15));
+	app.pointer.at = Some((60, 15));
 	assert!(app.hover_changed());
-	assert_eq!(app.hover, None);
+	assert_eq!(app.pointer.hover, None);
 }
 
 /// A character typed with Control or Alt is not taken for the plain
@@ -633,7 +674,7 @@ fn a_key_the_screen_does_not_use_withdraws_a_held_answer() {
 	let notice = app.notice.clone();
 	assert!(notice.is_some());
 	press(&mut app, &[Key::Char('y'), Key::Other]);
-	assert_eq!(app.armed, None);
+	assert_eq!(app.held(), None);
 	press(&mut app, &[Key::Enter]);
 	assert!(
 		!reviewed(&repo),
@@ -645,12 +686,12 @@ fn a_key_the_screen_does_not_use_withdraws_a_held_answer() {
 	assert_eq!(app.notice, notice);
 	press(&mut app, &[Key::Char('y'), Key::Other]);
 	assert_eq!(
-		(app.armed, app.cursor, app.focus),
+		(app.held(), app.sidebar.cursor, app.focus),
 		(None, Cursor::Open(0), Focus::Sidebar)
 	);
 	for opens in [Key::Char('?'), Key::Char('a')] {
 		press(&mut app, &[opens, Key::Other]);
-		assert!(app.overlay.is_some(), "{opens:?}");
+		assert!(app.overlay().is_some(), "{opens:?}");
 		press(&mut app, &[Key::Escape]);
 	}
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
@@ -669,7 +710,7 @@ fn behind_the_warning_of_a_small_window_only_quitting_acts() {
 	let reviewed =
 		|repo: &Repo| !repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null();
 	press(&mut app, &[Key::Char('y')]);
-	let small = drawn(&app, 60, 15);
+	let small = drawn(&mut app, 60, 15);
 	assert!(shows(&small, "needs 80 by 20 cells"), "{small:#?}");
 	assert!(shows(&small, "press q to quit"), "{small:#?}");
 	assert!(!shows(&small, "a.md"), "{small:#?}");
@@ -694,35 +735,35 @@ fn behind_the_warning_of_a_small_window_only_quitting_acts() {
 	app.drag(Target::Row(Cursor::Open(1)));
 	assert!(!reviewed(&repo));
 	assert_eq!(
-		(app.armed, app.cursor, &app.overlay, app.scroll),
-		(Some(false), Cursor::Open(0), &None, (0, 0))
+		(app.held(), app.sidebar.cursor, app.overlay(), app.scroll),
+		(Some(false), Cursor::Open(0), None, (0, 0))
 	);
-	assert!(app.picked.is_empty());
+	assert!(app.picks.documents.is_empty());
 
 	// The window grows: the answer is still held, and Enter records it.
-	let grown = drawn(&app, 120, 30);
+	let grown = drawn(&mut app, 120, 30);
 	assert!(shows(&grown, "a.md"), "{grown:#?}");
 	press(&mut app, &[Key::Enter]);
 	assert!(reviewed(&repo));
 
 	// A box open when the window shrinks stays open, and takes no key.
 	press(&mut app, &[Key::Char('a')]);
-	assert!(matches!(app.overlay, Some(Overlay::All(_))));
-	drawn(&app, 79, 30);
+	assert!(matches!(app.overlay(), Some(Overlay::All(_))));
+	drawn(&mut app, 79, 30);
 	press(
 		&mut app,
 		&[Key::Char('y'), Key::Char('i'), Key::Escape, Key::Down],
 	);
-	assert!(matches!(app.overlay, Some(Overlay::All(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::All(_))));
 	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
-	assert!(shows(&drawn(&app, 120, 30), "Record all remaining"));
+	assert!(shows(&drawn(&mut app, 120, 30), "Record all remaining"));
 
 	// Quitting acts, with a box open or not.
-	drawn(&app, 80, 19);
+	drawn(&mut app, 80, 19);
 	assert_eq!(app.key(Key::Char('q')).unwrap(), Flow::Quit);
 	assert_eq!(app.key(Key::Char('Q')).unwrap(), Flow::Quit);
 	assert_eq!(app.key(Key::Interrupt).unwrap(), Flow::Quit);
-	assert!(matches!(app.overlay, Some(Overlay::All(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::All(_))));
 	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
 }
 
@@ -765,17 +806,17 @@ fn the_wheel_does_not_count_a_document_as_seen() {
 			Key::Wheel(false, Area::Sidebar),
 		],
 	);
-	assert_eq!(app.cursor, Cursor::Open(0));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(0));
 	press(&mut app, &[Key::Char('a')]);
 	assert!(
-		matches!(&app.overlay, Some(Overlay::All(batch)) if batch.unseen == 1)
+		matches!(app.overlay(), Some(Overlay::All(batch)) if batch.unseen == 1)
 	);
 
 	press(&mut app, &[Key::Escape, Key::Wheel(true, Area::Sidebar)]);
-	assert_eq!(app.cursor, Cursor::Open(1));
+	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	press(&mut app, &[Key::Char('a')]);
 	assert!(
-		matches!(&app.overlay, Some(Overlay::All(batch)) if batch.unseen == 0)
+		matches!(app.overlay(), Some(Overlay::All(batch)) if batch.unseen == 0)
 	);
 }
 
@@ -787,7 +828,7 @@ fn a_source_changed_after_it_was_shown_refuses_the_answer() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let before = app.shown.as_ref().unwrap().compared.clone().unwrap();
+	let before = app.shown.as_ref().unwrap().diff().cloned().unwrap();
 	repo.write("src/a.rs", "changed while shown\n");
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
@@ -795,10 +836,7 @@ fn a_source_changed_after_it_was_shown_refuses_the_answer() {
 	assert_eq!(app.notice.as_deref(), Some(super::super::session::CHANGED));
 	let shown = app.shown.as_ref().unwrap();
 	assert!(shown.name.ends_with("a.md"));
-	assert_ne!(
-		shown.compared.as_ref().unwrap().expectations,
-		before.expectations
-	);
+	assert_ne!(shown.diff().unwrap().expectations, before.expectations);
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert_eq!(
@@ -846,39 +884,45 @@ fn picked_documents_take_one_answer_after_a_confirmation() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Extend(true)]);
-	assert_eq!((app.picked.len(), app.cursor), (2, Cursor::Open(1)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(2, Cursor::Open(1))
+	);
 	press(&mut app, &[Key::Extend(false)]);
-	assert_eq!((app.picked.len(), app.cursor), (1, Cursor::Open(0)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(1, Cursor::Open(0))
+	);
 	press(&mut app, &[Key::Escape]);
-	assert!(app.picked.is_empty());
+	assert!(app.picks.documents.is_empty());
 
 	press(&mut app, &[Key::Char(' '), Key::Down, Key::Char(' ')]);
-	assert_eq!(app.picked.len(), 2);
-	let rows = drawn(&app, 210, 44);
+	assert_eq!(app.picks.documents.len(), 2);
+	let rows = drawn(&mut app, 210, 44);
 	assert!(shows(&rows, "Are the 2 picked documents still accurate?"));
 	assert!(rows[3].starts_with('▌') && rows[5].starts_with('▌'));
 
 	press(&mut app, &[Key::Char('y')]);
-	let Some(Overlay::Picked(comparisons, unseen, reread)) = &app.overlay else {
+	let Some(Overlay::Picked(comparisons, unseen, reread)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
 	assert_eq!((comparisons.len(), *unseen, *reread), (1, 0, false));
 	assert_eq!(comparisons[0].0.document.to_string(), "docs/a.md");
 	assert!(shows(
-		&drawn(&app, 120, 30),
+		&drawn(&mut app, 120, 30),
 		"Record the 1 picked document, including 0 you have not seen?"
 	));
 	press(&mut app, &[Key::Char('n')]);
-	assert_eq!(app.picked.len(), 2);
+	assert_eq!(app.picks.documents.len(), 2);
 	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
 
 	press(&mut app, &[Key::Char('r')]);
 	assert!(matches!(
-		&app.overlay,
+		app.overlay(),
 		Some(Overlay::Picked(comparisons, _, true)) if comparisons.len() == 2
 	));
 	press(&mut app, &[Key::Char('y')]);
-	assert!(app.picked.is_empty() && app.open.is_empty());
+	assert!(app.picks.documents.is_empty() && app.sidebar.open.is_empty());
 	assert!(repo.entry("docs/b.md")["reviewed"].is_object());
 	assert_eq!(app.notice.as_deref(), Some("Recorded 2 reviews."));
 }
@@ -893,28 +937,43 @@ fn a_new_range_adds_to_the_rows_already_picked() {
 	);
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.open.len(), 6);
+	assert_eq!(app.sidebar.open.len(), 6);
 	press(&mut app, &[Key::Extend(true), Key::Extend(true)]);
-	assert_eq!((app.picked.len(), app.cursor), (3, Cursor::Open(2)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(3, Cursor::Open(2))
+	);
 
 	press(&mut app, &[Key::Down, Key::Down, Key::Extend(true)]);
-	assert_eq!((app.picked.len(), app.cursor), (5, Cursor::Open(5)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(5, Cursor::Open(5))
+	);
 	assert!(
-		!app.picked.contains(&app.open[3]),
+		!app.picks.documents.contains(&app.sidebar.open[3]),
 		"the fourth was passed over"
 	);
 	press(&mut app, &[Key::Extend(false)]);
-	assert_eq!((app.picked.len(), app.cursor), (4, Cursor::Open(4)));
-	assert!(app.picked.contains(&app.open[0]), "the first range stays");
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(4, Cursor::Open(4))
+	);
+	assert!(
+		app.picks.documents.contains(&app.sidebar.open[0]),
+		"the first range stays"
+	);
 
 	press(
 		&mut app,
 		&[Key::Escape, Key::Char(' '), Key::Up, Key::Up, Key::Up],
 	);
 	press(&mut app, &[Key::Extend(false)]);
-	assert_eq!((app.picked.len(), app.cursor), (3, Cursor::Open(0)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(3, Cursor::Open(0))
+	);
 	assert!(
-		app.picked.contains(&app.open[4]),
+		app.picks.documents.contains(&app.sidebar.open[4]),
 		"the space bar's row stays"
 	);
 }
@@ -953,9 +1012,12 @@ fn a_drag_picks_a_range_and_modified_clicks_are_left_alone() {
 	));
 
 	app.drag(second);
-	assert_eq!((app.picked.len(), app.cursor), (2, Cursor::Open(1)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(2, Cursor::Open(1))
+	);
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
-	assert!(app.picked.is_empty());
+	assert!(app.picks.documents.is_empty());
 }
 
 /// A plain yes needs something to review, so it leaves out a picked
@@ -967,12 +1029,15 @@ fn a_picked_document_that_needs_nothing_takes_a_reread_alone() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('o'), Key::Down, Key::Down, Key::Down]);
 	press(&mut app, &[Key::Char(' ')]);
-	assert_eq!((app.picked.len(), app.cursor), (1, Cursor::Other(0)));
+	assert_eq!(
+		(app.picks.documents.len(), app.sidebar.cursor),
+		(1, Cursor::Other(0))
+	);
 	press(&mut app, &[Key::Char('y')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert!(app.notice.as_ref().unwrap().contains("r records a reread"));
 	press(&mut app, &[Key::Char('r')]);
-	assert!(matches!(app.overlay, Some(Overlay::Picked(_, _, true))));
+	assert!(matches!(app.overlay(), Some(Overlay::Picked(_, _, true))));
 }
 
 /// Picked sources limit a review to them, as `attest --source` does, and
@@ -986,9 +1051,9 @@ fn picked_sources_limit_a_review_to_them() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Right, Key::Down, Key::Char(' ')]);
 	assert_eq!((app.focus, app.file), (Focus::Sources, 1));
-	assert_eq!(app.picked_sources.len(), 1);
+	assert_eq!(app.picks.sources.len(), 1);
 	assert!(shows(
-		&drawn(&app, 210, 44),
+		&drawn(&mut app, 210, 44),
 		"still accurate for the 1 picked source?"
 	));
 
@@ -996,8 +1061,8 @@ fn picked_sources_limit_a_review_to_them() {
 	let entry = repo.entry("docs/a.md");
 	assert!(entry["sources"][0]["reviewed"].is_null());
 	assert_eq!(entry["sources"][1]["reviewed"]["by"], "Test Reviewer");
-	assert!(app.picked_sources.is_empty());
-	assert_eq!(app.open.len(), 1, "its other source still waits");
+	assert!(app.picks.sources.is_empty());
+	assert_eq!(app.sidebar.open.len(), 1, "its other source still waits");
 	assert!(
 		app
 			.notice
@@ -1005,7 +1070,7 @@ fn picked_sources_limit_a_review_to_them() {
 			.unwrap()
 			.contains("1 picked source alone")
 	);
-	assert_eq!(app.shown.as_ref().unwrap().files.len(), 1);
+	assert_eq!(app.shown.as_ref().unwrap().files().len(), 1);
 }
 
 /// The document's name takes the focus above its sources, or in their
@@ -1018,7 +1083,7 @@ fn the_name_of_the_document_is_shown_whole_on_request() {
 	press(&mut app, &[Key::Right, Key::Up]);
 	assert_eq!(app.focus, Focus::Title);
 	press(&mut app, &[Key::Enter]);
-	let Some(Overlay::Name(name)) = &app.overlay else {
+	let Some(Overlay::Name(name)) = app.overlay() else {
 		panic!("expected the whole name");
 	};
 	assert!(name.ends_with("a.md"));
@@ -1026,12 +1091,16 @@ fn the_name_of_the_document_is_shown_whole_on_request() {
 	assert_eq!(app.focus, Focus::Sources);
 
 	press(&mut app, &[Key::Left, Key::Down, Key::Right]);
-	assert_eq!((app.cursor, app.focus), (Cursor::Open(1), Focus::Title));
+	assert_eq!(
+		(app.sidebar.cursor, app.focus),
+		(Cursor::Open(1), Focus::Title)
+	);
 	press(&mut app, &[Key::Escape]);
 	assert_eq!(app.focus, Focus::Sidebar);
 
 	show(&mut app, 120, 30);
 	let title = app
+		.layout
 		.hits
 		.iter()
 		.find(|(_, target)| *target == Target::Title)
@@ -1039,7 +1108,7 @@ fn the_name_of_the_document_is_shown_whole_on_request() {
 		.unwrap();
 	let target = app.target_at(title.x, title.y).unwrap();
 	app.click(target).unwrap();
-	assert!(matches!(app.overlay, Some(Overlay::Name(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Name(_))));
 }
 
 /// A recorded review keeps what the screen read of the documents it did
@@ -1050,10 +1119,10 @@ fn what_was_read_survives_a_review_of_another_document() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	while app.prefetch() {}
-	let other = app.open[1].clone();
+	let other = app.sidebar.open[1].clone();
 	let before = Rc::clone(&app.cache[&other]);
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
-	assert_eq!(app.open, std::slice::from_ref(&other));
+	assert_eq!(app.sidebar.open, std::slice::from_ref(&other));
 	assert!(Rc::ptr_eq(&before, &app.cache[&other]));
 	assert!(Rc::ptr_eq(&before, app.shown.as_ref().unwrap()));
 }
@@ -1064,14 +1133,14 @@ fn what_was_read_survives_a_review_of_another_document() {
 fn the_mark_gives_way_to_the_smaller_one_and_then_to_nothing() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
-	let app = App::new(&workspace, &args).unwrap();
+	let mut app = App::new(&workspace, &args).unwrap();
 	let (large, small) = ("▄▄██████▄▄", "▄▄▀▀▀▀▄▄");
-	let tall = drawn(&app, 120, 30);
+	let tall = drawn(&mut app, 120, 30);
 	assert!(shows(&tall, large) && !shows(&tall, small));
-	let short = drawn(&app, 120, 24);
+	let short = drawn(&mut app, 120, 24);
 	assert!(shows(&short, small) && !shows(&short, large));
 	assert!(shows(&short, "▒"), "the smaller mark glows too");
-	let shorter = drawn(&app, 120, 20);
+	let shorter = drawn(&mut app, 120, 20);
 	assert!(!shows(&shorter, small) && !shows(&shorter, large));
 }
 
@@ -1084,19 +1153,19 @@ fn the_files_of_a_pattern_are_picked_together_and_a_notice_says_so() {
 		Repo::new(json!({"docs/a.md": {"sources": [{"pattern": "/src/*.rs"}]}}));
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert_eq!(app.shown.as_ref().unwrap().files.len(), 2);
+	assert_eq!(app.shown.as_ref().unwrap().files().len(), 2);
 	// Before any is picked, a bracket in the margin joins the two files.
-	let margin = |app: &App| -> String {
+	let margin = |app: &mut App| -> String {
 		drawn(app, 120, 30)
 			.iter()
 			.filter_map(|row| row.chars().nth(32))
 			.filter(|symbol| matches!(symbol, '┌' | '│' | '└' | '▌'))
 			.collect()
 	};
-	assert_eq!(margin(&app), "┌└");
+	assert_eq!(margin(&mut app), "┌└");
 	press(&mut app, &[Key::Right, Key::Char(' ')]);
-	assert_eq!(app.picked_sources.len(), 1);
-	assert_eq!(margin(&app), "▌▌", "the bar takes the bracket's place");
+	assert_eq!(app.picks.sources.len(), 1);
+	assert_eq!(margin(&mut app), "▌▌", "the bar takes the bracket's place");
 	let notice = app.notice.clone().unwrap();
 	assert!(notice.contains("`/src/*.rs` is a pattern"), "{notice}");
 	assert!(
@@ -1104,7 +1173,7 @@ fn the_files_of_a_pattern_are_picked_together_and_a_notice_says_so() {
 		"{notice}"
 	);
 	// Both of its rows carry the bar, at the pane's left edge.
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	let bars = rows
 		.iter()
 		.filter(|row| row.chars().nth(32) == Some('▌'))
@@ -1113,7 +1182,7 @@ fn the_files_of_a_pattern_are_picked_together_and_a_notice_says_so() {
 
 	// A range that already covers every file of the pattern needs no notice.
 	press(&mut app, &[Key::Escape, Key::Extend(true)]);
-	assert_eq!((app.picked_sources.len(), app.notice.as_ref()), (1, None));
+	assert_eq!((app.picks.sources.len(), app.notice.as_ref()), (1, None));
 }
 
 /// On the label of the other documents nothing can be picked, so the space
@@ -1124,9 +1193,15 @@ fn the_space_bar_opens_the_other_documents_on_their_label() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Down, Key::Down, Key::Char(' ')]);
-	assert_eq!((app.cursor, app.expanded), (Cursor::Others, true));
+	assert_eq!(
+		(app.sidebar.cursor, app.sidebar.expanded),
+		(Cursor::Others, true)
+	);
 	press(&mut app, &[Key::Char(' ')]);
-	assert_eq!((app.expanded, app.picked.is_empty()), (false, true));
+	assert_eq!(
+		(app.sidebar.expanded, app.picks.documents.is_empty()),
+		(false, true)
+	);
 }
 
 /// The bracket joins only neighbours of one source: its first file opens
@@ -1151,6 +1226,7 @@ fn the_buttons_of_the_last_row_take_clicks() {
 	show(&mut app, 120, 30);
 	let button = |app: &App, key: Key| {
 		app
+			.layout
 			.hits
 			.iter()
 			.find(|(area, target)| area.y == 29 && *target == Target::Cap(key))
@@ -1171,17 +1247,17 @@ fn the_buttons_of_the_last_row_take_clicks() {
 	let swap = button(&app, Key::Char('v')).unwrap();
 	let target = app.target_at(swap.x + 1, swap.y).unwrap();
 	app.click(target).unwrap();
-	assert!(shows(&drawn(&app, 120, 30), "THE DOCUMENT"));
+	assert!(shows(&drawn(&mut app, 120, 30), "THE DOCUMENT"));
 	app.click(Target::Cap(Key::Char('o'))).unwrap();
-	assert!(app.expanded);
+	assert!(app.sidebar.expanded);
 	app.click(Target::Cap(Key::Char(' '))).unwrap();
-	assert_eq!(app.picked.len(), 1);
+	assert_eq!(app.picks.documents.len(), 1);
 	app.click(Target::Cap(Key::Char('s'))).unwrap();
-	assert!(matches!(app.overlay, Some(Overlay::Sources(_))));
+	assert!(matches!(app.overlay(), Some(Overlay::Sources(_))));
 	press(&mut app, &[Key::Escape]);
 
 	app.notice = Some("A notice.".to_owned());
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	assert!(rows[27].contains(" A notice. "), "{}", rows[27]);
 	assert!(rows[29].starts_with("  ?  keys"), "{}", rows[29]);
 	assert_eq!(app.click(Target::Cap(Key::Char('q'))).unwrap(), Flow::Quit);
@@ -1207,7 +1283,7 @@ fn every_source_is_listed_changed_or_not() {
 	repo.git(&["add", "lib/three.rs"]);
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	assert!(shows(&drawn(&app, 120, 30), "3 changed of 5"));
+	assert!(shows(&drawn(&mut app, 120, 30), "3 changed of 5"));
 
 	// Five files, and a row for the pattern that three of them match.
 	press(&mut app, &[Key::Char('s')]);
@@ -1215,46 +1291,46 @@ fn every_source_is_listed_changed_or_not() {
 	let row = |name: &str| {
 		listed
 			.iter()
-			.find(|row| row.name == name)
+			.find(|row| row.name() == name)
 			.unwrap_or_else(|| panic!("{name} in {listed:?}"))
 	};
 	assert_eq!(listed.len(), 6);
 	assert_eq!(
-		(row("src/a.rs").kept, row("src/a.rs").changed),
+		(row("src/a.rs").kept(), row("src/a.rs").changed()),
 		(Some(Kept::Unchanged), None)
 	);
 	assert!(
 		row("src/a.rs")
-			.detail
+			.detail()
 			.starts_with("reviewed 2026-10-02 10:00 by Earlier Reviewer"),
 		"{:?}",
 		row("src/a.rs")
 	);
-	assert_eq!(row("src/b.rs").kept, Some(Kept::Changed));
-	assert_eq!(row("src/b.rs").detail, "in the working tree");
+	assert_eq!(row("src/b.rs").kept(), Some(Kept::Changed));
+	assert_eq!(row("src/b.rs").detail(), "in the working tree");
 	assert_eq!(
-		(row("/lib/*.rs").kept, row("/lib/*.rs").joint),
+		(row("/lib/*.rs").kept(), row("/lib/*.rs").joint()),
 		(None, None)
 	);
 	assert!(
 		row("/lib/*.rs")
-			.detail
+			.detail()
 			.starts_with("pattern · 3 files · reviewed"),
 		"{:?}",
 		row("/lib/*.rs")
 	);
-	assert_eq!(row("lib/one.rs").kept, Some(Kept::Unchanged));
-	assert_eq!(row("lib/three.rs").kept, Some(Kept::New));
-	assert_eq!(row("lib/two.rs").kept, Some(Kept::Changed));
-	let joints: String = listed.iter().filter_map(|row| row.joint).collect();
+	assert_eq!(row("lib/one.rs").kept(), Some(Kept::Unchanged));
+	assert_eq!(row("lib/three.rs").kept(), Some(Kept::New));
+	assert_eq!(row("lib/two.rs").kept(), Some(Kept::Changed));
+	let joints: String = listed.iter().filter_map(Listed::joint).collect();
 	assert_eq!(joints, "├├└");
 
 	// The box opens on the first changed file, and says what each row is.
-	let Some(Overlay::Sources(at)) = app.overlay else {
+	let Some(&Overlay::Sources(at)) = app.overlay() else {
 		panic!("expected the list of sources");
 	};
-	assert_eq!(listed[at].changed, Some(0));
-	let rows = drawn(&app, 120, 30);
+	assert_eq!(listed[at].changed(), Some(0));
+	let rows = drawn(&mut app, 120, 30);
 	for text in [
 		"5 files of docs/a.md: 3 changed",
 		"unchanged",
@@ -1268,28 +1344,33 @@ fn every_source_is_listed_changed_or_not() {
 	// The cursor moves over every row; a click on a row moves it there, and
 	// a second one acts as Enter does.
 	press(&mut app, &[Key::Up; 6]);
-	assert_eq!(app.overlay, Some(Overlay::Sources(0)));
+	assert_eq!(app.overlay(), Some(&Overlay::Sources(0)));
 	press(&mut app, &[Key::Enter]);
-	assert_eq!(app.overlay, Some(Overlay::Sources(0)), "nothing to go to");
+	assert_eq!(
+		app.overlay(),
+		Some(&Overlay::Sources(0)),
+		"nothing to go to"
+	);
 	press(&mut app, &[Key::Wheel(true, Area::Pane), Key::PageDown]);
-	assert_eq!(app.overlay, Some(Overlay::Sources(5)));
+	assert_eq!(app.overlay(), Some(&Overlay::Sources(5)));
 	press(&mut app, &[Key::PageUp]);
 	let last = listed
 		.iter()
-		.rposition(|row| row.changed.is_some())
+		.rposition(|row| row.changed().is_some())
 		.unwrap();
 	show(&mut app, 120, 30);
 	assert!(
 		app
+			.layout
 			.hits
 			.iter()
 			.any(|(_, target)| *target == Target::Listed(last))
 	);
 	app.click(Target::Listed(last)).unwrap();
-	assert_eq!(app.overlay, Some(Overlay::Sources(last)));
+	assert_eq!(app.overlay(), Some(&Overlay::Sources(last)));
 	app.click(Target::Listed(last)).unwrap();
 	assert_eq!(
-		(app.overlay.is_none(), app.focus, app.file),
+		(app.overlay().is_none(), app.focus, app.file),
 		(true, Focus::Sources, 2)
 	);
 
@@ -1299,7 +1380,7 @@ fn every_source_is_listed_changed_or_not() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Down, Key::Char('s')]);
 	assert_eq!(
-		(app.overlay.is_none(), app.notice.as_deref()),
+		(app.overlay().is_none(), app.notice.as_deref()),
 		(true, Some("This document has no source to list."))
 	);
 }
@@ -1314,24 +1395,24 @@ fn the_newest_answer_is_taken_back() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('u')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert!(app.notice.as_ref().unwrap().starts_with("Nothing recorded"));
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
-	assert_eq!((app.open.len(), app.session.recorded.len()), (0, 2));
+	assert_eq!((app.sidebar.open.len(), app.session.recorded.len()), (0, 2));
 	assert_ne!(repo.read("source-sentry.lock"), lockfile);
 	press(&mut app, &[Key::Char('u')]);
-	assert_eq!(app.overlay, Some(Overlay::Log(None)));
-	let rows = drawn(&app, 120, 30);
+	assert_eq!(app.overlay(), Some(&Overlay::Log(None)));
+	let rows = drawn(&mut app, 120, 30);
 	assert!(shows(&rows, "2 answers recorded in this session."));
 	assert!(shows(&rows, "docs/a.md") && shows(&rows, "docs/b.md"));
 
 	// While another answer stands the box stays, and says what was done.
 	press(&mut app, &[Key::Char('u')]);
 	assert_eq!(
-		app.overlay,
-		Some(Overlay::Log(Some(
+		app.overlay(),
+		Some(&Overlay::Log(Some(
 			"Took back the review of docs/b.md.".to_owned()
 		)))
 	);
@@ -1340,16 +1421,23 @@ fn the_newest_answer_is_taken_back() {
 	press(&mut app, &[Key::Char('u')]);
 	assert_eq!(repo.read("source-sentry.lock"), lockfile);
 	assert_eq!(
-		(app.open.len(), app.session.recorded.len(), app.progress()),
+		(
+			app.sidebar.open.len(),
+			app.session.recorded.len(),
+			app.progress()
+		),
 		(2, 0, (0, 2))
 	);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert_eq!(
 		app.notice.as_deref(),
 		Some("Took back the review of docs/a.md.")
 	);
 	let shown = app.shown.as_ref().unwrap();
-	assert_eq!((app.cursor, shown.reason.as_ref()), (Cursor::Open(0), None));
+	assert_eq!(
+		(app.sidebar.cursor, shown.reason.as_ref()),
+		(Cursor::Open(0), None)
+	);
 	assert!(shown.name.ends_with("a.md"));
 	assert!(
 		app
@@ -1387,7 +1475,7 @@ fn a_shared_answer_is_taken_back_whole_and_a_changed_file_refuses() {
 	press(&mut app, &[Key::Char('u')]);
 	assert_eq!(app.notice.as_deref(), Some("Took back 2 reviews."));
 	assert_eq!(repo.read("source-sentry.lock"), lockfile);
-	assert_eq!((app.open.len(), app.session.recorded.len()), (2, 0));
+	assert_eq!((app.sidebar.open.len(), app.session.recorded.len()), (2, 0));
 
 	// Another review of the same lockfile, made outside the session, stands
 	// in the way: the answer is kept, and the refusal names the file.
@@ -1400,7 +1488,7 @@ fn a_shared_answer_is_taken_back_whole_and_a_changed_file_refuses() {
 		"{notice}"
 	);
 	assert_eq!(
-		(app.overlay.is_none(), app.session.recorded.len()),
+		(app.overlay().is_none(), app.session.recorded.len()),
 		(true, 1)
 	);
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
@@ -1430,7 +1518,7 @@ fn the_commits_that_changed_a_source_are_listed() {
 
 	// A history is that of a source: on the document the key only says so.
 	press(&mut app, &[Key::Char('h')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	assert!(
 		app
 			.notice
@@ -1439,8 +1527,8 @@ fn the_commits_that_changed_a_source_are_listed() {
 			.starts_with("A history is that of a source")
 	);
 	press(&mut app, &[Key::Right, Key::Char('h')]);
-	let Some(Overlay::History(past, 0)) = &app.overlay else {
-		panic!("expected the history, not {:?}", app.overlay);
+	let Some(Overlay::History(past, 0)) = app.overlay() else {
+		panic!("expected the history, not {:?}", app.overlay());
 	};
 	assert_eq!(past.path, "src/a.rs");
 	let subjects: Vec<_> = past
@@ -1454,7 +1542,7 @@ fn the_commits_that_changed_a_source_are_listed() {
 		past.head,
 		"The commits that changed it since its review of 2026-10-02 10:00."
 	);
-	let rows = drawn(&app, 120, 30);
+	let rows = drawn(&mut app, 120, 30);
 	for text in [
 		"Not committed: changes in the working tree",
 		"2026-10-01  Test Reviewer",
@@ -1464,15 +1552,15 @@ fn the_commits_that_changed_a_source_are_listed() {
 	}
 	// The wheel moves the list and keeps the box.
 	press(&mut app, &[Key::Wheel(true, Area::Pane)]);
-	assert!(matches!(app.overlay, Some(Overlay::History(_, 2))));
+	assert!(matches!(app.overlay(), Some(Overlay::History(_, 2))));
 
 	// A source changed in the working tree alone has no commit to list.
 	press(
 		&mut app,
 		&[Key::Escape, Key::Right, Key::Down, Key::Char('h')],
 	);
-	let Some(Overlay::History(past, 0)) = &app.overlay else {
-		panic!("expected the history, not {:?}", app.overlay);
+	let Some(Overlay::History(past, 0)) = app.overlay() else {
+		panic!("expected the history, not {:?}", app.overlay());
 	};
 	assert_eq!((past.path.as_str(), past.commits.len()), ("src/b.rs", 0));
 	assert_eq!(past.head, "No commit has changed it since its review.");
@@ -1495,34 +1583,34 @@ fn keys_and_buttons_keep_to_what_is_selected() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let last = |app: &App| drawn(app, 120, 30)[29].clone();
+	let last = |app: &mut App| drawn(app, 120, 30)[29].clone();
 
 	// On a document: its sources, picking and its files, but no history.
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   s  sources   Space  pick   Enter  its files   o  others"
 	);
 	// On one of its sources: its history, and Enter shows its path.
 	press(&mut app, &[Key::Right]);
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   s  sources   Space  pick   h  history   Enter  whole path   o  others"
 	);
 	// On its name: nothing to pick, and no history.
 	press(&mut app, &[Key::Up]);
 	assert_eq!(app.focus, Focus::Title);
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   s  sources   Enter  whole name   o  others"
 	);
 	press(&mut app, &[Key::Char('h')]);
-	assert!(app.overlay.is_none() && app.notice.is_some());
+	assert!(app.overlay().is_none() && app.notice.is_some());
 
 	// A document without a source has no list of them, and Enter leads to
 	// its name. A held answer leaves Enter to the question.
 	press(&mut app, &[Key::Left, Key::Down]);
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   Space  pick   Enter  its name   o  others"
 	);
 	press(&mut app, &[Key::Char('h')]);
@@ -1533,25 +1621,25 @@ fn keys_and_buttons_keep_to_what_is_selected() {
 		)
 	);
 	press(&mut app, &[Key::Char('y')]);
-	assert!(!last(&app).contains("Enter"), "{}", last(&app));
+	assert!(!last(&mut app).contains("Enter"), "{}", last(&mut app));
 	press(&mut app, &[Key::Escape]);
 
 	// On the label of the other documents and in the header, no document is
 	// selected: the keys of a document do nothing there.
 	press(&mut app, &[Key::Down]);
-	assert_eq!(app.cursor, Cursor::Others);
+	assert_eq!(app.sidebar.cursor, Cursor::Others);
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   o  others"
 	);
 	press(&mut app, &[Key::Char('s')]);
-	assert!(app.overlay.is_none());
+	assert!(app.overlay().is_none());
 	press(&mut app, &[Key::Up, Key::Up, Key::Up]);
-	assert!(matches!(app.cursor, Cursor::Header(_)));
+	assert!(matches!(app.sidebar.cursor, Cursor::Header(_)));
 	press(&mut app, &[Key::Char('s'), Key::Char('y')]);
-	assert_eq!((app.overlay.is_none(), app.armed), (true, None));
+	assert_eq!((app.overlay().is_none(), app.held()), (true, None));
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   o  others"
 	);
 
@@ -1563,9 +1651,9 @@ fn keys_and_buttons_keep_to_what_is_selected() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('o'), Key::Down, Key::Down]);
-	assert_eq!(app.cursor, Cursor::Other(0));
+	assert_eq!(app.sidebar.cursor, Cursor::Other(0));
 	assert_eq!(
-		last(&app),
+		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   Enter  its name   o  others"
 	);
 }

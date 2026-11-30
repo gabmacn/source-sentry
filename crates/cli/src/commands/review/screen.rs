@@ -12,6 +12,7 @@ mod draw;
 mod tests;
 
 use std::io;
+use std::sync::Once;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
@@ -62,19 +63,20 @@ pub(super) fn run(
 /// then ends the session as both modes do: what it recorded at once, then
 /// what remains after a final evaluation.
 fn review(app: &mut App, quiet: bool) -> Result<(), Failure> {
-	if !app.open.is_empty() {
+	let mut stopped = None;
+	if !app.sidebar.open.is_empty() {
 		release_mouse_on_panic();
 		let mut terminal = take_over()?;
 		let result = events(&mut terminal, app);
 		hand_back();
-		result?;
+		stopped = result?;
 	}
 	// The alternate screen leaves nothing behind, so no blank line is needed.
 	let mut closing = Writer::new(quiet, false);
 	let closed = app
 		.session
 		.finish(|summary, part| closing.show(summary, part));
-	app.failed.take().map_or(closed, Err)
+	stopped.map_or(closed, Err)
 }
 
 /// Takes the terminal over: the alternate screen, every key as it is
@@ -116,12 +118,17 @@ fn hand_back() {
 
 /// Makes a panic release the mouse too. The terminal library restores the
 /// rest itself, but would leave the terminal reporting every mouse movement.
+/// The hook is installed once per process, however often this is called, so
+/// that hooks never stack.
 fn release_mouse_on_panic() {
-	let previous = std::panic::take_hook();
-	std::panic::set_hook(Box::new(move |information| {
-		let _ = execute!(io::stdout(), DisableMouseCapture);
-		previous(information);
-	}));
+	static INSTALLED: Once = Once::new();
+	INSTALLED.call_once(|| {
+		let previous = std::panic::take_hook();
+		std::panic::set_hook(Box::new(move |information| {
+			let _ = execute!(io::stdout(), DisableMouseCapture);
+			previous(information);
+		}));
+	});
 }
 
 /// What the reviewer did: pressed a key, or clicked on something.
@@ -136,11 +143,13 @@ enum Input {
 
 /// Draws, waits for the reviewer and handles what they did, until they
 /// quit. While nothing is waiting, it reads ahead the documents the reviewer
-/// may open. The screen is drawn again only when something changed.
+/// may open. The screen is drawn again only when something changed. Returns
+/// the failure that stopped the session after part of an answer was
+/// recorded, which is reported once the closing has listed what was.
 fn events(
 	terminal: &mut DefaultTerminal,
 	app: &mut App,
-) -> Result<(), Failure> {
+) -> Result<Option<Failure>, Failure> {
 	let read = |error: io::Error| failed("cannot read the keyboard", &error);
 	let mut stale = true;
 	loop {
@@ -160,7 +169,7 @@ fn events(
 		let input = match event::read().map_err(read)? {
 			Event::Key(pressed) => translate(pressed).map(Input::Key),
 			Event::Mouse(mouse) => {
-				app.pointer = Some((mouse.column, mouse.row));
+				app.pointer.at = Some((mouse.column, mouse.row));
 				let columns = terminal
 					.size()
 					.map_err(|error| failed("cannot measure the terminal", &error))?
@@ -199,7 +208,8 @@ fn events(
 		};
 		match flow {
 			Flow::Stay => {}
-			Flow::Quit => return Ok(()),
+			Flow::Quit => return Ok(None),
+			Flow::Stop(failure) => return Ok(Some(failure)),
 			Flow::Edit(document) => {
 				// The editor needs the terminal as it was.
 				hand_back();
@@ -221,12 +231,14 @@ fn draw(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Failure> {
 		.size()
 		.map_err(|error| failed("cannot measure the terminal", &error))?
 		.height;
-	app.page = usize::from(rows.saturating_sub(14)).max(1);
-	let mut hits = Vec::new();
+	app.layout.page = usize::from(rows.saturating_sub(14)).max(1);
+	let mut drawing = None;
 	terminal
-		.draw(|frame| hits = draw::draw(app, frame.buffer_mut()))
+		.draw(|frame| drawing = Some(draw::draw(app, frame.buffer_mut())))
 		.map_err(|error| failed("cannot draw the review", &error))?;
-	app.hits = hits;
+	if let Some(drawing) = drawing {
+		app.drew(drawing);
+	}
 	Ok(())
 }
 

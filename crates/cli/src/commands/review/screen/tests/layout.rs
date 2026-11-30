@@ -39,7 +39,7 @@ fn wide_characters_wrap_whole_in_both_panes() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	for pane in ["changes", "document"] {
-		let screen = drawn(&app, 80, 20).join("\n");
+		let screen = drawn(&mut app, 80, 20).join("\n");
 		let missing: String = line
 			.chars()
 			.filter(|wide| !screen.contains(*wide))
@@ -72,8 +72,8 @@ fn a_line_taller_than_the_pane_scrolls_to_its_last_row() {
 	);
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	app.page = 6;
-	assert!(!shows(&drawn(&app, 80, 20), "WRAPPED_TAIL"));
+	app.layout.page = 6;
+	assert!(!shows(&drawn(&mut app, 80, 20), "WRAPPED_TAIL"));
 	// At 80 columns, a change's text takes 38 cells of each row, so the line
 	// alone takes 32 rows.
 	let last = draw::pane_rows(&app, Pane::Changes, 80) - 1;
@@ -82,7 +82,7 @@ fn a_line_taller_than_the_pane_scrolls_to_its_last_row() {
 	assert_eq!(app.scroll.0, 6);
 	press(&mut app, &[Key::PageDown; 10]);
 	assert_eq!(app.scroll.0, last);
-	assert!(shows(&drawn(&app, 80, 20), "WRAPPED_TAIL"));
+	assert!(shows(&drawn(&mut app, 80, 20), "WRAPPED_TAIL"));
 	press(&mut app, &[Key::Wheel(false, Area::Pane)]);
 	assert_eq!(app.scroll.0, last - 3);
 	// At 120 columns the line takes 16 rows; the position drawn and the next
@@ -90,15 +90,15 @@ fn a_line_taller_than_the_pane_scrolls_to_its_last_row() {
 	press(&mut app, &[Key::PageDown; 10]);
 	let wider = draw::pane_rows(&app, Pane::Changes, 120) - 1;
 	assert!(wider < last, "{wider}");
-	assert!(shows(&drawn(&app, 120, 30), "WRAPPED_TAIL"));
+	assert!(shows(&drawn(&mut app, 120, 30), "WRAPPED_TAIL"));
 	press(&mut app, &[Key::PageUp]);
 	assert_eq!(app.scroll.0, wider - 6);
 	// The document's text takes 40 cells of each row at 80 columns: 31 rows.
 	press(&mut app, &[Key::Char('v')]);
-	assert!(!shows(&drawn(&app, 80, 20), "WRAPPED_TAIL"));
+	assert!(!shows(&drawn(&mut app, 80, 20), "WRAPPED_TAIL"));
 	press(&mut app, &[Key::PageDown; 10]);
 	assert_eq!(app.scroll.1, 30);
-	assert!(shows(&drawn(&app, 80, 20), "WRAPPED_TAIL"));
+	assert!(shows(&drawn(&mut app, 80, 20), "WRAPPED_TAIL"));
 }
 
 /// The cells of `row` from column `x`, as drawn.
@@ -114,15 +114,18 @@ fn the_pane_heading_keeps_within_the_pane() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let screen = drawn(&app, 80, 20);
+	let screen = drawn(&mut app, 80, 20);
 	assert_eq!(screen[2].chars().nth(28), Some('2'), "{}", screen[2]);
 	assert_eq!(screen[2].chars().nth(30), Some('│'), "{}", screen[2]);
 	let heading = from_column(&screen[2], 31);
 	assert!(heading.starts_with(" warn  overdue"), "{heading}");
 	assert!(heading.ends_with('…'), "{heading}");
 	// Facts as wide as the screen are cut in the same way.
-	Rc::make_mut(app.shown.as_mut().unwrap()).facts = "x".repeat(79);
-	let screen = drawn(&app, 80, 20);
+	Rc::make_mut(app.shown.as_mut().unwrap())
+		.live_mut()
+		.unwrap()
+		.facts = "x".repeat(79);
+	let screen = drawn(&mut app, 80, 20);
 	assert_eq!(screen[2].chars().nth(30), Some('│'), "{}", screen[2]);
 	let heading = from_column(&screen[2], 31);
 	assert_eq!(heading, format!(" warn  {}…", "x".repeat(40)));
@@ -142,8 +145,9 @@ fn the_screen_draws_at_its_smallest_size_and_below() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	let shown = Rc::make_mut(app.shown.as_mut().unwrap());
-	shown.facts = format!("{}, {}", "y".repeat(60), "z".repeat(60));
-	shown.files.clear();
+	shown.live_mut().unwrap().facts =
+		format!("{}, {}", "y".repeat(60), "z".repeat(60));
+	shown.compared_mut().unwrap().files.clear();
 	let (columns, rows) = draw::MINIMUM;
 	for _ in ["changes", "document"] {
 		for (width, height) in [
@@ -152,7 +156,7 @@ fn the_screen_draws_at_its_smallest_size_and_below() {
 			(columns, rows - 1),
 			(columns - 1, rows - 1),
 		] {
-			let screen = drawn(&app, width, height);
+			let screen = drawn(&mut app, width, height);
 			if (width, height) != draw::MINIMUM {
 				continue;
 			}
