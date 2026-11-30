@@ -217,7 +217,7 @@ fn directory_and_remote_configs_cannot_define_names() {
 fn without_a_repository_config_only_built_ins_are_declared() {
 	let configs = load(&[("docs/source-sentry.yaml", "rules:\n  default: []\n")]);
 	assert_eq!(configs.version().value, IMPLICIT_VERSION);
-	assert_eq!(configs.version().origin.file, None);
+	assert_eq!(configs.version().origin.file(), None);
 	assert_eq!(configs.time_zone().value, "UTC");
 	assert!(configs.classes().is_empty());
 	let error =

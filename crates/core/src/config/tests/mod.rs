@@ -1,7 +1,6 @@
 //! Tests of config parsing, validation and resolution, against in-memory
 //! snapshots.
 
-mod own_defaults;
 mod parsing;
 mod paths;
 mod projects;
@@ -9,7 +8,9 @@ mod resolution;
 mod sharing;
 mod validation;
 
-use super::{ConfigError, ConfigErrorKind, ConfigSet, LoadError};
+use super::{
+	ConfigError, ConfigErrorKind, ConfigOrigin, ConfigSet, LoadError, Origin,
+};
 use crate::testing::FakeSnapshot;
 
 /// The repository config's path.
@@ -27,6 +28,14 @@ define:
     production:
       fallback: warn
 ";
+
+/// The config that `origin` points into, which must not be built in.
+fn configured(origin: &Origin) -> &ConfigOrigin {
+	match origin {
+		Origin::Config(origin) => origin,
+		Origin::BuiltIn => panic!("expected a configured origin"),
+	}
+}
 
 /// A working tree holding `files`, given as `(path, contents)`.
 fn snapshot(files: &[(&str, &str)]) -> FakeSnapshot {

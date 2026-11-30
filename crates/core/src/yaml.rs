@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, Spanned};
 
-use crate::model::{CadenceSetting, Schedule};
+use crate::model::{CadenceSetting, Position, Schedule};
 
 /// The strict parser options: merge keys, duplicate keys, unsupported tags and
 /// YAML 1.1 booleans are rejected. Callers use the single-document entry
@@ -309,6 +309,67 @@ impl<'de> Visitor<'de> for KeyVisitor {
 		{}
 		Ok(Key(None))
 	}
+}
+
+/// Writes `value` as a single-quoted YAML scalar, the convention for globs and
+/// regular expressions.
+pub(crate) fn quote(value: &str) -> String {
+	format!("'{}'", value.replace('\'', "''"))
+}
+
+/// The line that `position` is on, and its characters from the column on.
+fn rest_of_line(text: &str, position: Position) -> Option<(&str, String)> {
+	let line_index = usize::try_from(position.line).ok()?.checked_sub(1)?;
+	let column = usize::try_from(position.column).ok()?.checked_sub(1)?;
+	let line = text.lines().nth(line_index)?;
+	Some((line, line.chars().skip(column).collect()))
+}
+
+/// The plain scalar at `position`, as written. When `position` points at a
+/// key, which serde reports for some type errors, the key's value is taken
+/// instead.
+pub(crate) fn scalar_at(text: &str, position: Position) -> Option<String> {
+	let (_, rest) = rest_of_line(text, position)?;
+	let rest = match rest.split_once(':') {
+		Some((key, value))
+			if !key.is_empty()
+				&& key.chars().all(|character| {
+					character.is_ascii_alphanumeric() || character == '-'
+				}) =>
+		{
+			value.to_owned()
+		}
+		_ => rest,
+	};
+	let scalar = plain_scalar(&rest, true);
+	(!scalar.is_empty()).then_some(scalar)
+}
+
+/// The value that an unsupported tag was read from, starting at the tag: the
+/// tag and the scalar that follows it on the same line.
+pub(crate) fn tagged_scalar(
+	text: &str,
+	position: Position,
+	tag: &str,
+) -> Option<String> {
+	let (line, _) = rest_of_line(text, position)?;
+	let start = line.find(tag)?;
+	let in_flow = line[..start].contains(['[', '{']);
+	let scalar = plain_scalar(&line[start..], in_flow);
+	(!scalar.is_empty()).then_some(scalar)
+}
+
+/// A plain scalar at the start of `text`: up to a comment, or, inside a flow
+/// collection, up to the next `,`, `]` or `}`.
+fn plain_scalar(text: &str, in_flow: bool) -> String {
+	let mut end = text.len();
+	if let Some(comment) = text.find(" #") {
+		end = end.min(comment);
+	}
+	if in_flow && let Some(flow) = text.find([',', ']', '}']) {
+		end = end.min(flow);
+	}
+	text[..end].trim().to_owned()
 }
 
 #[cfg(test)]

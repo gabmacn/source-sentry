@@ -9,8 +9,8 @@ use super::{
 	Tombstone,
 };
 use crate::config::ConfigSet;
-use crate::evaluate::schedule::invalid_rules;
 use crate::model::DocumentId;
+use crate::schedule::invalid_rules;
 
 /// Reports double claims, including a remote identity that another project's
 /// owner lockfiles track too, as `elsewhere` lists them, identities that two
@@ -35,7 +35,7 @@ pub(super) fn validate(
 		if let DocumentId::Local(path) = &claim.document
 			&& (!configs.owns(path) || !configs.owns(&claim.declared_in))
 		{
-			diagnostics.push(Diagnostic::new(DiagnosticKind::OutsideAuthority, claim.location(), format!("`{path}` is declared outside its project. From the repository root, run `source-sentry track {path} --from lockfile:{} --to lockfile:{}` to move the declaration into its project", crate::report::directory(&claim.declared_in.parent().unwrap_or(crate::model::RepoPath::ROOT)), crate::report::directory(&crate::config::project_of(configs.projects(), path)))).about(claim.document.clone()));
+			diagnostics.push(Diagnostic::new(DiagnosticKind::OutsideAuthority, claim.location(), format!("`{path}` is declared outside its project. From the repository root, run `source-sentry track {path} --from lockfile:{} --to lockfile:{}` to move the declaration into its project", crate::model::directory(&claim.declared_in.parent().unwrap_or(crate::model::RepoPath::ROOT)), crate::model::directory(&crate::config::project_of(configs.projects(), path)))).about(claim.document.clone()));
 		}
 	}
 	for tombstone in tombstones {

@@ -170,8 +170,8 @@ fn candidates(
 
 /// Where a series is defined, when a file defines it.
 fn definition_location(series: &Series) -> Option<Location> {
-	let file = series.origin.file.clone()?;
-	let position = series.origin.position;
+	let file = series.origin.file()?.clone();
+	let position = series.origin.position();
 	Some(Location::field(file, format!("series.{}", series.name)).at(
 		position.map(|position| position.line),
 		position.map(|position| position.column),

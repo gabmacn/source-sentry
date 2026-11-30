@@ -23,6 +23,14 @@ that version's section, so a release cannot be made without one.
 
 ## [Unreleased]
 
+### Changed
+
+- Source Sentry refuses an owner lockfile,
+  `.source-sentry/remotes/<owner>.lock`, or a paired config whose owner name
+  the commands could not write themselves: a name must use ASCII letters,
+  digits, `-`, `_` and `.`, and must not start with `.`. Before, any name
+  without `@` was read, such as `legal team.lock` or `.hidden.lock`.
+
 ## [0.2.0] - 2026-11-22
 
 ### Added

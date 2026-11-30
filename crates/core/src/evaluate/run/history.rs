@@ -447,7 +447,7 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 					&& declaration.is_some_and(|declaration| {
 						declaration.sources.iter().any(|source| match source {
 							SourceDecl::Pattern(source) => {
-								crate::claims::SourceGlob::compile_project(
+								crate::model::SourceGlob::compile_project(
 									project,
 									local_path(document),
 									&source.pattern,

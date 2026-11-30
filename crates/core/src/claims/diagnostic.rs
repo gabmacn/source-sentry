@@ -7,16 +7,16 @@
 //! and the document it concerns.
 //!
 //! Discovery ([`discover`](super::discover)) reports problems with claims,
-//! sources, series membership and paths. Evaluation
-//! ([`check`](crate::evaluate::check)) adds its own kinds to the same type:
+//! sources, series membership and paths. Evaluation, which builds on
+//! discovery, adds its own kinds to the same type:
 //! the context and the time zone, schedules, canonicalization, clocks, seals
 //! and the heads of `living` series.
 
 use std::fmt;
 
-use crate::evaluate::schedule::ScheduleError;
 use crate::model::{DocumentId, RepoPath};
 use crate::policy::ErrorKind;
+use crate::schedule::ScheduleError;
 
 /// How severe a diagnostic is.
 ///
@@ -136,8 +136,7 @@ pub enum DiagnosticKind {
 	/// warning.
 	CaseCollision,
 	/// A config cannot be loaded, so nothing was evaluated. Reported by
-	/// [`crate::evaluate::unloadable`], except for invalid schedules, which keep
-	/// their own diagnostic kind.
+	/// evaluation; invalid schedules keep their own diagnostic kind.
 	InvalidConfig,
 	/// The requested context is not declared, so no outcome can be decided.
 	/// Reported by evaluation.

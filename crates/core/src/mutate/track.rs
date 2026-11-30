@@ -13,13 +13,13 @@ use super::{Inherited, MutateError, Planned, RenderContext};
 use crate::adapters::Adapter;
 use crate::claims::{
 	Claim, FRONTMATTER_FIELD, Inventory, Location, Mode, ResolvedSource,
-	SourceGlob, entry_field,
+	entry_field,
 };
 use crate::config::ConfigSet;
 use crate::evaluate::schedule::invalid_rules;
 use crate::model::{
 	CadenceSetting, ClassName, Declaration, DocumentId, PathError, PathSource,
-	PatternSource, RecordedPaths, RepoPath, Schedule, SourceDecl,
+	PatternSource, RecordedPaths, RepoPath, Schedule, SourceDecl, SourceGlob,
 	resolve_project_source,
 };
 use crate::ports::{Canonical, Snapshot};

@@ -977,7 +977,8 @@ source-sentry migrate [--dry-run] [--yes]
   absolute paths. An unqualified remote owner belongs to the starting
   project. An explicit remote directory must be a tracked project root
   (the repository root counts); a refusal names the nearest project root.
-  Owner identifiers cannot contain `@`. Plans show resolved projects.
+  An owner's name uses ASCII letters, digits, `-`, `_` and `.`, and does
+  not start with `.`. Plans show resolved projects.
 
   A local document's declaration must stay in its own project. To move the
   document between projects, use `git mv` followed by `source-sentry rename`.

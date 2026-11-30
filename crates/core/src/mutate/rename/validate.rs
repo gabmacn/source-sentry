@@ -108,8 +108,8 @@ fn heads<S: Snapshot>(
 			series
 				.series
 				.origin
-				.file
-				.clone()
+				.file()
+				.cloned()
 				.unwrap_or_else(|| head.path.clone()),
 			format!("series.{}", series.series.name),
 		);
@@ -149,7 +149,7 @@ fn headless(
 	head: &RepoPath,
 	new: &RepoPath,
 ) -> Diagnostic {
-	let config = series.series.origin.file.clone();
+	let config = series.series.origin.file().cloned();
 	let defined_in = config
 		.as_ref()
 		.map_or_else(|| "the built-in defaults".to_owned(), ToString::to_string);

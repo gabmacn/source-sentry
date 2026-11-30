@@ -35,7 +35,7 @@ use crate::model::{
 /// ```
 /// use std::collections::BTreeSet;
 ///
-/// use source_sentry_core::claims::SourceGlob;
+/// use source_sentry_core::model::SourceGlob;
 /// use source_sentry_core::model::RepoPath;
 ///
 /// let path = |path| RepoPath::new(path).unwrap();

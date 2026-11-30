@@ -72,9 +72,10 @@ fn located(
 	field: &str,
 	fallback: impl FnOnce() -> RepoPath,
 ) -> Location {
-	Location::field(origin.file.clone().unwrap_or_else(fallback), field).at(
-		origin.position.map(|position| position.line),
-		origin.position.map(|position| position.column),
+	let file = origin.file().cloned().unwrap_or_else(fallback);
+	Location::field(file, field).at(
+		origin.position().map(|position| position.line),
+		origin.position().map(|position| position.column),
 	)
 }
 
@@ -324,10 +325,12 @@ impl<'c> Scopes<'c> {
 		let own = !schedule.cadence.is_inherit();
 		if own {
 			let mut origin = series.origin.clone();
-			origin.position = self
-				.configs
-				.series_cadence_position(series)
-				.or(origin.position);
+			if let Origin::Config(config) = &mut origin {
+				config.position = self
+					.configs
+					.series_cadence_position(series)
+					.or(config.position);
+			}
 			settings.cadence = Effective {
 				value: schedule.cadence.as_set().cloned(),
 				origin: SettingOrigin::Config(origin),

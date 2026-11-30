@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 
 use super::{BASE, REPOSITORY, load};
 use crate::adapters::Adapter;
-use crate::claims::SourceGlob;
 use crate::config::{
 	BUILT_IN_DOCUMENT_TYPES, ConfigSet, Eligibility, RootStatus,
 };
 use crate::model::RepoPath;
+use crate::model::SourceGlob;
 use crate::testing::path;
 
 /// Whether each of `files` is eligible.
@@ -81,7 +81,10 @@ fn the_last_matching_ignore_wins_and_exceptions_bring_paths_back() {
 	};
 	assert_eq!(include.as_str(), "*.md");
 	assert_eq!(exception.value.as_str(), "!scratch/keep.md");
-	assert_eq!(exception.origin.file, Some(path("docs/source-sentry.yaml")));
+	assert_eq!(
+		exception.origin.file(),
+		Some(&path("docs/source-sentry.yaml"))
+	);
 	let other = path("docs/scratch/other.md");
 	assert!(matches!(
 		settings.eligibility(&other),
@@ -252,8 +255,8 @@ fn include_is_replaced_and_adapters_take_the_last_match() {
 	assert_eq!(configs.adapter(&path("other/a.rst")), None);
 	let legal = configs.settings(&path("legal"));
 	assert_eq!(
-		legal.include.origin.file,
-		Some(path("legal/source-sentry.yaml"))
+		legal.include.origin.file(),
+		Some(&path("legal/source-sentry.yaml"))
 	);
 }
 

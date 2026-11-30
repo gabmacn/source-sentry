@@ -51,11 +51,11 @@ use serde_json::Value;
 
 use super::SCHEMA;
 use super::check::{SettingsReport, mode_name};
-use super::common::{DiagnosticReport, RevisionReport, directory};
+use super::common::{DiagnosticReport, RevisionReport};
 use super::projects::to_project_value;
 use crate::claims::{Diagnostic, Mode};
 use crate::impact::{Impact, Impacted, Reached};
-use crate::model::RepoPath;
+use crate::model::{RepoPath, directory};
 use crate::ports::Revision;
 
 /// The report of one impact query.

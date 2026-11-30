@@ -197,6 +197,17 @@ impl From<RepoPath> for String {
 	}
 }
 
+/// How a directory is written: its repository path, or `.` for the
+/// repository root, which [`RepoPath::new`] reads back as the root.
+#[must_use]
+pub fn directory(path: &RepoPath) -> String {
+	if path.is_root() {
+		".".to_owned()
+	} else {
+		path.to_string()
+	}
+}
+
 /// Resolves a source path as a document declares it.
 ///
 /// `/PATH` is relative to the repository root. A bare `PATH`, `./PATH` and

@@ -5,7 +5,8 @@ use super::{
 	BASE, REPOSITORY, assert_forbidden, directory_error, errors, load,
 	only_error, repository_error,
 };
-use crate::config::{ConfigErrorKind, ConfigKind, Position};
+use crate::config::{ConfigErrorKind, ConfigKind};
+use crate::model::Position;
 use crate::testing::path;
 
 #[test]
@@ -38,7 +39,7 @@ fn the_approved_examples_load() {
 	assert_eq!(docs.series.len(), 2);
 	let reread = docs.defaults.reread.unwrap();
 	assert_eq!(reread.value.unwrap().rrule, "FREQ=MONTHLY;BYDAY=1MO");
-	assert_eq!(reread.origin.file, Some(path("docs/source-sentry.yaml")));
+	assert_eq!(reread.origin.file(), Some(&path("docs/source-sentry.yaml")));
 	let legal = configs.remote_settings("legal");
 	assert_eq!(legal.defaults.grace.map(|grace| grace.value), Some(14));
 }
@@ -54,7 +55,7 @@ fn a_repository_config_allows_its_own_keys() {
 		),
 	)]);
 	assert_eq!(configs.time_zone().value, "Europe/Madrid");
-	assert_eq!(configs.time_zone().origin.file, Some(path(REPOSITORY)));
+	assert_eq!(configs.time_zone().origin.file(), Some(&path(REPOSITORY)));
 }
 
 #[test]

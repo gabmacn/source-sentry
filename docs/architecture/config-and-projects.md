@@ -10,13 +10,13 @@ For user-facing configuration rules, inheritance, and nested projects, see [`../
 |---|---|
 | `crates/core/src/config/mod.rs` | Public facade and constants (`IMPLICIT_VERSION = 1`, `SUPPORTED_VERSIONS = &[1]`, `DEFAULT_TIME_ZONE = "UTC"`, `DEFAULT_CONTEXT = "default"`, `MAX_IMPORT_DEPTH = 32`, `MAX_EXPANDED_IMPORTS = 4096`, `BUILT_IN_DOCUMENT_TYPES`). |
 | `crates/core/src/config/projects.rs` | Project boundary discovery (`project_roots`) and nearest-enclosing ownership lookup (`project_of`). |
-| `crates/core/src/config/error.rs` | Structured error types (`LoadError::{Backend, Invalid}`, `ConfigError`, `ConfigErrorKind`, 1-based `Position`) carrying file, position, setting path, import chain, and remediation hints. |
-| `crates/core/src/config/diagnose.rs` | Strict YAML deserialization (`deserialize`), `serde_path_to_error` setting rendering with `Spanned` `"value"` stripping (`render_setting`), source-text scalar extraction (`scalar_at`), and actionable correction synthesis. |
+| `crates/core/src/config/error.rs` | Structured error types (`LoadError::{Backend, Invalid}`, `ConfigError`, `ConfigErrorKind`, with positions as `model::Position` printed `L:C` by `Position::compact`) carrying file, position, setting path, import chain, and remediation hints. |
+| `crates/core/src/config/diagnose.rs` | Strict YAML deserialization (`deserialize`), `serde_path_to_error` setting rendering with `Spanned` `"value"` stripping (`render_setting`), source-text scalar extraction (through `yaml::scalar_at` and `yaml::tagged_scalar`), and actionable correction synthesis. |
 | `crates/core/src/config/parse.rs` | Single-file parsing and validation (`parse`, `ConfigKind`, `Parsed`, `Located<T>`, `Define`, `Documents`, `SeriesDefinition`, `AdapterMapping`, `RuleMap`, `Converter`) using spanned raw serde shapes (`RawFile`, `Field<T>`, `Item<T>`, `StrictBool`, `StrictString`). |
-| `crates/core/src/config/pattern.rs` | Compiles gitignore-style `PathPattern`s (translating character classes and literal braces to `globset`) and whole-path anchored `SeriesPattern` regexes (`VERSION_GROUP = "version"`), plus `quote`. |
+| `crates/core/src/config/pattern.rs` | Compiles gitignore-style `PathPattern`s (translating character classes and literal braces to `globset`) and whole-path anchored `SeriesPattern` regexes (`VERSION_GROUP = "version"`). |
 | `crates/core/src/config/load.rs` | Multi-file snapshot loading (`ConfigSet::load`, `ConfigSet::load_project`), path discovery (`discover`), eager/lazy reading (`Files::read`), cross-file declaration checking (`Declarations`), iterative cycle detection (`find_cycles`), bounded import expansion (`expand`), and paired-config import enforcement (`check_paired_imports`). |
 | `crates/core/src/config/load/sharing.rs` | Outward cross-project preset lookup (`find_presets`), project definition assembly (`definitions`), defining-preset import-site and duplicate-definition validation (`validate`), and collection of unimported defining presets (`unimported`). |
-| `crates/core/src/config/resolve.rs` | Infallible resolution queries on `ConfigSet` (`settings`, `remote_settings`, `root_status`, `root_of`, `nested_roots`, `is_eligible`, `adapter`, `owns`, `is_declared_context`, `series_cadence_position`) and resolved types (`DirectorySettings`, `RemoteSettings`, `Origin`, `Resolved<T>`, `Scope`). |
+| `crates/core/src/config/resolve.rs` | Infallible resolution queries on `ConfigSet` (`settings`, `remote_settings`, `root_status`, `root_of`, `nested_roots`, `is_eligible`, `adapter`, `owns`, `is_declared_context`, `series_cadence_position`) and resolved types (`DirectorySettings`, `RemoteSettings`, `Origin` (`BuiltIn` or `Config(ConfigOrigin)`), `Resolved<T>`, `Scope`). |
 
 ## Project discovery and configuration kinds
 
@@ -32,7 +32,7 @@ For user-facing configuration rules, inheritance, and nested projects, see [`../
 | `Repository` *(displayed as "project config")* | `<project>/.source-sentry/source-sentry.yaml` | `version` *(required)*, `time-zone`, `define`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series`. |
 | `Directory` | `<dir>/source-sentry.yaml` (outside `.source-sentry/`) | `root`, `inherit`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series`. |
 | `Preset` | `<project>/.source-sentry/presets/<name>.yaml` (subfolders allowed) | `define`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series` (forbids `version`, `time-zone`, `root`, `inherit`). |
-| `Paired` | `<project>/.source-sentry/remotes/<owner>.yaml` (direct children; `@` forbidden in owner name) | **Only** `imports`, `classes`, `owners`, `schedule`—both directly and transitively through imported presets. |
+| `Paired` | `<project>/.source-sentry/remotes/<owner>.yaml` (direct children; the owner name must pass `model::is_owner_name`: ASCII letters, digits, `-`, `_` and `.`, not starting with `.`) | **Only** `imports`, `classes`, `owners`, `schedule`—both directly and transitively through imported presets. |
 
 ## Loading and validation pipeline (`load.rs`, `sharing.rs`, `parse.rs`)
 
@@ -66,7 +66,7 @@ Every YAML config file passes through:
 3. Semantic conversion (`Converter`):
    - Rejects keys forbidden for `ConfigKind` (`ForbiddenSetting`) and explicit empty/`null` values (`EmptyValue`, while allowing an empty file and `cadence: null` / `reread: null`).
    - Validates kebab-case names (`ClassName::new`) for classes, contexts, and series, rejects blank owners, and validates import names (`check_import`: no `.yaml`/`.yml`, no leading `/`, no `\`, no `.`/`..`).
-   - **Eagerly validates every written schedule** via `evaluate::schedule::invalid_rules` (`InvalidSchedule`) and rejects any non-`Inherit` `reread` inside a series' own schedule (`RereadInSeries`).
+   - **Eagerly validates every written schedule** via `schedule::invalid_rules` (`InvalidSchedule`) and rejects any non-`Inherit` `reread` inside a series' own schedule (`RereadInSeries`).
    - Rejects `Fact::Fresh` (`FreshRule`) and empty `facts` (`NoFacts`) on scoped rules.
    - Compiles every `PathPattern` and `SeriesPattern`.
 

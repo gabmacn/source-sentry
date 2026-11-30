@@ -13,7 +13,7 @@ For user-facing rules and conceptual rationale, see [`../how-it-works.md`](../ho
 | [`adapters.md`](adapters.md) | Strict YAML parsing, frontmatter scanning/round-trip rewriting, and canonical lockfile JSON serialization. | `crates/core/src/adapters/`, `crates/core/src/yaml.rs` |
 | [`config-and-projects.md`](config-and-projects.md) | Project discovery, nesting isolation, strict YAML configuration, preset imports, and outside-in setting inheritance. | `crates/core/src/config/` |
 | [`claims-and-series.md`](claims-and-series.md) | Snapshot discovery, lockfile authority, double-claim checks, dependency graphs and cycle detection, unclaimed scanning, and versioned series. | `crates/core/src/claims/` |
-| [`evaluation.md`](evaluation.md) | Batched canonical hashing, first-parent history walks, suffix-minimum clocks, rename provenance, RFC 5545 recurrences, rereads, series cadences, and cross-project narrowing. | `crates/core/src/evaluate/` |
+| [`evaluation.md`](evaluation.md) | Batched canonical hashing, first-parent history walks, suffix-minimum clocks, rename provenance, RFC 5545 recurrences, rereads, series cadences, and cross-project narrowing. | `crates/core/src/evaluate/`, `crates/core/src/schedule.rs`, `crates/core/src/schedule/` |
 | [`policy-and-reporting.md`](policy-and-reporting.md) | Independent facts, context selection and judgment, gate exit codes, inverse impact queries, and project-rebased JSON reports. | `crates/core/src/{policy,impact,report}/` |
 | [`mutations.md`](mutations.md) | Pure mutation planners, optimistic concurrency (`WritePlan`), round-trip and overlay verification, expectations, seals, tombstones, relocations, and renames. | `crates/core/src/mutate/` |
 | [`git-backend.md`](git-backend.md) | Hybrid `git2` and `git` CLI architecture, snapshots, canonicalization (LFS, clean filters, CRLF-in-index, symlink placeholders), SHA-1/SHA-256, and atomic `apply`. | `crates/git/src/` |
@@ -66,6 +66,22 @@ Snapshot + History + explicit Timestamp / Reviewer
   └─► mutate    (plan edits ─► round-trip parse ─► overlay re-discover ─► WritePlan)
                     └─► GitRepository::apply (verify OID + BytesHash ─► atomic rename ─► intent-to-add)
 ```
+
+### Module layering
+
+The pipeline above is the order of work. The order of dependencies between the core's modules is a strict layering, with no module cycles. From lowest to highest:
+
+1. `model`, with the leaf modules beside it: `yaml` (strict YAML options and text helpers), `schedule` (recurrence validation and `ScheduleError`), `ports`, and `testing`;
+2. `policy`;
+3. `adapters`;
+4. `config`;
+5. `claims`;
+6. `evaluate`;
+7. `impact`;
+8. `mutate`;
+9. `report`.
+
+A module uses only modules below it, through `use crate::...` paths and doc links alike. When a module needs a type from a module above it, the type belongs lower: this is why `Position`, `SourceGlob`, `directory` and the owner-name rule live in `model`, why `quote` and `scalar_at` live in `yaml`, and why recurrence validation lives in `schedule` rather than in `evaluate::schedule`. Tests follow the same order, so a test that needs discovery lives with `claims`, not with `config`.
 
 ## Ports: `Snapshot`, `History`, and `WritePlan`
 
@@ -126,4 +142,4 @@ Source Sentry supports multiple projects inside one repository (such as a monore
 - **Keep `Canonical` distinct from `BackendError`:** Path-level canonicalization conditions that should surface as diagnostics belong in `Canonical`; reserve `BackendError` for operational failures that force exit `4`.
 - **Update both backend and fakes together:** Any change to `Snapshot` or `History` must be implemented in `crates/git` and mirrored in `crates/core/src/testing.rs`.
 - **Respect workspace conventions:** Annotate every new dependency in root `Cargo.toml` with a comment stating its role; keep all three crates' versions synchronized; never use `unsafe`, `.unwrap()`, or unreasoned `#[allow]` attributes (use narrowly scoped `#[expect(..., reason = "...")]` when justified).
-- **Quarantine `chrono`:** Time-zone math uses `jiff` (with `tzdb-bundle-always` so Windows and Linux agree independently of OS tzdata). `chrono` is strictly isolated inside `crates/core/src/evaluate/schedule/recurrence.rs` to bridge `rrule`.
+- **Quarantine `chrono`:** Time-zone math uses `jiff` (with `tzdb-bundle-always` so Windows and Linux agree independently of OS tzdata). `chrono` is strictly isolated inside `crates/core/src/schedule/recurrence.rs` to bridge `rrule`.

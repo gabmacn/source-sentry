@@ -34,10 +34,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use crate::claims::{Claim, Inventory, Mode, ResolvedSource, SourceGlob};
+use crate::claims::{Claim, Inventory, Mode, ResolvedSource};
 use crate::config::{ConfigSet, DocumentDefaults, project_of};
 use crate::evaluate::settings::{DefaultsOf, EffectiveSettings};
-use crate::model::{DocumentId, RepoPath};
+use crate::model::{DocumentId, RepoPath, SourceGlob};
 
 /// One searched project: its configs and what discovery found in it.
 #[derive(Clone, Copy, Debug)]

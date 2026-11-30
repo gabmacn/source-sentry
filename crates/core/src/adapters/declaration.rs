@@ -5,11 +5,10 @@ use std::{borrow::Borrow, collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
-use crate::claims::SourceGlob;
 use crate::model::{
 	ClassName, Declaration, Member, ObjectId, PathError, PathSource,
 	PatternSource, Rename, RepoPath, Retired, Review, Seal, SourceDecl,
-	UnpairedAttestation, resolve_project_source,
+	SourceGlob, UnpairedAttestation, resolve_project_source,
 };
 use crate::yaml::StrictSchedule;
 

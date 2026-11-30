@@ -38,6 +38,7 @@ pub mod mutate;
 pub mod policy;
 pub mod ports;
 pub mod report;
+pub mod schedule;
 
 mod yaml;
 

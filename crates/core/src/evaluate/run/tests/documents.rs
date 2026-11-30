@@ -9,7 +9,7 @@ use super::{
 	evaluate, facts, gates, lockfile, oid, outcome, review, started, timing,
 };
 use crate::claims::Mode;
-use crate::config::Scope;
+use crate::config::{Origin, Scope};
 use crate::evaluate::run::{DocumentState, SourceState, Timing};
 use crate::evaluate::schedule::{Deadline, DeadlineKind};
 use crate::evaluate::settings::SettingOrigin;
@@ -670,7 +670,9 @@ fn a_remote_document_uses_its_owners_defaults() {
 	let subject = evaluation.subjects_of(&id).next().unwrap();
 	assert_eq!(facts(subject), [Fact::Stale]);
 	assert_eq!(subject.settings.grace.value, 14);
-	let SettingOrigin::Config(origin) = &subject.settings.classes.origin else {
+	let SettingOrigin::Config(Origin::Config(origin)) =
+		&subject.settings.classes.origin
+	else {
 		panic!("classes from the paired config");
 	};
 	assert_eq!(origin.scope, Scope::Remote("legal".to_owned()));

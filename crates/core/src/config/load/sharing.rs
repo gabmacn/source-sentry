@@ -5,6 +5,7 @@ use super::{
 	ContextDefinition, Expanded, Files, Found, RepoPath, Unimported, classes,
 	contexts, discover, expand,
 };
+use crate::config::Origin;
 
 /// Adds enclosing projects' presets without replacing a nearer name.
 pub(super) fn find_presets(
@@ -132,7 +133,7 @@ pub(super) fn classes_from(
 	let mut all = BTreeMap::new();
 	for definition in definitions {
 		for (name, mut class) in classes(Some(&definition.preset)) {
-			class.origin.import_chain.clone_from(&definition.chain);
+			chain_onto(&mut class.origin, &definition.chain);
 			all.insert(name, class);
 		}
 	}
@@ -170,12 +171,19 @@ pub(super) fn contexts_from(
 	let mut all = BTreeMap::new();
 	for definition in definitions {
 		for (name, mut context) in contexts(Some(&definition.preset)) {
-			context.origin.import_chain.clone_from(&definition.chain);
+			chain_onto(&mut context.origin, &definition.chain);
 			for origin in &mut context.rule_origins {
-				origin.import_chain.clone_from(&definition.chain);
+				chain_onto(origin, &definition.chain);
 			}
 			all.insert(name, context);
 		}
 	}
 	all
+}
+
+/// Records `chain` as the import chain of `origin`, which a preset writes.
+fn chain_onto(origin: &mut Origin, chain: &[RepoPath]) {
+	if let Origin::Config(origin) = origin {
+		origin.import_chain = chain.to_vec();
+	}
 }

@@ -5,8 +5,9 @@ use super::{
 	path, remote, seal_of, series_config,
 };
 use crate::adapters::frontmatter;
-use crate::claims::{DiagnosticKind, SourceGlob};
+use crate::claims::DiagnosticKind;
 use crate::model::SourceDecl;
+use crate::model::SourceGlob;
 use crate::mutate::{
 	MutateError, Planned, RenameRequest, RenameSourceKind, RenameSummary, rename,
 };

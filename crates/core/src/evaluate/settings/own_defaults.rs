@@ -1,12 +1,20 @@
 //! Keeps the project's explicit restatement of defaults in step with the core.
 
-use super::snapshot;
 use crate::config::{
 	BUILT_IN_DOCUMENT_TYPES, ConfigSet, DEFAULT_CONTEXT, DEFAULT_TIME_ZONE,
 	IMPLICIT_VERSION,
 };
 use crate::evaluate::settings::EffectiveSettings;
 use crate::model::RepoPath;
+use crate::testing::FakeSnapshot;
+
+/// A working tree holding `files`, given as `(path, contents)`.
+fn snapshot(files: &[(&str, &str)]) -> FakeSnapshot {
+	files.iter().fold(
+		FakeSnapshot::working_tree(None),
+		|snapshot, (file, contents)| snapshot.with_file(file, contents.as_bytes()),
+	)
+}
 
 /// Reads from the crate-relative product root in both repository layouts.
 #[test]

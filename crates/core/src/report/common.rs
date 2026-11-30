@@ -8,7 +8,7 @@ use crate::claims::{Diagnostic, Location};
 use crate::config::{Origin, Scope};
 use crate::evaluate::settings::SettingOrigin;
 use crate::evaluate::{RuleOrigin, Timing};
-use crate::model::RepoPath;
+use crate::model::directory;
 use crate::ports::Revision;
 
 /// Where a setting, a rule or a context comes from.
@@ -48,11 +48,11 @@ impl OriginReport {
 	/// default.
 	#[must_use]
 	pub fn config(origin: &Origin) -> Self {
-		let Some(file) = &origin.file else {
+		let Origin::Config(origin) = origin else {
 			return Self::BuiltIn;
 		};
 		Self::Config {
-			file: file.to_string(),
+			file: origin.file.to_string(),
 			import_chain: origin
 				.import_chain
 				.iter()
@@ -97,26 +97,13 @@ impl OriginReport {
 }
 
 /// How a scope is written in reports and placements:
-/// `repository`, `directory:<path>` or `remote:<owner>`. The built-in
-/// defaults, which are no config's scope, are written `built-in`.
+/// `repository`, `directory:<path>` or `remote:<owner>`.
 #[must_use]
 pub fn scope(scope: &Scope) -> String {
 	match scope {
-		Scope::BuiltIn => "built-in".to_owned(),
 		Scope::Repository => "repository".to_owned(),
 		Scope::Directory(path) => format!("directory:{}", directory(path)),
 		Scope::Remote(owner) => format!("remote:{owner}"),
-	}
-}
-
-/// How a directory is written: its repository path, or `.` for the
-/// repository root, which [`RepoPath::new`] reads back as the root.
-#[must_use]
-pub fn directory(path: &RepoPath) -> String {
-	if path.is_root() {
-		".".to_owned()
-	} else {
-		path.to_string()
 	}
 }
 

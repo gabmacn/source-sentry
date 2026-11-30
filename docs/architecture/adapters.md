@@ -8,8 +8,8 @@ For user-facing rules on tracking modes, frontmatter, and lockfiles, see [`../ho
 
 | File | Responsibility |
 |---|---|
-| `crates/core/src/yaml.rs` | Shared strict `serde_saphyr` options (`strict_options`), strict numeric/schedule wrappers (`WholeNumber`, `StrictSchedule`, `WHOLE_NUMBER`), and single-pass YAML/JSON line-and-column extraction (`field_lines`, `field_lines_with`). |
-| `crates/core/src/adapters/mod.rs` | Public facade defining `Adapter` (`MdUtf8`, `Opaque`), 1-based `Position`, `Adapter::read_declaration`, and re-exports of `DeclarationError`, `Site`, `frontmatter`, and `lockfile`. |
+| `crates/core/src/yaml.rs` | Shared strict `serde_saphyr` options (`strict_options`), strict numeric/schedule wrappers (`WholeNumber`, `StrictSchedule`, `WHOLE_NUMBER`), single-pass YAML/JSON line-and-column extraction (`field_lines`, `field_lines_with`), and the text helpers that configs and frontmatter share: `quote` (single-quoted scalars for corrections) and `scalar_at` / `tagged_scalar` (the scalar written at a parser position). |
+| `crates/core/src/adapters/mod.rs` | Public facade defining `Adapter` (`MdUtf8`, `Opaque`), `Adapter::read_declaration`, and re-exports of `DeclarationError`, `Site`, `frontmatter`, and `lockfile`. |
 | `crates/core/src/adapters/declaration.rs` | Unified declaration deserialization (`RawDeclaration`, `Source`) and site-aware semantic validation (`validate`, `validate_retired`, `Scope`, `Site`, `DeclarationError`, `FieldPath`). |
 | `crates/core/src/adapters/frontmatter/mod.rs` | Orchestrates frontmatter reading (`read`, `read_in_project`), field-line extraction (`field_lines`), surgical rewriting (`write`, `write_renamed`, `write_in_projects`), and diagnostic formatting (`FrontmatterError`, `yaml_error`). |
 | `crates/core/src/adapters/frontmatter/scan.rs` | Raw byte-level frontmatter and block scanner (`locate`, `frontmatter`, `Located`, `Eol`, `Yaml`): UTF-8 BOM, `---`/`...` delimiters, per-entry continuation tracking, quoted-key unescaping, and exact block-end trimming. |
@@ -46,7 +46,7 @@ Both frontmatter and lockfiles deserialize through `RawDeclaration` and `Source`
 - **Rename paths (`InvalidRename`):** Every `renamed[*].from` must start with `/` or `:/`, use canonical components, stay inside the repository, and never name a lockfile.
 - **Owners (`BlankOwner`):** Rejects empty or whitespace-only owner names.
 - **Path sources (`Unpaired`, `Path`, `Duplicate`):** `oid` and `reviewed` must appear together or not at all; `path` must resolve via `model::resolve_project_source`; no two path sources may resolve to the same `RepoPath`.
-- **Pattern sources (`Path`, `Duplicate`):** Remote patterns must start with `/` or `:/`; no two patterns may compile to the same rooted glob (via `claims::SourceGlob::compile_project`); every `member.path` must resolve without duplicates inside the pattern.
+- **Pattern sources (`Path`, `Duplicate`):** Remote patterns must start with `/` or `:/`; no two patterns may compile to the same rooted glob (via `model::SourceGlob::compile_project`); every `member.path` must resolve without duplicates inside the pattern.
 
 ## Frontmatter read and surgical rewrite pipeline (`adapters/frontmatter/`)
 
@@ -113,4 +113,4 @@ Lockfiles use deterministic pretty-printed JSON (`SCHEMA = 1`) with relative key
   - Preserve `(previous_project, previous)` vs. `(project, document)` separation during renames and cross-project moves.
   - Keep 1-based line arithmetic consistent (opening `---` is line 1; body index `i` is line `i + 2`; `whole.rs` adds `+ 1` to `serde_saphyr`'s span line).
 - **Preserve lockfile write-side guarantees:** Always re-validate inside `to_bytes_in_project`, and do not sort `classes`, `owners`, or `retired` tombstones.
-- **Watch the `adapters` ↔ `claims` coupling:** `adapters/declaration.rs` calls `claims::SourceGlob::compile_project` for duplicate-pattern detection while `claims` depends on `adapters`. Avoid deepening this cycle.
+- **Keep `adapters` below `config` and `claims`:** `adapters/declaration.rs` compiles patterns with `model::SourceGlob::compile_project`, and the frontmatter adapter quotes values and reads scalars back with `yaml::quote` and `yaml::scalar_at`, because `config` and `claims` both build on `adapters`. Errors carry `model::Position`, printed with `Position::in_words` (`line L, column C`).

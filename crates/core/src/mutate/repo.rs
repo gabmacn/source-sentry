@@ -9,7 +9,9 @@ use super::{MutateError, RenderContext};
 use crate::claims::{
 	Claim, DiagnosticKind, Inventory, LockfileKind, Mode, SeriesMembers,
 };
-use crate::model::{DocumentId, Lifecycle, ObjectId, RecordedPaths, RepoPath};
+use crate::model::{
+	DocumentId, Lifecycle, ObjectId, RecordedPaths, RepoPath, is_owner_name,
+};
 use crate::ports::{BackendError, BackendErrorKind, Canonical, Snapshot};
 use crate::{DIR_NAME, LOCKFILE_NAME, REMOTES_DIR_NAME};
 
@@ -100,22 +102,16 @@ pub(super) fn lockfile_path(directory: &RepoPath) -> RepoPath {
 ///
 /// # Errors
 ///
-/// Fails with [`MutateError::InvalidOwnerName`] unless `owner` is made of
-/// ASCII letters, digits, `-`, `_` and `.`, is not empty, and does not start
-/// with `.`.
+/// Fails with [`MutateError::InvalidOwnerName`] unless `owner` is a valid
+/// owner name; see [`is_owner_name`].
 pub(super) fn remote_lockfile_path(
 	project: &RepoPath,
 	owner: &str,
 ) -> Result<RepoPath, MutateError> {
-	let valid = !owner.is_empty()
-		&& !owner.starts_with('.')
-		&& owner
-			.bytes()
-			.all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
 	let invalid = || MutateError::InvalidOwnerName {
 		owner: owner.to_owned(),
 	};
-	if !valid {
+	if !is_owner_name(owner) {
 		return Err(invalid());
 	}
 	project

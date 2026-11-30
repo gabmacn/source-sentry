@@ -8,11 +8,12 @@ use super::{
 };
 use crate::claims::sources::resolve;
 use crate::claims::{
-	Claim, Dependency, DiagnosticKind, Inventory, Mode, PatternProblem, Presence,
-	ResolvedPattern, ResolvedSource, Severity, SourceGlob,
+	Claim, Dependency, DiagnosticKind, Inventory, Mode, Presence,
+	ResolvedPattern, ResolvedSource, Severity,
 };
 use crate::model::{
-	Declaration, PathSource, PatternSource, RepoPath, SourceDecl,
+	Declaration, PathSource, PatternProblem, PatternSource, RepoPath, SourceDecl,
+	SourceGlob,
 };
 use crate::testing::path;
 

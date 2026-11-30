@@ -13,16 +13,16 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use serde_saphyr::Spanned;
 
-use super::error::{ConfigError, ConfigErrorKind, Position};
-use super::pattern::{PathPattern, PatternError, SeriesPattern, quote};
+use super::error::{ConfigError, ConfigErrorKind};
+use super::pattern::{PathPattern, PatternError, SeriesPattern};
 use super::{SUPPORTED_VERSIONS, diagnose};
 use crate::adapters::Adapter;
-use crate::evaluate::schedule::invalid_rules;
 use crate::model::{
-	CadenceSetting, ClassName, Context, Fact, Lifecycle, Outcome, RepoPath, Rule,
-	Schedule, VersionKind,
+	CadenceSetting, ClassName, Context, Fact, Lifecycle, Outcome, Position,
+	RepoPath, Rule, Schedule, VersionKind,
 };
-use crate::yaml::{StrictSchedule, WholeNumber};
+use crate::schedule::invalid_rules;
+use crate::yaml::{StrictSchedule, WholeNumber, quote};
 
 /// The kinds of config, which differ in the settings they allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use source_sentry_core::claims::{Claim, Inventory, SourceGlob};
+use source_sentry_core::claims::{Claim, Inventory};
+use source_sentry_core::model::SourceGlob;
 use source_sentry_core::model::{
 	DocumentId, RepoPath, SourceDecl, rebase_path, rebase_pattern,
 	resolve_project_source,

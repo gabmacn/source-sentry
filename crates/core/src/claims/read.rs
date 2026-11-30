@@ -8,10 +8,12 @@ use super::{
 	LockfileKind, Mode, Presence, Tombstone, in_tool_directory,
 	is_source_sentry_file,
 };
+use crate::adapters::DeclarationError;
 use crate::adapters::frontmatter::{self, FrontmatterError};
 use crate::adapters::lockfile::{LocalLockfile, LockfileError, RemoteLockfile};
-use crate::adapters::{DeclarationError, Position};
-use crate::model::{DocumentId, RepoPath};
+use crate::model::{
+	DocumentId, OWNER_NAME_RULE, Position, RepoPath, is_owner_name,
+};
 use crate::ports::{BackendError, Snapshot};
 use crate::{DIR_NAME, LOCKFILE_NAME, REMOTES_DIR_NAME};
 
@@ -32,7 +34,8 @@ pub(super) struct Found {
 /// A local lockfile is any `source-sentry.lock` outside `.source-sentry/`.
 /// A remote owner lockfile is a direct child of the project root's
 /// `.source-sentry/remotes/` named `<owner>.lock` with a non-empty owner, as
-/// the config module finds paired configs. A `.source-sentry/` directory
+/// the config module finds paired configs. Its owner need not be a valid
+/// owner name, so that discovery can refuse it rather than skip it. A `.source-sentry/` directory
 /// deeper in the project belongs to no project, so nothing in it is a
 /// lockfile.
 pub(super) fn lockfile_kind(path: &RepoPath) -> Option<LockfileKind> {
@@ -94,9 +97,16 @@ pub(super) fn lockfiles<S: Snapshot>(
 			continue;
 		};
 		if let LockfileKind::Remote { owner } = &kind
-			&& owner.contains('@')
+			&& !is_owner_name(owner)
 		{
-			diagnostics.push(Diagnostic::new(DiagnosticKind::InvalidLockfile, Location::file(path.clone()), format!("remote owner `{owner}` contains `@`, which separates an owner from its project directory in placements. Rename the owner lockfile; owner names cannot contain `@`")));
+			diagnostics.push(Diagnostic::new(
+				DiagnosticKind::InvalidLockfile,
+				Location::file(path.clone()),
+				format!(
+					"`{owner}` cannot name an owner lockfile. Rename the owner \
+					 lockfile and its paired config; owner names {OWNER_NAME_RULE}"
+				),
+			));
 			found.lockfiles.push(LockfileInfo {
 				path: path.clone(),
 				kind,
@@ -348,7 +358,7 @@ fn invalid_declaration(
 ) -> Diagnostic {
 	let line = |line: &usize| {
 		Some(Position {
-			line: *line,
+			line: u64::try_from(*line).ok()?,
 			column: 1,
 		})
 	};
@@ -406,11 +416,10 @@ fn located(
 	position: Option<Position>,
 	field: Option<String>,
 ) -> Location {
-	let coordinate = |value: usize| u64::try_from(value).ok();
 	Location {
 		file: file.clone(),
-		line: position.and_then(|position| coordinate(position.line)),
-		column: position.and_then(|position| coordinate(position.column)),
+		line: position.map(|position| position.line),
+		column: position.map(|position| position.column),
 		field,
 	}
 }

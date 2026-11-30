@@ -22,7 +22,7 @@ For user-facing semantics of facts, contexts, and gates, see [`../how-it-works.m
 | `crates/core/src/policy/error.rs` | Non-downgradable `ErrorKind` (`Configuration`, `Integrity`, `Operational`) and `PolicyError` / `RuleError` / `RuleProblem`. |
 | `crates/core/src/impact.rs` | Read-only inverse dependency query (`impact`, `Searched`, `Reach`, `Impact`, `Reached`, `Match`) using `GlobSet` pre-filtering and BFS. |
 | `crates/core/src/report/mod.rs` | Report schema constant (`SCHEMA = 1`), `to_json`, and re-exports. |
-| `crates/core/src/report/common.rs` | Shared DTOs (`OriginReport`, `LocationReport`, `DiagnosticReport`, `RevisionReport`, `ClockReport`) and formatting helpers. |
+| `crates/core/src/report/common.rs` | Shared DTOs (`OriginReport`, `LocationReport`, `DiagnosticReport`, `RevisionReport`, `ClockReport`) and formatting helpers (`scope`); directories are written with `model::directory`. |
 | `crates/core/src/report/check.rs` | `check --format json` DTOs (`CheckReport`, `GatesReport`, `SummaryReport`, `SubjectReport`, `DocumentReport`, `SeriesReport`, `UnclaimedReport`). |
 | `crates/core/src/report/diff.rs` | `diff --format json` DTOs (`DiffReport`, `DiffSourceReport`, `DiffEntryReport`, `BaselineReport`, `CurrentReport`). |
 | `crates/core/src/report/impact.rs` | `impact --format json` DTOs (`ImpactReport`, `ImpactDocumentReport`, `ReachedReport`, `ImpactInputReport`) with per-document project rebasing. |

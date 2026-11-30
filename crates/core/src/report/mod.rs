@@ -73,7 +73,7 @@ pub use check::{
 };
 pub use common::{
 	ClockReport, DiagnosticReport, LocationReport, OriginReport, RevisionReport,
-	directory, scope,
+	scope,
 };
 pub use diff::{
 	BaselineReport, CurrentReport, DiffEntryReport, DiffReport, DiffSourceReport,

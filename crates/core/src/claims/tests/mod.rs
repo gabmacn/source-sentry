@@ -2,6 +2,7 @@
 
 mod claims;
 mod locations;
+mod projects;
 mod series;
 mod sources;
 mod unclaimed;

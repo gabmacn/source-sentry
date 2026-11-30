@@ -100,20 +100,5 @@ impl fmt::Display for Adapter {
 	}
 }
 
-/// A position in a file, both counted from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Position {
-	/// The line.
-	pub line: usize,
-	/// The column, in characters.
-	pub column: usize,
-}
-
-impl fmt::Display for Position {
-	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "line {}, column {}", self.line, self.column)
-	}
-}
-
 #[cfg(test)]
 mod tests;

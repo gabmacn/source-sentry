@@ -9,7 +9,10 @@ For user-facing path spelling rules, see [`../how-it-works.md`](../how-it-works.
 | File | Responsibility |
 |---|---|
 | `crates/core/src/model/mod.rs` | Module declarations and flat re-exports of all model types, error enums, and path helpers. |
-| `crates/core/src/model/path.rs` | Canonical `RepoPath`, `PathError`, and source resolution (`resolve_source`, `resolve_project_source`, `resolve_rooted`). |
+| `crates/core/src/model/path.rs` | Canonical `RepoPath`, `PathError`, source resolution (`resolve_source`, `resolve_project_source`, `resolve_rooted`), and `directory`, which writes a directory as its path or `.` for the root. |
+| `crates/core/src/model/glob.rs` | Pattern sources (`SourceGlob`, `PatternProblem`): resolved, compiled and expanded over tracked paths. |
+| `crates/core/src/model/position.rs` | `Position`, a 1-based line and column, with two printed forms: `compact` (`L:C`, after a file name) and `in_words` (`line L, column C`). |
+| `crates/core/src/model/owner.rs` | The remote owner-name rule (`is_owner_name`, `OWNER_NAME_RULE`): ASCII letters, digits, `-`, `_` and `.`, not starting with `.`. |
 | `crates/core/src/model/rebase.rs` | Re-expressing relative path and pattern spellings across directories (`rebase_path`, `rebase_pattern`, `RebaseError`). |
 | `crates/core/src/model/oid.rs` | Algorithm-tagged git IDs (`HashAlgorithm`, `ObjectId`, `CommitId`, `OidError`). |
 | `crates/core/src/model/identity.rs` | Local and remote document identities (`DocumentId`, `RemoteIdentity`, `Service`, `IdentityError`). |
@@ -103,6 +106,8 @@ Key structural invariants:
 - `adapters` deserializes frontmatter and lockfiles into `Declaration` / `Lockfile` and enforces cross-field and placement invariants.
 - `config` composes `ClassName`, `Context`, `Rule`, `Schedule`, `Lifecycle`, and `VersionKind` into loaded project and directory configurations.
 - `mutate` uses `rebase_path`, `rebase_pattern`, and `Review::new` when relocating or renaming documents.
+- `adapters`, `claims`, `impact`, `evaluate`, and `mutate` compile pattern sources with `SourceGlob`; `adapters` and `config` locate errors with `Position`.
+- Discovery, `config`, and `mutate` apply one owner-name rule, `is_owner_name`, to owner lockfiles, paired configs, and the lockfiles the commands write.
 
 ## Modifying this subsystem
 

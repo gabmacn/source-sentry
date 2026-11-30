@@ -64,7 +64,6 @@ mod diagnostic;
 mod elsewhere;
 pub(crate) mod graph;
 mod inventory;
-mod pattern;
 mod read;
 mod series;
 mod sources;
@@ -81,7 +80,6 @@ pub use inventory::{
 	MemberState, Mode, Presence, ResolvedPath, ResolvedPattern, ResolvedSource,
 	SeriesMember, SeriesMembers, Tombstone, Unclaimed,
 };
-pub use pattern::{PatternProblem, SourceGlob};
 pub use read::{FRONTMATTER_FIELD, entry_field};
 pub use version::{Version, VersionError};
 

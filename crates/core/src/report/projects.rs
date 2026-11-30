@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::project_of;
-use crate::model::{RemoteIdentity, RepoPath, rebase_path};
+use crate::model::{RemoteIdentity, RepoPath, directory, rebase_path};
 
 /// Serializes a report with project-relative paths and explicit project identities.
 /// Source declarations retain their written spellings; external paths use `../`.
@@ -99,7 +99,7 @@ fn rebase(
 				.map(str::to_owned);
 			for (key, value) in fields {
 				if key == "project" {
-					*value = Value::String(super::directory(project));
+					*value = Value::String(directory(project));
 				} else if key == "document"
 					&& let Value::String(text) = value
 				{

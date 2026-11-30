@@ -10,6 +10,7 @@ use globset::{ErrorKind, GlobBuilder, GlobMatcher};
 use regex::Regex;
 
 use crate::model::RepoPath;
+use crate::yaml::quote;
 
 /// Why a pattern was rejected, and how to fix it when that is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -545,12 +546,6 @@ impl fmt::Display for SeriesPattern {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter.write_str(&self.source)
 	}
-}
-
-/// Writes `value` as a single-quoted YAML scalar, the convention for globs and
-/// regular expressions.
-pub(crate) fn quote(value: &str) -> String {
-	format!("'{}'", value.replace('\'', "''"))
 }
 
 #[cfg(test)]

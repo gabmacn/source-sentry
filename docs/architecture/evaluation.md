@@ -10,8 +10,10 @@ For the user-facing rules on clocks, schedules, reread schedules, and series win
 |---|---|
 | `crates/core/src/evaluate/mod.rs` | Public facade exporting `cadence`, `clock`, `schedule`, `settings`, and `run`'s entrypoints (`check`, `context_errors`, `unloadable`). |
 | `crates/core/src/evaluate/settings.rs` | Merges a document's `Declaration` over `DocumentDefaults` into `EffectiveSettings` with per-field `SettingOrigin` attribution. |
-| `crates/core/src/evaluate/schedule.rs` | `EffectiveSchedule`, `Deadline`, `DeadlineKind` (`Change`, `Reread`), `ScheduleError`, `deadline`, `reread_deadline`, `written_rules`, `invalid_rules`, and `add_days`. |
-| `crates/core/src/evaluate/schedule/recurrence.rs` | `Recurrence` wrapping `rrule` (isolating `chrono`), strict date-only RFC 5545 validation, 400-year horizon (`HORIZON_DAYS = 146_097`), and lazy memoized expansion (`Arc<Mutex<Expansion>>`). |
+| `crates/core/src/evaluate/schedule.rs` | `EffectiveSchedule`, `Deadline`, `DeadlineKind` (`Change`, `Reread`), `deadline`, and `reread_deadline`, re-exporting `ScheduleError`, `written_rules`, `invalid_rules`, and `add_days` from `crate::schedule`. |
+| `crates/core/src/evaluate/schedule/recurrence.rs` | Re-exports `Recurrence` and `HORIZON_DAYS` from `crates/core/src/schedule/recurrence.rs` for the evaluation's schedule module. |
+| `crates/core/src/schedule.rs` | Recurrence validation below `config` and `claims`: `ScheduleError`, `written_rules`, `invalid_rules`, and `add_days`. Configs and discovery validate every written schedule through it. |
+| `crates/core/src/schedule/recurrence.rs` | `Recurrence` wrapping `rrule` (isolating `chrono`), strict date-only RFC 5545 validation, 400-year horizon (`HORIZON_DAYS = 146_097`), and lazy memoized expansion (`Arc<Mutex<Expansion>>`). |
 | `crates/core/src/evaluate/schedule/zone.rs` | `TimeZone` wrapping `jiff` with bundled tzdb, exact case-sensitive IANA matching, `local_date`, and DST-safe `start_of_day`. |
 | `crates/core/src/evaluate/cadence.rs` | Pure series cadence evaluator: overlapping `(d_{k-1}, d_k + grace]` windows, greedy earliest-window completion credits, and `overdue` vs. `missed` classification. |
 | `crates/core/src/evaluate/clock.rs` | First-parent walk engine (`trailing_runs`), suffix-minimum timestamp dating, 24-hour `FUTURE_TOLERANCE`, `BlobLookup` path deduplication, `drift` / `drift_sources`, and `introduced_at`. |
@@ -114,7 +116,7 @@ When an authoritative historical file (current site, or the nearest existing loc
 - `Fold` (fall-back): the earlier midnight (`before`).
 - `Gap` (spring-forward across midnight, or a skipped calendar day such as `Pacific/Apia` on 2011-12-30): the first instant at or after midnight following the transition.
 
-### Recurrences (`schedule/recurrence.rs`)
+### Recurrences (`crates/core/src/schedule/recurrence.rs`)
 
 `Recurrence` enforces date-only RFC 5545 rules independently of `rrule` crate leniencies—rejecting `RRULE:` prefixes, time-of-day parts, `COUNT`, `UNTIL`, `BYWEEKDAY`, `INTERVAL=0`, `BYMONTHDAY` with `WEEKLY`, lone `BYSETPOS`, mixed plain/numbered `BYDAY`, and numbered weekdays outside `-4..=5` (`MONTHLY`) or `-52..=53` (`YEARLY`). It verifies `dtstart` itself is an occurrence of the rule and bounds searches to `HORIZON_DAYS = 146_097` (400 Gregorian years): crossing `9999-12-31` yields `ScheduleError::OutOfRange` (operational exit `4`), while no occurrence within the horizon yields `ScheduleError::NoOccurrence` (configuration exit `3`).
 

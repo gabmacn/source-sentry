@@ -4,8 +4,8 @@
 use jiff::{Span, civil::Date};
 
 use super::{HORIZON_DAYS, Recurrence, from_naive};
-use crate::evaluate::schedule::{ScheduleError, add_days};
 use crate::model::Cadence;
+use crate::schedule::{ScheduleError, add_days};
 
 /// Rules of every frequency, with intervals, month ends, numbered weekdays,
 /// set positions, week numbers, year days and leap days.

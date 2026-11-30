@@ -5,8 +5,7 @@ use serde::Serialize;
 
 use super::SCHEMA;
 use super::common::{
-	ClockReport, DiagnosticReport, OriginReport, RevisionReport, directory,
-	instant, scope,
+	ClockReport, DiagnosticReport, OriginReport, RevisionReport, instant, scope,
 };
 use crate::claims::Mode;
 use crate::evaluate::schedule::{Deadline, DeadlineKind};
@@ -15,7 +14,7 @@ use crate::evaluate::{
 	self, DocumentState, DocumentSubject, Evaluation, RecordCheck, RecordState,
 	SeriesKey, SeriesSubject, SourceState, Subject, SubjectKind,
 };
-use crate::model::{Cadence, ClassName, Fact, Outcome};
+use crate::model::{Cadence, ClassName, Fact, Outcome, directory};
 use crate::policy::{Basis, ErrorKind, ExitCode, Threshold};
 
 /// The report of one evaluation under one threshold.

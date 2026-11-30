@@ -89,7 +89,7 @@ pub fn retire<S: Snapshot>(
 		return Err(MutateError::RetireLivingHead {
 			document: claim.document.clone(),
 			series: series.series.name.clone(),
-			config: series.series.origin.file.clone(),
+			config: series.series.origin.file().cloned(),
 		});
 	}
 	let tombstone = Retired {

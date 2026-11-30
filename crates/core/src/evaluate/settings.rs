@@ -230,18 +230,21 @@ impl<'a> DefaultsOf<'a> {
 }
 
 #[cfg(test)]
+mod own_defaults;
+
+#[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::config::{Resolved, Scope};
+	use crate::config::{ConfigOrigin, Resolved, Scope};
 	use crate::testing::path;
 
 	fn origin(file: &str) -> Origin {
-		Origin {
-			file: Some(path(file)),
+		Origin::Config(ConfigOrigin {
+			file: path(file),
 			position: None,
 			import_chain: Vec::new(),
 			scope: Scope::Repository,
-		}
+		})
 	}
 
 	fn cadence(rule: &str) -> Cadence {

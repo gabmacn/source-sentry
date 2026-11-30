@@ -3,23 +3,8 @@
 use std::fmt;
 
 use super::ConfigKind;
-use crate::model::{PathDisplay, RecordedPaths, RepoPath};
+use crate::model::{PathDisplay, Position, RecordedPaths, RepoPath};
 use crate::ports::BackendError;
-
-/// A position in a config file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Position {
-	/// The line, counted from 1.
-	pub line: u64,
-	/// The column, in characters, counted from 1.
-	pub column: u64,
-}
-
-impl fmt::Display for Position {
-	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "{}:{}", self.line, self.column)
-	}
-}
 
 /// Why [`ConfigSet::load`](super::ConfigSet::load) failed.
 #[derive(Debug, thiserror::Error)]
@@ -124,7 +109,7 @@ impl ConfigError {
 		fmt::from_fn(move |formatter| {
 			formatter.write_str(&paths.path(&self.file))?;
 			if let Some(position) = self.position {
-				write!(formatter, ":{position}")?;
+				write!(formatter, ":{}", position.compact())?;
 			}
 			formatter.write_str(": ")?;
 			self.write_problem(formatter, paths, true)

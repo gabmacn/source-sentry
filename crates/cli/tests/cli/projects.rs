@@ -1013,3 +1013,40 @@ fn a_remote_identity_tracked_in_two_projects_is_a_double_claim() {
 		assert_eq!(related[0]["project"], project);
 	}
 }
+
+/// `check` refuses an owner lockfile whose name `track` could not write.
+#[test]
+fn owner_lockfiles_with_names_the_commands_cannot_write_are_refused() {
+	for owner in ["legal team", "über", ".hidden"] {
+		let repo = TestRepo::init();
+		repo.write(".source-sentry/source-sentry.yaml", "version: 1\n");
+		repo.write(
+			&format!(".source-sentry/remotes/{owner}.lock"),
+			r#"{"schema":1,"documents":{"abstract:a":{}},"retired":{}}"#,
+		);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let report = repo
+			.run(&["check", "--at", AT, "--format", "json"])
+			.expect_code(3)
+			.json();
+		let diagnostics = report["diagnostics"].as_array().unwrap();
+		assert_eq!(diagnostics.len(), 1, "{report:#}");
+		assert_eq!(diagnostics[0]["code"], "invalid-lockfile", "{report:#}");
+		assert_eq!(
+			diagnostics[0]["location"]["file"],
+			format!(".source-sentry/remotes/{owner}.lock"),
+			"{report:#}"
+		);
+		assert_eq!(
+			diagnostics[0]["message"],
+			format!(
+				"`{owner}` cannot name an owner lockfile. Rename the owner lockfile \
+				 and its paired config; owner names use ASCII letters, digits, `-`, \
+				 `_` and `.`, not starting with `.`"
+			),
+			"{report:#}"
+		);
+		assert_eq!(report["subjects"], serde_json::json!([]), "{report:#}");
+	}
+}

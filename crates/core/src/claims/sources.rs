@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::pattern::SourceGlob;
 use super::{
 	Attestation, Claim, Diagnostic, DiagnosticKind, ResolvedPath,
 	ResolvedPattern, ResolvedSource,
 };
+use crate::model::SourceGlob;
 use crate::model::{
 	DocumentId, PathError, PathSource, PatternSource, RepoPath, SourceDecl,
 	resolve_project_source,

@@ -9,9 +9,9 @@ use super::{
 	CheckReport, ClockReport, DiffReport, OriginReport, scope, to_json,
 };
 use crate::claims::discover;
-use crate::config::{ConfigSet, Origin, Position, Scope};
+use crate::config::{ConfigOrigin, ConfigSet, Origin, Scope};
 use crate::evaluate::{Evaluation, check};
-use crate::model::RepoPath;
+use crate::model::{Position, RepoPath};
 use crate::mutate::{Selection, diff};
 use crate::policy::Threshold;
 use crate::testing::{FakeHistory, FakeSnapshot, fake_oid, path};
@@ -474,12 +474,12 @@ fn clocks_are_objects_null_or_states() {
 
 #[test]
 fn origins_and_scopes_are_written_in_the_report_format() {
-	let origin = Origin {
-		file: Some(path("docs/source-sentry.yaml")),
+	let origin = Origin::Config(ConfigOrigin {
+		file: path("docs/source-sentry.yaml"),
 		position: Some(Position { line: 7, column: 3 }),
 		import_chain: vec![path(".source-sentry/presets/base.yaml")],
 		scope: Scope::Directory(path("docs")),
-	};
+	});
 	assert_eq!(
 		serde_json::to_value(OriginReport::config(&origin)).unwrap(),
 		json!({
@@ -491,7 +491,7 @@ fn origins_and_scopes_are_written_in_the_report_format() {
 		})
 	);
 	assert_eq!(
-		serde_json::to_value(OriginReport::config(&Origin::built_in())).unwrap(),
+		serde_json::to_value(OriginReport::config(&Origin::BuiltIn)).unwrap(),
 		json!({"kind": "built-in"})
 	);
 	assert_eq!(scope(&Scope::Repository), "repository");

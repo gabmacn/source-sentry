@@ -1,9 +1,9 @@
 //! Project ownership, configuration isolation and source roots.
 
 use super::snapshot;
-use crate::claims::{SourceGlob, discover};
-use crate::config::{ConfigSet, project_of, project_roots};
-use crate::model::{DocumentId, RepoPath, resolve_project_source};
+use crate::config::{ConfigSet, LoadError, project_of, project_roots};
+use crate::model::SourceGlob;
+use crate::model::{RepoPath, resolve_project_source};
 use crate::testing::path;
 
 /// Project ownership chooses the nearest tracked marker, by components.
@@ -24,56 +24,6 @@ fn nearest_project_owns_each_path() {
 }
 
 /// Configs, scans and series stop at project boundaries.
-#[test]
-fn projects_load_only_their_own_settings_and_claims() {
-	let snapshot = snapshot(&[
-		(
-			".source-sentry/source-sentry.yaml",
-			"version: 1\nclasses: []\nschedule: {grace: 9}\n",
-		),
-		(
-			"source-sentry.lock",
-			"{\"schema\":1,\"documents\":{},\"retired\":{}}",
-		),
-		("parent.md", "# Parent\n"),
-		(
-			"app/.source-sentry/source-sentry.yaml",
-			"version: 1\nschedule: {grace: 2}\n",
-		),
-		(
-			"app/source-sentry.lock",
-			"{\"schema\":1,\"documents\":{\"a.md\":{\"sources\":[{\"path\":\"/code.rs\"},{\"path\":\":/code.rs\"}]}},\"retired\":{}}",
-		),
-		("app/a.md", "# App\n"),
-		("app/code.rs", "app"),
-		("code.rs", "parent"),
-		(
-			"app/nested/.source-sentry/source-sentry.yaml",
-			"broken: true\n",
-		),
-		("app/nested/a.md", "# Nested\n"),
-	]);
-	let parent = ConfigSet::load(&snapshot).unwrap();
-	let found = discover(&snapshot, &parent).unwrap();
-	assert_eq!(found.unclaimed.len(), 1);
-	assert_eq!(found.unclaimed[0].path, path("parent.md"));
-	let app = ConfigSet::load_project(&snapshot, &path("app/a.md")).unwrap();
-	assert_eq!(app.project(), &path("app"));
-	assert_eq!(app.settings(&path("app")).defaults.grace.unwrap().value, 2);
-	let found = discover(&snapshot, &app).unwrap();
-	assert!(!found.has_errors(), "{:?}", found.diagnostics);
-	assert_eq!(found.claims.len(), 1);
-	assert_eq!(
-		found.claims[0].document,
-		DocumentId::Local(path("app/a.md"))
-	);
-	assert_eq!(
-		found.claims[0].source_paths(),
-		std::collections::BTreeSet::from([&path("app/code.rs"), &path("code.rs")])
-	);
-	assert_eq!(app.root_of(&path("app/nested/a.md")), None);
-}
-
 /// Both source roots and relative parents remain bounded by the repository.
 #[test]
 fn source_roots_and_globs_use_the_document_project() {
@@ -111,23 +61,31 @@ fn source_roots_and_globs_use_the_document_project() {
 	);
 }
 
-/// The placement separator cannot be part of an owner loaded from disk either.
+/// A paired config whose owner name the commands could not write is
+/// refused, the placement separator `@` included.
 #[test]
-fn remote_owner_filenames_cannot_contain_at_signs() {
-	let paired =
-		snapshot(&[(".source-sentry/remotes/team@other.yaml", "owners: [team]\n")]);
-	assert!(
-		matches!(ConfigSet::load(&paired), Err(crate::config::LoadError::Invalid(errors)) if errors.iter().any(|error| error.to_string().contains("cannot contain `@`")))
-	);
-	let remote = snapshot(&[(
-		".source-sentry/remotes/team@other.lock",
-		r#"{"schema":1,"documents":{},"retired":{}}"#,
+fn paired_configs_with_names_the_commands_cannot_write_are_refused() {
+	for owner in ["team@other", "legal team", "über", ".hidden"] {
+		let file = format!(".source-sentry/remotes/{owner}.yaml");
+		let paired = snapshot(&[(file.as_str(), "owners: [team]\n")]);
+		let Err(LoadError::Invalid(errors)) = ConfigSet::load(&paired) else {
+			panic!("`{owner}` is refused");
+		};
+		let [error] = errors.as_slice() else {
+			panic!("one error for `{owner}`: {errors:?}");
+		};
+		assert_eq!(
+			error.to_string(),
+			format!(
+				"{file}: `{owner}.yaml` is not a valid remote owner name. Rename \
+				 the paired config and its owner lockfile; owner names use ASCII \
+				 letters, digits, `-`, `_` and `.`, not starting with `.`"
+			)
+		);
+	}
+	let valid = snapshot(&[(
+		".source-sentry/remotes/Legal-Team_2.0.yaml",
+		"owners: [team]\n",
 	)]);
-	let configs = ConfigSet::load(&remote).unwrap();
-	let inventory = discover(&remote, &configs).unwrap();
-	assert!(inventory.diagnostics.iter().any(|diagnostic| {
-		diagnostic
-			.message
-			.contains("owner names cannot contain `@`")
-	}));
+	assert!(ConfigSet::load(&valid).is_ok());
 }

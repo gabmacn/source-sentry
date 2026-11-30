@@ -29,12 +29,12 @@ use serde::{
 };
 
 use super::{
-	DeclarationError, Position,
+	DeclarationError,
 	declaration::{FieldPath, RawDeclaration, Scope, validate, validate_retired},
 };
 use crate::model::{
-	Declaration, IdentityError, Lockfile, PathError, RemoteIdentity, RepoPath,
-	Retired, SourceDecl,
+	Declaration, IdentityError, Lockfile, PathError, Position, RemoteIdentity,
+	RepoPath, Retired, SourceDecl,
 };
 use crate::model::{PathDisplay, RecordedPaths};
 
@@ -70,7 +70,7 @@ pub struct RemoteLockfile {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LockfileError {
 	/// The bytes are not a single JSON value.
-	#[error("the lockfile is not valid JSON ({position}): {message}")]
+	#[error("the lockfile is not valid JSON ({}): {message}", .position.in_words())]
 	Syntax {
 		/// Where parsing stopped.
 		position: Position,
@@ -78,7 +78,11 @@ pub enum LockfileError {
 		message: String,
 	},
 	/// An object has the same key twice, as a careless merge can leave it.
-	#[error("{} has the key {key:?} more than once ({position})", describe(.at))]
+	#[error(
+		"{} has the key {key:?} more than once ({})",
+		describe(.at),
+		.position.in_words()
+	)]
 	DuplicateKey {
 		/// The object, or empty for the top level.
 		at: String,
@@ -98,7 +102,7 @@ pub enum LockfileError {
 		found: String,
 	},
 	/// A field is unknown, missing, or holds the wrong kind of value.
-	#[error("{}: {message} ({position})", describe(.at))]
+	#[error("{}: {message} ({})", describe(.at), .position.in_words())]
 	Invalid {
 		/// The field, or empty for the top level.
 		at: String,
@@ -698,12 +702,18 @@ fn serialize(lockfile: &Lockfile) -> Vec<u8> {
 	text.into_bytes()
 }
 
+/// A parser coordinate as a `u64`, which holds every `usize` on the platforms
+/// Source Sentry supports.
+fn to_u64(coordinate: usize) -> u64 {
+	u64::try_from(coordinate).unwrap_or(u64::MAX)
+}
+
 /// A `serde_json` error's position, and its message without the
 /// ` at line N column M` that `serde_json` appends.
 fn position_of(error: &serde_json::Error) -> (Position, String) {
 	let position = Position {
-		line: error.line(),
-		column: error.column(),
+		line: to_u64(error.line()),
+		column: to_u64(error.column()),
 	};
 	let full = error.to_string();
 	let suffix = format!(" at line {} column {}", error.line(), error.column());

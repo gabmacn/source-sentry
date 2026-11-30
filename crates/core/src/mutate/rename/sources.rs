@@ -1,7 +1,7 @@
 //! Re-expressing sources and carrying reviewed references through a rename.
 
 use super::{RenameSourceKind, RenamedSource};
-use crate::claims::SourceGlob;
+use crate::model::SourceGlob;
 use crate::model::{
 	Declaration, DocumentId, RebaseError, RepoPath, SourceDecl, rebase_path,
 	rebase_pattern,

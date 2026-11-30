@@ -53,16 +53,15 @@ mod resolve;
 
 use crate::adapters::Adapter;
 
-pub(crate) use diagnose::scalar_at;
-pub use error::{ConfigError, ConfigErrorKind, LoadError, Position};
+pub use error::{ConfigError, ConfigErrorKind, LoadError};
 pub use load::ConfigSet;
 pub use parse::{AdapterMapping, ConfigKind};
-pub(crate) use pattern::quote;
 pub use pattern::{PathPattern, SeriesPattern};
 pub use projects::{project_of, project_roots};
 pub use resolve::{
-	ClassDefinition, ContextDefinition, DirectorySettings, DocumentDefaults,
-	Eligibility, Origin, RemoteSettings, Resolved, RootStatus, Scope, Series,
+	ClassDefinition, ConfigOrigin, ContextDefinition, DirectorySettings,
+	DocumentDefaults, Eligibility, Origin, RemoteSettings, Resolved, RootStatus,
+	Scope, Series,
 };
 
 /// The schema and default-policy version of a repository that has no repository

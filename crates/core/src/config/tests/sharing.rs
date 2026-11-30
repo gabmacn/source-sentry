@@ -61,11 +61,11 @@ fn projects_import_class_and_context_definitions() {
 	assert!(configs.is_declared_context("production"));
 	let class = configs.classes().values().next().unwrap();
 	assert_eq!(
-		class.origin.file,
-		Some(path(".source-sentry/presets/shared.yaml"))
+		class.origin.file(),
+		Some(&path(".source-sentry/presets/shared.yaml"))
 	);
 	assert_eq!(
-		class.origin.import_chain,
+		super::configured(&class.origin).import_chain,
 		[path("app/.source-sentry/source-sentry.yaml")]
 	);
 }

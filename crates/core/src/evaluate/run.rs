@@ -374,7 +374,6 @@ pub fn unloadable(
 		})
 		.collect();
 	let summary = judge_all(&mut [], None, &diagnostics);
-	let built_in = Origin::built_in;
 	Evaluation {
 		project: RepoPath::ROOT,
 		projects: BTreeSet::from([RepoPath::ROOT]),
@@ -382,11 +381,11 @@ pub fn unloadable(
 		at,
 		version: Resolved {
 			value: SUPPORTED_VERSIONS[SUPPORTED_VERSIONS.len() - 1],
-			origin: built_in(),
+			origin: Origin::BuiltIn,
 		},
 		time_zone: Resolved {
 			value: "UTC".to_owned(),
-			origin: built_in(),
+			origin: Origin::BuiltIn,
 		},
 		context: None,
 		subjects: Vec::new(),

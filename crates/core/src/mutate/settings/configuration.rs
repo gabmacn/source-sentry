@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::super::{MutateError, Placement};
-use crate::config::{ConfigSet, Origin, PathPattern, Scope};
+use crate::config::{ConfigSet, Origin, PathPattern};
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::{BackendError, BackendErrorKind};
 
@@ -69,7 +69,7 @@ fn anchor(
 	pattern: &PathPattern,
 	origin: &Origin,
 ) -> String {
-	if origin.scope == Scope::BuiltIn {
+	if *origin == Origin::BuiltIn {
 		return ".".to_owned();
 	}
 	pattern

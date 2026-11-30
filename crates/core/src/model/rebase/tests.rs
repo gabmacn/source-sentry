@@ -1,7 +1,7 @@
 //! Re-expression preserves source identities at every directory depth.
 
 use super::{RebaseError, rebase_path, rebase_pattern};
-use crate::claims::SourceGlob;
+use crate::model::SourceGlob;
 use crate::model::{RepoPath, resolve_source};
 
 /// A canonical path for a test.

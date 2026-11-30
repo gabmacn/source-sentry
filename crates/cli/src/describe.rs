@@ -462,10 +462,10 @@ pub(crate) fn rule_origin(
 /// Where a config value comes from: `docs/source-sentry.yaml:7`, with the
 /// presets it was imported through, or `built-in`.
 pub(crate) fn config_origin(workspace: &Workspace, origin: &Origin) -> String {
-	let Some(file) = &origin.file else {
+	let Origin::Config(origin) = origin else {
 		return "built-in".to_owned();
 	};
-	let mut text = workspace.display_path(file);
+	let mut text = workspace.display_path(&origin.file);
 	if let Some(position) = origin.position {
 		let _ = write!(text, ":{}", position.line);
 	}
@@ -486,13 +486,12 @@ pub(crate) fn setting_origin(
 	origin: &SettingOrigin,
 ) -> String {
 	match origin {
-		SettingOrigin::BuiltIn => "built-in".to_owned(),
-		SettingOrigin::Config(origin) if origin.file.is_none() => {
+		SettingOrigin::BuiltIn | SettingOrigin::Config(Origin::BuiltIn) => {
 			"built-in".to_owned()
 		}
-		SettingOrigin::Config(origin) => format!(
+		SettingOrigin::Config(full @ Origin::Config(origin)) => format!(
 			"{} (for {})",
-			config_origin(workspace, origin),
+			config_origin(workspace, full),
 			scope(workspace, &origin.scope)
 		),
 		SettingOrigin::Declaration { file, field } => {

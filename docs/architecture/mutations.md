@@ -11,7 +11,7 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | File | Responsibility |
 |---|---|
 | `crates/core/src/mutate/mod.rs` | Public facade, `Planned<T>`, and write-plan contract documentation. |
-| `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers. |
+| `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers, which check owner names with `model::is_owner_name`. |
 | `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches `expected` OIDs and `BytesHash`es, and emits `WritePlan`. |
 | `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
 | `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`. |

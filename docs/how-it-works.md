@@ -821,7 +821,10 @@ tracked by identity:
 > has many URLs.
 
 Remote documents are kept in one lockfile per **owner**, under
-`.source-sentry/remotes/`.
+`.source-sentry/remotes/`. The owner's name is the lockfile's name without
+`.lock`, and it uses ASCII letters, digits, `-`, `_` and `.`, and does not
+start with `.`. `check` refuses an owner lockfile or a paired config with
+any other name.
 
 > **Why.** Conflicts follow the people who edit, not the services that
 > host, and a file per owner lets `CODEOWNERS` protect, for example, the

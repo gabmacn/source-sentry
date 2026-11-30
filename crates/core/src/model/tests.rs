@@ -367,3 +367,28 @@ fn a_path_source_with_half_an_attestation_is_refused() {
 		})
 	);
 }
+
+#[test]
+fn positions_print_compactly_or_in_words() {
+	let position = Position { line: 3, column: 7 };
+	assert_eq!(position.compact(), "3:7");
+	assert_eq!(position.in_words(), "line 3, column 7");
+}
+
+#[test]
+fn owner_names_are_portable_file_names() {
+	for owner in ["legal", "Legal-Team_2.0", "a.b", "7"] {
+		assert!(is_owner_name(owner), "{owner}");
+	}
+	for owner in [
+		"",
+		"legal team",
+		"über",
+		".hidden",
+		"team@other",
+		"a/b",
+		"a\\b",
+	] {
+		assert!(!is_owner_name(owner), "{owner}");
+	}
+}

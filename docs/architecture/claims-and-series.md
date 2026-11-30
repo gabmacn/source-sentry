@@ -12,12 +12,11 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 |---|---|
 | `crates/core/src/claims/mod.rs` | Public entrypoints `discover<S: Snapshot>` and `outside_the_index`, `Outside`, per-directory `DirectorySettings` memoization cache, and own-file guards. |
 | `crates/core/src/claims/inventory.rs` | Discovery output data model (`Inventory`, `LockfileInfo`, `Claim`, `ResolvedSource`, `Tombstone`, `Dependency`, `Unclaimed`, `SeriesMembers`, `SeriesMember`, `MemberState`, `Presence`, `Mode`) plus `Inventory::extend` and `nearest_lockfile`. |
-| `crates/core/src/claims/read.rs` | Reads owned local lockfiles, project remote owner lockfiles (direct `.source-sentry/remotes/<owner>.lock` children, rejecting `@`), and on-file declarations from all tracked files with a declaration-capable adapter. |
+| `crates/core/src/claims/read.rs` | Reads owned local lockfiles, project remote owner lockfiles (direct `.source-sentry/remotes/<owner>.lock` children, refusing with `InvalidLockfile` any owner name that `model::is_owner_name` rejects), and on-file declarations from all tracked files with a declaration-capable adapter. |
 | `crates/core/src/claims/stranded.rs` | Reads enclosing outer projects' local lockfiles to detect declarations and tombstones left behind after introducing a nested project. |
 | `crates/core/src/claims/elsewhere.rs` | Reads remote owner lockfiles of all *other* projects to enforce repository-wide remote identity uniqueness. |
 | `crates/core/src/claims/validate.rs` | Checks double claims (intra-project and cross-project remotes), shared remote tombstones, nearest-ancestor lockfile authority, missing documents/records, undeclared classes, and eager schedule validation. |
 | `crates/core/src/claims/sources.rs` | Resolves path and pattern sources against all tracked repository paths, expands live patterns, freezes sealed records, and flags missing/invalid/lockfile/self sources and empty patterns. |
-| `crates/core/src/claims/pattern.rs` | `SourceGlob` and `PatternProblem`: resolves relative, `/` (project), and `:/` (repo) globs, escapes literal base directories, compiles via `globset`, and excludes lockfiles. |
 | `crates/core/src/claims/graph.rs` | Builds `Vec<Dependency>` edges to lockfile-tracked upstream documents, reports `OnFileSource`, and detects dependency cycles using iterative Kosaraju SCC + shortest-cycle BFS. |
 | `crates/core/src/claims/unclaimed.rs` | Scans owned tracked paths under documentation roots (`configs.root_of`), reporting eligible files (`include` minus `ignore`) that carry no claim. |
 | `crates/core/src/claims/series.rs` | Collects all configured series, matches candidate paths (`Present`, `Missing`, `Retired`), parses versions, flags overlaps/invalid/duplicate versions, and sorts members by `(version, path)`. |
@@ -74,7 +73,9 @@ Every collection in `Inventory` is deterministically sorted so repeated discover
 
 When a nested project is introduced beneath an enclosing project, `stranded::read` inspects enclosing local lockfiles so entries belonging to the nested project are not silently dropped; `validate::authority` then flags them as `OutsideAuthority`. Parse errors in enclosing lockfiles are propagated because an unreadable outer lockfile could conceal stranded entries.
 
-### Source glob compilation (`SourceGlob`)
+### Source glob compilation (`SourceGlob`, `model/glob.rs`)
+
+`SourceGlob` and `PatternProblem` live in `crates/core/src/model/glob.rs`, below `adapters` and `claims`, which both compile patterns with them.
 
 `SourceGlob::compile_project` resolves relative, `/` (project-rooted), and `:/` (repo-rooted) patterns:
 
@@ -129,4 +130,4 @@ For each non-sealed claim's current source paths (explicit paths plus current pa
 - **Resolve claiming projects via `project_of(projects, &claim.declared_in)`.** Do not assume every claim in an `Inventory` belongs to `configs.project()`—stranded claims and merged inventories span projects.
 - **Set `.about(document)` and `.with_related(...)` on diagnostics.** Cross-project evaluation narrowing relies on these fields to decide whether a foreign diagnostic concerns a cited document.
 - **Note the `MissingDocument` vs. `MissingRecord` split:** A missing unsealed document is `Configuration` (`MissingDocument`), whereas a missing sealed record is `Integrity` (`MissingRecord`). A tombstone excuses a deletion only after the live entry is removed from `documents`.
-- **Watch the `adapters` ↔ `claims` coupling:** `adapters` currently invokes `claims::SourceGlob` for duplicate-pattern checks while `claims` calls `adapters` to parse declarations and lockfiles; avoid deepening this dependency cycle.
+- **Keep `claims` above `adapters` and `config`:** `claims` calls `adapters` to parse declarations and lockfiles and reads `ConfigSet`; what both sides need, such as `SourceGlob`, `directory` and schedule validation, lives in `model` or `schedule`.

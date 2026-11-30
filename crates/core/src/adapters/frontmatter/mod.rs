@@ -38,10 +38,10 @@ use serde::Deserialize;
 use serde_saphyr::{MessageFormatter as _, UserMessageFormatter};
 
 use super::{
-	DeclarationError, Position,
+	DeclarationError,
 	declaration::{FieldPath, RawDeclaration, Scope, validate},
 };
-use crate::model::{Declaration, RepoPath};
+use crate::model::{Declaration, Position, RepoPath};
 use scan::Located;
 
 /// Why a document's frontmatter could not be read or written. Line numbers
@@ -151,8 +151,8 @@ fn ambiguous(line: Option<usize>) -> String {
 
 /// `line N, column M: `field`: `, leaving out what is unknown.
 fn prefix(position: Option<&Position>, at: &str) -> String {
-	let mut prefix =
-		position.map_or_else(String::new, |position| format!("{position}: "));
+	let mut prefix = position
+		.map_or_else(String::new, |position| format!("{}: ", position.in_words()));
 	if !at.is_empty() {
 		prefix = format!("{prefix}`{at}`: ");
 	}
@@ -464,8 +464,8 @@ fn yaml_error(
 			.location()
 			.filter(|location| location.line() > 0)
 			.map(|location| Position {
-				line: to_usize(location.line()),
-				column: to_usize(location.column()),
+				line: location.line(),
+				column: location.column(),
 			});
 	let mut message = sanitize(&UserMessageFormatter.format_message(error));
 	let hint = match error {
@@ -489,7 +489,7 @@ fn yaml_error(
 			message = format!(
 				"YAML reads `{value}` as a number or a boolean, not as text; quote \
 				 it: use {}",
-				crate::config::quote(value)
+				crate::yaml::quote(value)
 			);
 		}
 		serde_saphyr::Error::SerdeInvalidType { expected, .. }
@@ -497,15 +497,7 @@ fn yaml_error(
 			if expected == crate::yaml::WHOLE_NUMBER =>
 		{
 			let written = position
-				.and_then(|position| {
-					crate::config::scalar_at(
-						text,
-						crate::config::Position {
-							line: u64::try_from(position.line).ok()?,
-							column: u64::try_from(position.column).ok()?,
-						},
-					)
-				})
+				.and_then(|position| crate::yaml::scalar_at(text, position))
 				.unwrap_or_default();
 			message = format!(
 				"`{written}` is not a whole number; use a whole number, such as \
@@ -519,12 +511,6 @@ fn yaml_error(
 		at: at.into_string(),
 		message,
 	}
-}
-
-/// A parser coordinate as a `usize`. Coordinates count positions in a string
-/// held in memory, so they always fit.
-fn to_usize(coordinate: u64) -> usize {
-	usize::try_from(coordinate).unwrap_or(usize::MAX)
 }
 
 /// Escapes control characters in a parser message, which may quote the

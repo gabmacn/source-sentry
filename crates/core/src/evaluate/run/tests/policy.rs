@@ -191,7 +191,7 @@ fn a_built_in_setting_is_located_at_its_projects_config() {
 	] {
 		let configs = ConfigSet::load_project(&snapshot, &path(start)).unwrap();
 		let zone = configs.time_zone();
-		assert_eq!(zone.origin, Origin::built_in(), "{start:?}");
+		assert_eq!(zone.origin, Origin::BuiltIn, "{start:?}");
 		let location = project_location(&configs, &zone.origin, "time-zone");
 		assert_eq!(location.file, path(config), "{start:?}");
 		assert_eq!(location.field.as_deref(), Some("time-zone"));

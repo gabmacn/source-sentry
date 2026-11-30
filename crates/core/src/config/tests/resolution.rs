@@ -1,11 +1,11 @@
 //! Resolution order, imports, the cut, rules, series, remote owners and
 //! origins.
 
-use super::{BASE, REPOSITORY, load};
+use super::{BASE, REPOSITORY, configured, load};
 use crate::config::{
-	ConfigSet, DirectorySettings, Origin, PathPattern, Position, Scope,
+	ConfigOrigin, ConfigSet, DirectorySettings, Origin, PathPattern, Scope,
 };
-use crate::model::{Fact, Lifecycle, Outcome, RepoPath, VersionKind};
+use crate::model::{Fact, Lifecycle, Outcome, Position, RepoPath, VersionKind};
 use crate::testing::path;
 
 /// The owners `settings` resolve to.
@@ -77,7 +77,7 @@ fn settings_resolve_in_the_full_order() {
 	assert_eq!(ignores(&elsewhere), ["repository-preset", "repository"]);
 
 	// The built-in defaults come first, and nothing overrode `include`.
-	assert_eq!(own.include.origin, Origin::built_in());
+	assert_eq!(own.include.origin, Origin::BuiltIn);
 	let include: Vec<&str> =
 		own.include.value.iter().map(PathPattern::as_str).collect();
 	assert_eq!(include, ["*.md", "*.txt", "*.pdf"]);
@@ -122,7 +122,7 @@ fn schedule_fields_inherit_one_by_one() {
 	let cadence = defaults.cadence.expect("the cadence is inherited");
 	let rule = cadence.value.as_ref().map(|cadence| cadence.rrule.as_str());
 	assert_eq!(rule, Some("FREQ=MONTHLY"));
-	assert_eq!(cadence.origin.file, Some(path(REPOSITORY)));
+	assert_eq!(cadence.origin.file(), Some(&path(REPOSITORY)));
 }
 
 /// `cadence: null` removes an inherited cadence and keeps the inherited grace,
@@ -140,7 +140,7 @@ fn cadence_null_removes_an_inherited_cadence() {
 	assert_eq!(defaults.grace.as_ref().map(|grace| grace.value), Some(5));
 	let cadence = defaults.cadence.expect("the removal is recorded");
 	assert_eq!(cadence.value, None);
-	assert_eq!(cadence.origin.file, Some(path("a/source-sentry.yaml")));
+	assert_eq!(cadence.origin.file(), Some(&path("a/source-sentry.yaml")));
 }
 
 #[test]
@@ -186,15 +186,15 @@ fn an_origin_names_the_import_chain_and_the_consuming_scope() {
 	assert_eq!(grace.value, 7);
 	assert_eq!(
 		grace.origin,
-		Origin {
-			file: Some(path(".source-sentry/presets/inner.yaml")),
+		Origin::Config(ConfigOrigin {
+			file: path(".source-sentry/presets/inner.yaml"),
 			position: Some(Position { line: 3, column: 3 }),
 			import_chain: vec![
 				path("docs/source-sentry.yaml"),
 				path(".source-sentry/presets/outer.yaml"),
 			],
 			scope: Scope::Directory(path("docs")),
-		}
+		})
 	);
 	assert_eq!(
 		grace.origin.to_string(),
@@ -285,7 +285,7 @@ fn rules_accumulate_with_every_contributor() {
 	assert_eq!(outcomes, [Outcome::Notice, Outcome::Fail, Outcome::Warn]);
 	let files: Vec<_> = production
 		.iter()
-		.map(|rule| rule.origin.file.clone().expect("a file adds the rule"))
+		.map(|rule| rule.origin.file().cloned().expect("a file adds the rule"))
 		.collect();
 	assert_eq!(
 		files,
@@ -295,7 +295,10 @@ fn rules_accumulate_with_every_contributor() {
 			path("docs/source-sentry.yaml"),
 		]
 	);
-	assert_eq!(production[1].origin.scope, Scope::Directory(path("docs")));
+	assert_eq!(
+		configured(&production[1].origin).scope,
+		Scope::Directory(path("docs"))
+	);
 	assert_eq!(production[0].value.facts, [Fact::Stale]);
 	// A sibling directory sees only the repository's rule.
 	assert_eq!(configs.settings(&path("src")).rules["production"].len(), 1);
@@ -420,11 +423,14 @@ fn remote_owners_resolve_after_the_repository_config() {
 	assert_eq!(legal.owner, "legal");
 	let owners = legal.defaults.owners.expect("owners are set");
 	assert_eq!(owners.value, ["legal"]);
-	assert_eq!(owners.origin.scope, Scope::Remote("legal".to_owned()));
+	assert_eq!(
+		configured(&owners.origin).scope,
+		Scope::Remote("legal".to_owned())
+	);
 	let classes = legal.defaults.classes.expect("classes are set");
 	assert_eq!(classes.value[0].as_str(), "privacy");
 	assert_eq!(
-		classes.origin.import_chain,
+		configured(&classes.origin).import_chain,
 		[path(".source-sentry/remotes/legal.yaml")]
 	);
 	assert_eq!(legal.defaults.grace.map(|grace| grace.value), Some(30));

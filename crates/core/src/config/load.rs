@@ -6,18 +6,21 @@ use std::sync::Arc;
 
 mod sharing;
 
-use super::error::{ConfigError, ConfigErrorKind, LoadError, Position};
+use super::error::{ConfigError, ConfigErrorKind, LoadError};
 use super::parse::{self, ConfigKind, Parsed};
-use super::pattern::quote;
 use super::resolve::{
-	BuiltIn, ClassDefinition, ContextDefinition, Origin, Resolved, Scope,
+	BuiltIn, ClassDefinition, ConfigOrigin, ContextDefinition, Origin, Resolved,
+	Scope,
 };
 use super::{
 	DEFAULT_CONTEXT, DEFAULT_TIME_ZONE, IMPLICIT_VERSION, MAX_EXPANDED_IMPORTS,
 	MAX_IMPORT_DEPTH,
 };
-use crate::model::{ClassName, RepoPath};
+use crate::model::{
+	ClassName, OWNER_NAME_RULE, Position, RepoPath, is_owner_name,
+};
 use crate::ports::{BackendError, Revision, Snapshot};
+use crate::yaml::quote;
 use crate::{
 	CONFIG_NAME, DIR_NAME, LOCKFILE_NAME, PRESETS_DIR_NAME, REMOTES_DIR_NAME,
 };
@@ -181,13 +184,21 @@ impl Files {
 		errors: &mut Vec<ConfigError>,
 	) -> Result<Self, BackendError> {
 		let mut read = |path: &RepoPath, kind| -> Result<_, BackendError> {
+			let name = path.file_name().unwrap_or_default();
 			if kind == ConfigKind::Paired
-				&& path.file_name().is_some_and(|name| name.contains('@'))
+				&& !file_stem(name, ".yaml").is_some_and(is_owner_name)
 			{
-				errors.push(ConfigError::new(path, ConfigErrorKind::InvalidName {
-					name: path.file_name().unwrap_or_default().to_owned(),
-					what: "remote owner name",
-				}).correct("Remote owner names cannot contain `@`; rename the paired config and its owner lockfile"));
+				let error = ConfigError::new(
+					path,
+					ConfigErrorKind::InvalidName {
+						name: name.to_owned(),
+						what: "remote owner name",
+					},
+				);
+				errors.push(error.correct(format!(
+					"Rename the paired config and its owner lockfile; owner names \
+					 {OWNER_NAME_RULE}"
+				)));
 				return Ok(None);
 			}
 			let bytes = snapshot.read(path)?;
@@ -813,13 +824,13 @@ fn check_paired_imports(remote: &Node, errors: &mut Vec<ConfigError>) {
 }
 
 /// The origin of a value that the repository config sets at `position`.
-fn repository_origin(file: &Parsed, position: super::Position) -> Origin {
-	Origin {
-		file: Some(file.path.clone()),
+fn repository_origin(file: &Parsed, position: Position) -> Origin {
+	Origin::Config(ConfigOrigin {
+		file: file.path.clone(),
 		position: Some(position),
 		import_chain: Vec::new(),
 		scope: Scope::Repository,
-	}
+	})
 }
 
 /// The repository's version, or the implicit one without a repository config.
@@ -834,7 +845,7 @@ fn version(repository: Option<&Parsed>) -> Resolved<u32> {
 		},
 		None => Resolved {
 			value: IMPLICIT_VERSION,
-			origin: Origin::built_in(),
+			origin: Origin::BuiltIn,
 		},
 	}
 }
@@ -850,7 +861,7 @@ fn time_zone(repository: Option<&Parsed>) -> Resolved<String> {
 		},
 		None => Resolved {
 			value: DEFAULT_TIME_ZONE.to_owned(),
-			origin: Origin::built_in(),
+			origin: Origin::BuiltIn,
 		},
 	}
 }

@@ -4,22 +4,21 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::error::Position;
 use super::load::{ConfigSet, Node};
 use super::parse::{AdapterMapping, Parsed};
 use super::pattern::{PathPattern, SeriesPattern};
 use super::{BUILT_IN_DOCUMENT_TYPES, DEFAULT_CONTEXT};
 use crate::adapters::Adapter;
 use crate::model::{
-	Cadence, ClassName, Context, Lifecycle, RepoPath, Rule, Schedule, VersionKind,
+	Cadence, ClassName, Context, Lifecycle, Position, RepoPath, Rule, Schedule,
+	VersionKind,
 };
 use crate::ports::Revision;
 
-/// The scope that consumes a setting.
+/// The config scope that consumes a setting. The built-in defaults are no
+/// config's scope; [`Origin::BuiltIn`] stands for them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
-	/// The built-in defaults, which apply everywhere.
-	BuiltIn,
 	/// The project config, which applies to the whole project.
 	Repository,
 	/// The directory config of this directory, which applies to the
@@ -33,7 +32,6 @@ pub enum Scope {
 impl fmt::Display for Scope {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::BuiltIn => formatter.write_str("the built-in defaults"),
 			Self::Repository => formatter.write_str("the project"),
 			Self::Directory(directory) => write!(formatter, "directory {directory}"),
 			Self::Remote(owner) => write!(formatter, "remote owner {owner}"),
@@ -41,14 +39,24 @@ impl fmt::Display for Scope {
 	}
 }
 
-/// Where a setting's value comes from.
+/// Where a setting's value comes from: the built-in defaults, or a config
+/// file.
 ///
 /// The snapshot it was read from is [`ConfigSet::revision`], which is the
 /// same for every origin of one set.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Origin {
-	/// The file that writes the value, or `None` for the built-in defaults.
-	pub file: Option<RepoPath>,
+pub enum Origin {
+	/// The built-in defaults, which no file writes.
+	BuiltIn,
+	/// A config or a preset that writes the value.
+	Config(ConfigOrigin),
+}
+
+/// Where in the configs a setting's value is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigOrigin {
+	/// The file that writes the value.
+	pub file: RepoPath,
 	/// Where in `file` the value is written.
 	pub position: Option<Position>,
 	/// When `file` is a preset: the config that imports it, then every preset
@@ -60,29 +68,37 @@ pub struct Origin {
 }
 
 impl Origin {
-	/// The origin of a built-in default.
+	/// The file that writes the value, or `None` for the built-in defaults.
 	#[must_use]
-	pub fn built_in() -> Self {
-		Self {
-			file: None,
-			position: None,
-			import_chain: Vec::new(),
-			scope: Scope::BuiltIn,
+	pub fn file(&self) -> Option<&RepoPath> {
+		match self {
+			Self::BuiltIn => None,
+			Self::Config(origin) => Some(&origin.file),
+		}
+	}
+
+	/// Where in its file the value is written, when it is known. Always
+	/// `None` for the built-in defaults.
+	#[must_use]
+	pub fn position(&self) -> Option<Position> {
+		match self {
+			Self::BuiltIn => None,
+			Self::Config(origin) => origin.position,
 		}
 	}
 }
 
 impl fmt::Display for Origin {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		let Some(file) = &self.file else {
+		let Self::Config(origin) = self else {
 			return formatter.write_str("the built-in defaults");
 		};
-		write!(formatter, "{file}")?;
-		if let Some(position) = self.position {
-			write!(formatter, ":{position}")?;
+		write!(formatter, "{}", origin.file)?;
+		if let Some(position) = origin.position {
+			write!(formatter, ":{}", position.compact())?;
 		}
-		if !self.import_chain.is_empty() {
-			let chain = self
+		if !origin.import_chain.is_empty() {
+			let chain = origin
 				.import_chain
 				.iter()
 				.map(ToString::to_string)
@@ -90,7 +106,7 @@ impl fmt::Display for Origin {
 				.join(" → ");
 			write!(formatter, ", imported through {chain}")?;
 		}
-		write!(formatter, ", for {}", self.scope)
+		write!(formatter, ", for {}", origin.scope)
 	}
 }
 
@@ -348,7 +364,7 @@ impl DirectorySettings {
 
 	/// The built-in defaults, before any config.
 	fn built_in(directory: &RepoPath, built_in: &BuiltIn) -> Self {
-		let origin = Origin::built_in();
+		let origin = Origin::BuiltIn;
 		Self {
 			directory: directory.clone(),
 			defaults: DocumentDefaults::default(),
@@ -535,12 +551,12 @@ struct Contribution<'a> {
 impl Contribution<'_> {
 	/// The origin of a value this contribution writes at `position`.
 	fn origin(&self, position: Position) -> Origin {
-		Origin {
-			file: Some(self.file.path.clone()),
+		Origin::Config(ConfigOrigin {
+			file: self.file.path.clone(),
 			position: Some(position),
 			import_chain: self.import_chain.to_vec(),
 			scope: self.scope.clone(),
-		}
+		})
 	}
 }
 
@@ -664,9 +680,8 @@ impl ConfigSet {
 			Scope::Repository => self.repository.as_ref(),
 			Scope::Directory(directory) => self.directories.get(directory),
 			Scope::Remote(owner) => self.remotes.get(owner),
-			Scope::BuiltIn => None,
 		}?;
-		let file = series.origin.file.as_ref()?;
+		let file = series.origin.file()?;
 		let parsed = std::iter::once(&node.file)
 			.chain(node.imports.iter().map(|import| &import.preset))
 			.find(|parsed| parsed.path == *file)?;
