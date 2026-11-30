@@ -1,11 +1,10 @@
 //! What is picked to take one answer together: documents, or the sources
 //! of the document on display, one at a time or a range at once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use source_sentry_core::mutate::{
-	Current, DocumentDiff, Expectation, Selection, SourceSpec,
-};
+use source_sentry_core::mutate::Selection;
+use source_sentry_core::review;
 
 use super::super::super::state::Key as Id;
 use super::{App, Cursor};
@@ -31,50 +30,6 @@ enum Range {
 		/// The sources picked before it started.
 		before: BTreeSet<usize>,
 	},
-}
-
-/// The comparison on display narrowed to the picked sources, by their
-/// places among those the document declares, for a review of them alone.
-/// Its expectations are those a write of that selection checks, taken from
-/// what was displayed: each current file of a picked source, and each
-/// former member of a picked pattern that no picked source still includes.
-pub(super) fn narrowed(
-	whole: &DocumentDiff,
-	picked: &BTreeSet<usize>,
-) -> DocumentDiff {
-	let sources: Vec<_> = picked
-		.iter()
-		.filter_map(|place| whole.sources.get(*place))
-		.cloned()
-		.collect();
-	let mut present = BTreeMap::new();
-	let mut removed = BTreeSet::new();
-	for entry in sources.iter().flat_map(|source| &source.entries) {
-		match &entry.current {
-			Current::Present { oid, .. } => {
-				present.insert(entry.path.clone(), oid.clone());
-			}
-			Current::Missing => {
-				removed.insert(entry.path.clone());
-			}
-		}
-	}
-	removed.retain(|path| !present.contains_key(path));
-	let mut expectations: Vec<Expectation> = removed
-		.into_iter()
-		.map(|path| Expectation::Absent { path })
-		.chain(
-			present
-				.into_iter()
-				.map(|(path, oid)| Expectation::Present { path, oid }),
-		)
-		.collect();
-	expectations.sort_by(|left, right| left.path().cmp(right.path()));
-	DocumentDiff {
-		document: whole.document.clone(),
-		sources,
-		expectations,
-	}
 }
 
 /// What is picked to take one answer together.
@@ -249,20 +204,6 @@ impl App<'_> {
 		if self.picks.sources.is_empty() {
 			return None;
 		}
-		Some(Selection::Declared(
-			self
-				.picks
-				.sources
-				.iter()
-				.filter_map(|index| compared.sources.get(*index))
-				.map(|source| {
-					if source.pattern {
-						SourceSpec::Pattern(source.declared.clone())
-					} else {
-						SourceSpec::Path(source.declared.clone())
-					}
-				})
-				.collect(),
-		))
+		Some(review::selection(compared, &self.picks.sources))
 	}
 }

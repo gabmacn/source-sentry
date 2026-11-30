@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::MutateError;
 use super::SourceSpec;
-use super::expectation::{self, Expectation};
+use super::expectation::Expectation;
 use super::repo::Repo;
 use crate::claims::{Attestation, Claim, ResolvedSource};
 use crate::model::{ObjectId, RepoPath, SourceDecl, resolve_rooted};
@@ -92,7 +92,7 @@ impl Observed {
 				}
 			}
 		}
-		expectation::describe(&present, &removed)
+		Expectation::describe(&present, &removed)
 	}
 }
 
@@ -106,18 +106,14 @@ pub(super) fn select<'c>(
 	claim: &'c Claim,
 	selection: &Selection,
 ) -> Result<Vec<&'c ResolvedSource>, MutateError> {
-	let names: Vec<(&str, Option<bool>)> = match selection {
+	let names: Vec<Name<'_>> = match selection {
 		Selection::All => return Ok(claim.sources.iter().collect()),
 		Selection::Sources(names) => {
-			names.iter().map(|name| (name.as_str(), None)).collect()
+			names.iter().map(|name| Name::Given(name)).collect()
 		}
-		Selection::Declared(sources) => sources
-			.iter()
-			.map(|source| match source {
-				SourceSpec::Path(path) => (path.as_str(), Some(false)),
-				SourceSpec::Pattern(pattern) => (pattern.as_str(), Some(true)),
-			})
-			.collect(),
+		Selection::Declared(sources) => {
+			sources.iter().map(Name::Declared).collect()
+		}
 	};
 	if names.is_empty() {
 		return Err(MutateError::NothingSelected {
@@ -125,17 +121,10 @@ pub(super) fn select<'c>(
 		});
 	}
 	let mut chosen = BTreeSet::new();
-	for (name, pattern) in names {
+	for name in names {
 		let mut found = false;
 		for source in &claim.sources {
-			let matches = pattern.map_or_else(
-				|| names_source(claim, source, name),
-				|pattern| {
-					declared(claim, source.index()) == name
-						&& matches!(source, ResolvedSource::Pattern(_)) == pattern
-				},
-			);
-			if matches {
+			if name.picks(claim, source) {
 				chosen.insert(source.index());
 				found = true;
 			}
@@ -143,7 +132,7 @@ pub(super) fn select<'c>(
 		if !found {
 			return Err(MutateError::UnknownSource {
 				document: claim.document.clone(),
-				selector: name.to_owned(),
+				selector: name.text().to_owned(),
 				declared: claim
 					.declaration
 					.sources
@@ -160,6 +149,43 @@ pub(super) fn select<'c>(
 			.filter(|source| chosen.contains(&source.index()))
 			.collect(),
 	)
+}
+
+/// One name of a [`Selection`], and how it picks a source.
+#[derive(Clone, Copy)]
+enum Name<'s> {
+	/// A name as a person gives it: a source's path or pattern exactly as
+	/// declared, or written with a leading `/`, its repository path or its
+	/// pattern resolved against the repository root. It picks a source of
+	/// either kind.
+	Given(&'s str),
+	/// A source's exact declared spelling, which picks a source of its kind
+	/// alone.
+	Declared(&'s SourceSpec),
+}
+
+impl Name<'_> {
+	/// The name as written.
+	fn text(&self) -> &str {
+		match self {
+			Self::Given(name) => name,
+			Self::Declared(SourceSpec::Path(name) | SourceSpec::Pattern(name)) => {
+				name
+			}
+		}
+	}
+
+	/// Whether the name picks `source` of `claim`.
+	fn picks(&self, claim: &Claim, source: &ResolvedSource) -> bool {
+		match self {
+			Self::Given(name) => names_source(claim, source, name),
+			Self::Declared(spec) => {
+				declared(claim, source.index()) == self.text()
+					&& matches!(source, ResolvedSource::Pattern(_))
+						== matches!(spec, SourceSpec::Pattern(_))
+			}
+		}
+	}
 }
 
 /// Whether `name` names `source` of `claim`.
@@ -273,3 +299,6 @@ fn observe_one(
 		state,
 	})
 }
+
+#[cfg(test)]
+mod tests;

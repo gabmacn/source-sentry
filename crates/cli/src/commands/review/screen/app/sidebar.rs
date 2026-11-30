@@ -94,7 +94,7 @@ impl App<'_> {
 			(Some(at), false) if at > 0 => at - 1,
 			(_, false) => {
 				self.sidebar.cursor = Cursor::Header(Field::Reviewer);
-				self.focus = Focus::Sidebar;
+				self.set_focus(Focus::Sidebar);
 				return;
 			}
 			_ => return,

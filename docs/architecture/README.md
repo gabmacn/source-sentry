@@ -15,7 +15,7 @@ For user-facing rules and conceptual rationale, see [`../how-it-works.md`](../ho
 | [`claims-and-series.md`](claims-and-series.md) | Snapshot discovery, lockfile authority, double-claim checks, dependency graphs and cycle detection, unclaimed scanning, and versioned series. | `crates/core/src/claims/` |
 | [`evaluation.md`](evaluation.md) | Batched canonical hashing, first-parent history walks, suffix-minimum clocks, rename provenance, RFC 5545 recurrences, rereads, series cadences, and cross-project narrowing. | `crates/core/src/evaluate/`, `crates/core/src/schedule.rs`, `crates/core/src/schedule/` |
 | [`policy-and-reporting.md`](policy-and-reporting.md) | Independent facts, context selection and judgment, gate exit codes, inverse impact queries, and project-rebased JSON reports. | `crates/core/src/{policy,impact,report}/` |
-| [`mutations.md`](mutations.md) | Pure mutation planners, optimistic concurrency (`WritePlan`), round-trip and overlay verification, expectations, seals, tombstones, relocations, and renames. | `crates/core/src/mutate/` |
+| [`mutations.md`](mutations.md) | Pure mutation planners, optimistic concurrency (`WritePlan`), round-trip and overlay verification, expectations, seals, tombstones, relocations, renames, and the rules of interactive review. | `crates/core/src/mutate/`, `crates/core/src/review.rs`, `crates/core/src/review/` |
 | [`git-backend.md`](git-backend.md) | Hybrid `git2` and `git` CLI architecture, snapshots, canonicalization (LFS, clean filters, CRLF-in-index, symlink placeholders), SHA-1/SHA-256, and atomic `apply`. | `crates/git/src/` |
 | [`cli-and-review.md`](cli-and-review.md) | Argument parsing, `-C` workspace path resolution, confirmation flow, exit codes, exhaustive error rendering, and interactive `review` (line mode and full-screen TUI). | `crates/cli/src/` |
 
@@ -79,7 +79,8 @@ The pipeline above is the order of work. The order of dependencies between the c
 6. `evaluate`;
 7. `impact`;
 8. `mutate`;
-9. `report`.
+9. `report`;
+10. `review`, which reads evaluations and comparisons and plans through `mutate`, and which no other module uses.
 
 A module uses only modules below it, through `use crate::...` paths and doc links alike. When a module needs a type from a module above it, the type belongs lower: this is why `Position`, `SourceGlob`, `directory` and the owner-name rule live in `model`, why `quote` and `scalar_at` live in `yaml`, and why recurrence validation lives in `schedule` rather than in `evaluate::schedule`. Tests follow the same order, so a test that needs discovery lives with `claims`, not with `config`.
 

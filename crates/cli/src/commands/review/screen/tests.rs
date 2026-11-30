@@ -414,16 +414,16 @@ fn the_focus_moves_between_the_documents_and_their_sources() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	assert_eq!(
-		(app.focus, app.sidebar.cursor),
+		(app.focus(), app.sidebar.cursor),
 		(Focus::Sidebar, Cursor::Open(0))
 	);
 	press(&mut app, &[Key::Tab]);
 	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	press(&mut app, &[Key::Right]);
-	assert_eq!(app.focus, Focus::Title, "no changed source: its name");
+	assert_eq!(app.focus(), Focus::Title, "no changed source: its name");
 	press(&mut app, &[Key::Left, Key::BackTab, Key::Enter]);
 	assert_eq!(
-		(app.focus, app.sidebar.cursor, app.file),
+		(app.focus(), app.sidebar.cursor, app.file),
 		(Focus::Sources, Cursor::Open(0), 0)
 	);
 
@@ -451,11 +451,14 @@ fn the_focus_moves_between_the_documents_and_their_sources() {
 	};
 	assert!(path.ends_with("a.rs"));
 	press(&mut app, &[Key::Escape]);
-	assert_eq!((app.overlay().is_none(), app.focus), (true, Focus::Sources));
+	assert_eq!(
+		(app.overlay().is_none(), app.focus()),
+		(true, Focus::Sources)
+	);
 	press(&mut app, &[Key::Char('y'), Key::Escape]);
-	assert_eq!((app.held(), app.focus), (None, Focus::Sources));
+	assert_eq!((app.held(), app.focus()), (None, Focus::Sources));
 	press(&mut app, &[Key::Left]);
-	assert_eq!(app.focus, Focus::Sidebar);
+	assert_eq!(app.focus(), Focus::Sidebar);
 }
 
 /// The label of the other documents is a row of its own: Enter on it opens
@@ -515,16 +518,16 @@ fn a_click_does_what_the_matching_key_does() {
 	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
 	assert_eq!(
-		(app.sidebar.cursor, app.focus),
+		(app.sidebar.cursor, app.focus()),
 		(Cursor::Open(0), Focus::Sidebar)
 	);
 
 	press(&mut app, &[Key::Char('y')]);
 	app.click(Target::Row(Cursor::Open(0))).unwrap();
-	assert_eq!((app.held(), app.focus), (None, Focus::Sources));
+	assert_eq!((app.held(), app.focus()), (None, Focus::Sources));
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
 	app.click(Target::Source(1)).unwrap();
-	assert_eq!((app.file, app.focus), (1, Focus::Sources));
+	assert_eq!((app.file, app.focus()), (1, Focus::Sources));
 	app.click(Target::Source(1)).unwrap();
 	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 
@@ -544,7 +547,7 @@ fn a_click_does_what_the_matching_key_does() {
 	assert!(app.overlay().is_some());
 	app.click(Target::Outside).unwrap();
 	assert!(app.overlay().is_none());
-	assert_eq!(app.focus, Focus::Sources, "only the box closed");
+	assert_eq!(app.focus(), Focus::Sources, "only the box closed");
 	app.click(Target::Source(1)).unwrap();
 	assert!(matches!(app.overlay(), Some(Overlay::Path(_))));
 	show(&mut app, 120, 30);
@@ -686,7 +689,7 @@ fn a_key_the_screen_does_not_use_withdraws_a_held_answer() {
 	assert_eq!(app.notice, notice);
 	press(&mut app, &[Key::Char('y'), Key::Other]);
 	assert_eq!(
-		(app.held(), app.sidebar.cursor, app.focus),
+		(app.held(), app.sidebar.cursor, app.focus()),
 		(None, Cursor::Open(0), Focus::Sidebar)
 	);
 	for opens in [Key::Char('?'), Key::Char('a')] {
@@ -1050,7 +1053,7 @@ fn picked_sources_limit_a_review_to_them() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Right, Key::Down, Key::Char(' ')]);
-	assert_eq!((app.focus, app.file), (Focus::Sources, 1));
+	assert_eq!((app.focus(), app.file), (Focus::Sources, 1));
 	assert_eq!(app.picks.sources.len(), 1);
 	assert!(shows(
 		&drawn(&mut app, 210, 44),
@@ -1081,22 +1084,22 @@ fn the_name_of_the_document_is_shown_whole_on_request() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Right, Key::Up]);
-	assert_eq!(app.focus, Focus::Title);
+	assert_eq!(app.focus(), Focus::Title);
 	press(&mut app, &[Key::Enter]);
 	let Some(Overlay::Name(name)) = app.overlay() else {
 		panic!("expected the whole name");
 	};
 	assert!(name.ends_with("a.md"));
 	press(&mut app, &[Key::Escape, Key::Down]);
-	assert_eq!(app.focus, Focus::Sources);
+	assert_eq!(app.focus(), Focus::Sources);
 
 	press(&mut app, &[Key::Left, Key::Down, Key::Right]);
 	assert_eq!(
-		(app.sidebar.cursor, app.focus),
+		(app.sidebar.cursor, app.focus()),
 		(Cursor::Open(1), Focus::Title)
 	);
 	press(&mut app, &[Key::Escape]);
-	assert_eq!(app.focus, Focus::Sidebar);
+	assert_eq!(app.focus(), Focus::Sidebar);
 
 	show(&mut app, 120, 30);
 	let title = app
@@ -1370,7 +1373,7 @@ fn every_source_is_listed_changed_or_not() {
 	assert_eq!(app.overlay(), Some(&Overlay::Sources(last)));
 	app.click(Target::Listed(last)).unwrap();
 	assert_eq!(
-		(app.overlay().is_none(), app.focus, app.file),
+		(app.overlay().is_none(), app.focus(), app.file),
 		(true, Focus::Sources, 2)
 	);
 
@@ -1598,7 +1601,7 @@ fn keys_and_buttons_keep_to_what_is_selected() {
 	);
 	// On its name: nothing to pick, and no history.
 	press(&mut app, &[Key::Up]);
-	assert_eq!(app.focus, Focus::Title);
+	assert_eq!(app.focus(), Focus::Title);
 	assert_eq!(
 		last(&mut app),
 		"  ?  keys   q  quit   u  undo   v  document   s  sources   Enter  whole name   o  others"

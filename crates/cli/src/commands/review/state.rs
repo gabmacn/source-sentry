@@ -1,14 +1,15 @@
-//! Fresh evaluations, dependency ordering, and answered-document checkpoints.
+//! Fresh evaluations, and the review rules' reading of them. The rules
+//! themselves, from dependency ordering to answered-document checkpoints,
+//! live in [`source_sentry_core::review`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use source_sentry_core::claims::Inventory;
-use source_sentry_core::evaluate::{DocumentState, SourceReport, check};
-use source_sentry_core::model::{
-	DocumentId, Fact, ObjectId, Outcome, RepoPath,
-};
+use source_sentry_core::evaluate::check;
+use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
 use source_sentry_core::policy::Threshold;
+use source_sentry_core::review::{self, Checkpoint};
 use source_sentry_git::WorkingTreeSnapshot;
 
 use crate::exit::{self, Failure};
@@ -16,31 +17,17 @@ use crate::workspace::{Workspace, load_project};
 use source_sentry_core::config::{project_of, project_roots};
 use source_sentry_core::ports::Snapshot;
 
-/// A document identity qualified by its owning project.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Key {
-	/// The document's path or remote identity.
-	pub(super) document: DocumentId,
-	/// Its project root in the repository.
-	pub(super) project: RepoPath,
+pub(super) use source_sentry_core::review::{Key, Stamp};
+
+/// Shows a document identity as the session names it.
+pub(super) trait Named {
+	/// Displays a remote project's name when needed to disambiguate
+	/// identities.
+	fn display(&self, workspace: &Workspace) -> String;
 }
 
-impl Key {
-	/// Qualifies a local path by ownership and a remote identity by selection.
-	pub(super) fn new(
-		document: DocumentId,
-		roots: &BTreeSet<RepoPath>,
-		selected: &RepoPath,
-	) -> Self {
-		let project = match &document {
-			DocumentId::Local(path) => project_of(roots, path),
-			DocumentId::Remote(_) => project_of(roots, selected),
-		};
-		Self { document, project }
-	}
-
-	/// Displays a remote project's name when needed to disambiguate identities.
-	pub(super) fn display(&self, workspace: &Workspace) -> String {
+impl Named for Key {
+	fn display(&self, workspace: &Workspace) -> String {
 		let shown = workspace.display_document(&self.document);
 		if matches!(self.document, DocumentId::Remote(_)) && !self.project.is_root()
 		{
@@ -54,115 +41,33 @@ impl Key {
 	}
 }
 
-/// Allows ordinary document I/O to use the underlying identity explicitly.
-impl std::ops::Deref for Key {
-	type Target = DocumentId;
-	fn deref(&self) -> &DocumentId {
-		&self.document
-	}
-}
-
-/// The current canonical states of every source, including pattern removals.
-type Sources = BTreeMap<RepoPath, Option<ObjectId>>;
-
-/// Evidence relevant to whether an answered document needs another review.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Stamp {
-	/// Direct source contents and membership.
-	pub(super) sources: Sources,
-	/// Direct upstream documents that still require review.
-	pub(super) upstreams: Vec<RepoPath>,
-}
-
-/// A live document in a completed, valid evaluation.
+/// A live document in a completed, valid evaluation: what the review rules
+/// make of it, and its facts as people read them.
 pub(super) struct Document {
-	/// Its outcome in the selected context.
-	outcome: Outcome,
-	/// Whether its facts require review, independently of the outcome.
-	pub(super) pending: bool,
-	/// Whether it is due, for a change or for its reread, or one of its
-	/// upstream documents is: a pending document that is not due can wait
-	/// for its review day.
-	pub(super) due: bool,
-	/// Whether its reread is due, and whether it is all the document is
-	/// pending for.
-	pub(super) reread: Reread,
+	/// What the review rules make of it.
+	rules: review::Document,
 	/// Its current facts as people read them, for the prompt and closing
 	/// summary: `stale (review by 2026-11-20)`.
 	pub(super) facts: String,
-	/// The evidence for suppressing unchanged repeat questions.
-	pub(super) stamp: Stamp,
-	/// Each source file as the evaluation found it: its state, and when it
-	/// came to differ from its review.
-	pub(super) reports: Vec<SourceReport>,
-	/// Every transitive upstream, used to order equal outcomes.
-	ancestors: BTreeSet<Key>,
 }
 
-impl Document {
-	/// Its outcome in the selected context.
-	pub(super) fn outcome(&self) -> Outcome {
-		self.outcome
+/// Reads the rules' fields of a document directly: `document.pending`.
+impl std::ops::Deref for Document {
+	type Target = review::Document;
+	fn deref(&self) -> &review::Document {
+		&self.rules
 	}
 }
 
-/// How a document's reread figures in its review.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reread {
-	/// Its reread is not due.
-	NotDue,
-	/// Its reread is due, or overdue, beside other work.
-	Due,
-	/// Its reread is due, or overdue, and it is all the document is pending
-	/// for. An answer given to every document at once never records it.
-	Only,
-}
-
-impl Reread {
-	/// Whether the reread is due, alone or beside other work.
-	pub(super) fn is_due(self) -> bool {
-		self != Self::NotDue
+impl AsRef<review::Document> for Document {
+	fn as_ref(&self) -> &review::Document {
+		&self.rules
 	}
 }
 
-/// Whether a fact requires review.
-fn is_pending(fact: Fact) -> bool {
-	matches!(
-		fact,
-		Fact::Stale
-			| Fact::Due
-			| Fact::Overdue
-			| Fact::RereadDue
-			| Fact::RereadOverdue
-			| Fact::Unattested
-			| Fact::UpstreamStale
-			| Fact::UpstreamDue
-	)
-}
-
-/// Whether a fact makes a document due: for a change, for its reread, or
-/// through an upstream document.
-fn is_due(fact: Fact) -> bool {
-	matches!(
-		fact,
-		Fact::Due
-			| Fact::Overdue
-			| Fact::RereadDue
-			| Fact::RereadOverdue
-			| Fact::UpstreamDue
-	)
-}
-
-/// How the reread figures among `facts`.
-fn reread(facts: &BTreeSet<Fact>) -> Reread {
-	let rereads =
-		|fact: Fact| matches!(fact, Fact::RereadDue | Fact::RereadOverdue);
-	if !facts.iter().any(|&fact| rereads(fact)) {
-		Reread::NotDue
-	} else if facts.iter().all(|&fact| rereads(fact) || !is_pending(fact)) {
-		Reread::Only
-	} else {
-		Reread::Due
+impl AsMut<review::Document> for Document {
+	fn as_mut(&mut self) -> &mut review::Document {
+		&mut self.rules
 	}
 }
 
@@ -226,21 +131,7 @@ impl State {
 			state.contexts.extend(one.contexts);
 			state.inventories.extend(one.inventories);
 		}
-		let edges: BTreeMap<_, _> = state
-			.documents
-			.iter()
-			.map(|(key, document)| (key.clone(), document.ancestors.clone()))
-			.collect();
-		for document in state.documents.values_mut() {
-			let mut visit: Vec<_> = document.ancestors.iter().cloned().collect();
-			while let Some(next) = visit.pop() {
-				for upstream in edges.get(&next).into_iter().flatten() {
-					if document.ancestors.insert(upstream.clone()) {
-						visit.push(upstream.clone());
-					}
-				}
-			}
-		}
+		review::close(&mut state.documents);
 		Ok((state, snapshot))
 	}
 
@@ -264,64 +155,31 @@ impl State {
 		)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 		valid(workspace, &evaluation)?;
-		let mut documents = BTreeMap::new();
-		for subject in &evaluation.subjects {
-			let Some(document) = subject.document() else {
-				continue;
-			};
-			let DocumentState::Live(live) = &document.state else {
-				continue;
-			};
-			let outcome = subject.outcome().ok_or_else(|| {
-				Failure::new(
-					exit::CONFIGURATION,
-					format!(
-						"cannot judge `{}` under context `{context}`",
-						workspace.display_document(&document.document)
-					),
-				)
-			})?;
-			let mut ancestors = BTreeSet::new();
-			let mut visit = vec![document.document.clone()];
-			while let Some(next) = visit.pop() {
-				for path in inventory.upstreams_of(&next) {
-					let upstream = DocumentId::Local(path.clone());
-					if ancestors.insert(upstream.clone()) {
-						visit.push(upstream);
-					}
-				}
-			}
-			documents.insert(
-				Key::new(
-					document.document.clone(),
-					configs.projects(),
-					configs.project(),
+		let live = review::live(
+			&evaluation,
+			&inventory,
+			configs.projects(),
+			configs.project(),
+		)
+		.map_err(|unjudged| {
+			Failure::new(
+				exit::CONFIGURATION,
+				format!(
+					"cannot judge `{}` under context `{context}`",
+					workspace.display_document(&unjudged.document)
 				),
-				Document {
-					outcome,
-					reports: live.sources.clone(),
-					pending: subject.facts.iter().copied().any(is_pending),
-					due: subject.facts.iter().copied().any(is_due),
-					reread: reread(&subject.facts),
-					facts: crate::describe::facts(subject, evaluation.at),
-					stamp: Stamp {
-						sources: live
-							.sources
-							.iter()
-							.map(|source| (source.path.clone(), source.current.clone()))
-							.collect(),
-						upstreams: live.stale_upstreams.clone(),
-					},
-					ancestors: ancestors
-						.into_iter()
-						.chain(live.stale_upstreams.iter().cloned().map(DocumentId::Local))
-						.map(|document| {
-							Key::new(document, configs.projects(), configs.project())
-						})
-						.collect(),
-				},
-			);
-		}
+			)
+		})?;
+		let documents = live
+			.into_iter()
+			.map(|live| {
+				let document = Document {
+					rules: live.document,
+					facts: crate::describe::facts(live.subject, evaluation.at),
+				};
+				(live.key, document)
+			})
+			.collect();
 		Ok(Self {
 			fallbacks: fallback.then(|| project.clone()).into_iter().collect(),
 			documents,
@@ -344,92 +202,25 @@ impl State {
 
 	/// How many of `queue`'s documents have each outcome, worst first.
 	pub(super) fn outcomes(&self, queue: &[Key]) -> Vec<(Outcome, usize)> {
-		let mut counts = BTreeMap::new();
-		for id in queue {
-			if let Some(document) = self.documents.get(id) {
-				*counts.entry(document.outcome).or_insert(0_usize) += 1;
-			}
-		}
-		counts.into_iter().rev().collect()
+		review::outcomes(&self.documents, queue)
 	}
 
-	/// Orders eligible documents by decreasing outcome, then topologically
-	/// within each outcome, taking the first available path at each step.
-	/// A pending document that is not due is eligible only when `later`
-	/// says so, or when it was selected by name.
+	/// Orders eligible documents as [`review::queue`] does. A pending
+	/// document that is not due is eligible only when `later` says so, or
+	/// when it was selected by name.
 	pub(super) fn queue(
 		&self,
 		selected: &BTreeSet<Key>,
 		answered: &BTreeMap<Key, Checkpoint>,
 		later: bool,
 	) -> Result<Vec<Key>, Failure> {
-		let mut rest: BTreeSet<_> = self
-			.documents
-			.iter()
-			.filter(|(id, document)| {
-				document.pending
-					&& (document.due || later || selected.contains(*id))
-					&& (selected.is_empty() || selected.contains(*id))
-					&& !answered
-						.get(*id)
-						.is_some_and(|answer| answer.suppresses(document))
-			})
-			.map(|(id, _)| id.clone())
-			.collect();
-		let mut queue = Vec::new();
-		while !rest.is_empty() {
-			let worst = rest.iter().map(|id| self.documents[id].outcome).max();
-			let next = rest.iter().find(|id| {
-				let document = &self.documents[*id];
-				Some(document.outcome) == worst
-					&& !document.ancestors.iter().any(|upstream| {
-						rest.contains(upstream)
-							&& Some(self.documents[upstream].outcome) == worst
-					})
-			});
-			let Some(next) = next.cloned() else {
-				return Err(Failure::new(
-					exit::CONFIGURATION,
-					"cannot order the review queue: document dependencies contain a cycle",
-				));
-			};
-			rest.remove(&next);
-			queue.push(next);
-		}
-		Ok(queue)
+		review::queue(&self.documents, selected, answered, later).map_err(|_| {
+			Failure::new(
+				exit::CONFIGURATION,
+				"cannot order the review queue: document dependencies contain a cycle",
+			)
+		})
 	}
-}
-
-/// Why a document's unchanged state must not be presented again.
-#[derive(Clone)]
-pub(super) enum Checkpoint {
-	/// `n` suppresses another question until a direct source changes.
-	Skipped(Stamp),
-	/// An attestation suppresses its resulting state, even if still pending.
-	Reviewed(Stamp),
-}
-
-impl Checkpoint {
-	/// Whether another prompt would repeat the answer without new evidence.
-	fn suppresses(&self, document: &Document) -> bool {
-		match self {
-			Self::Skipped(stamp) => stamp.sources == document.stamp.sources,
-			Self::Reviewed(stamp) => stamp == &document.stamp,
-		}
-	}
-}
-
-/// The source paths whose contents or membership differ between checkpoints.
-pub(super) fn changed_sources(
-	old: &Sources,
-	new: &Sources,
-) -> BTreeSet<RepoPath> {
-	old
-		.keys()
-		.chain(new.keys())
-		.filter(|path| old.get(*path) != new.get(*path))
-		.cloned()
-		.collect()
 }
 
 /// Refuses fatal diagnostics before a project contributes to the review queue.

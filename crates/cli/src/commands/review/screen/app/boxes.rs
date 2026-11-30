@@ -9,7 +9,7 @@ use source_sentry_core::ports::History as _;
 use source_sentry_git::PathCommit;
 
 use super::super::super::Batch;
-use super::super::super::state::Key as Id;
+use super::super::super::state::{Key as Id, Named as _};
 use super::{App, Cursor, Field, Flow, Focus, Key};
 use crate::describe;
 use crate::exit::Failure;
@@ -403,7 +403,7 @@ impl App<'_> {
 	/// reported, and ends nothing.
 	pub(super) fn show_history(&mut self) {
 		// A history is that of a source: elsewhere the key only says so.
-		if self.focus != Focus::Sources {
+		if self.focus() != Focus::Sources {
 			let files = self.shown.as_ref().map_or(0, |shown| shown.files().len());
 			let on_document =
 				matches!(self.sidebar.cursor, Cursor::Open(_) | Cursor::Other(_));

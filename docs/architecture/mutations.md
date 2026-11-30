@@ -4,6 +4,8 @@
 
 Every mutation function in `crates/core` is a **pure planner**: it reads a `Snapshot` (plus `History` for `diff` and `rename`) and an `Inventory`, validates preconditions, computes any target file bytes in memory, verifies planned writes, and returns `Planned<Summary> { plan: WritePlan, summary }`. Nothing touches disk until `GitRepository::apply` executes the plan.
 
+`crates/core/src/review.rs` and `crates/core/src/review/` hold the rules of interactive review, which decide what a `review` session presents and records through `attest`; see [Interactive review rules](#interactive-review-rules-review). The prompts, keys and screens stay in the CLI ([`cli-and-review.md`](cli-and-review.md#interactive-review-architecture)).
+
 For user-facing mutation rules and confirmation semantics, see [`../how-it-works.md`](../how-it-works.md#what-changes-files). For how `WritePlan`s are executed atomically on disk, see [`git-backend.md`](git-backend.md#atomic-writeplan-execution).
 
 ## Module map
@@ -15,8 +17,8 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`, and `Frontmatter`, whose `Carried` edit keeps the former path of frontmatter that travelled with its file): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches each write's `Precondition` (absent, or present with its expected OID and `BytesHash`), and emits `WritePlan`. |
 | `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
 | `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`, each message written once against a `RenderContext` (`error/context.rs`) that decides how paths and suggested commands are shown. |
-| `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `describe`, `compare`). |
-| `crates/core/src/mutate/select.rs` | Shared source selection and observation (`Selection`, `Observed`, `SourceState`, `select`, `observe`) used by both `diff` and `attest`. |
+| `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `Expectation::describe`, `compare`). |
+| `crates/core/src/mutate/select.rs` | Shared source selection and observation (`Selection`, `Observed`, `SourceState`, `select`, `observe`) used by both `diff` and `attest`. Each selected name is a `Name`: given by a person, matching a source of either kind by its declared or rooted spelling, or declared, matching its exact spelling and kind alone. |
 | `crates/core/src/mutate/diff.rs` | Read-only comparison of selected sources against attested baselines (`DocumentDiff`, `SourceDiff`, `EntryDiff`, `Baseline`, `Current`, `diff`). |
 | `crates/core/src/mutate/attest.rs` | Records per-source reviews, explicit `--reread` claims, and one-time living-series completion (`attest`, `AttestRequest`, `AttestSummary`). |
 | `crates/core/src/mutate/seal.rs` | Explicitly seals a local lockfile document into an immutable record (`seal`, `SealRequest`, `SealSummary`). |
@@ -88,7 +90,7 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 ### `diff` and `attest` (shared selection and expectations)
 
 - Both `diff` and `attest` share `select::observe`, ensuring identical `--source` selection semantics and identical expectation lists.
-- Expectations format as `<path>@<oid>` (`Expectation::Present`) or `<path>@absent` (`Expectation::Absent`) and parse via `rsplit_once('@')` so paths containing `@` remain valid. When a file disappears from one pattern yet remains present in another selected source, `expectation::describe` emits `Present`.
+- Expectations format as `<path>@<oid>` (`Expectation::Present`) or `<path>@absent` (`Expectation::Absent`) and parse via `rsplit_once('@')` so paths containing `@` remain valid. When a file disappears from one pattern yet remains present in another selected source, `Expectation::describe` emits `Present`.
 - `attest` checks supplied expectations strictly (`Mismatch::{Unexpected, Differs, Repeated}`). Without `--expect`, it binds the current working-tree selection and reports the bound expectations in `AttestSummary`.
 - Pattern sources carry their own `reviewed` timestamp alongside per-member reviews so removing a pattern's last file can be acknowledged without falsely setting whole-document `declaration.reviewed` (which only `--reread` updates). Unrecorded empty patterns are refused (`EmptyPattern`).
 - **Living-series completion (`attest::completes`):** Set once (`declaration.completed = Some(review)`) and never recomputed when a local member of a `Lifecycle::Living` series has all sources resolved and every unselected source is fresh.
@@ -119,6 +121,21 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 ### `migrate`
 
 Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future unknown schemas produce `UnknownSchema` rather than parse errors; validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`. An owner lockfile whose name breaks `model::is_owner_name` is refused with `InvalidOwnerName` before it is read, as discovery refuses it, rather than reported current.
+
+## Interactive review rules (`review`)
+
+`crates/core/src/review/` holds the rules that a `review` session applies, so that the CLI's line mode and full screen, and any other frontend, share one implementation. It performs no I/O: it reads evaluations, comparisons and a `Snapshot`, and its only change to the repository is a `WritePlan` that the frontend applies.
+
+| File | Responsibility |
+|---|---|
+| `crates/core/src/review.rs` | Module documentation and the public facade. |
+| `crates/core/src/review/queue.rs` | Which live documents a session presents and in what order: `Key` (a document qualified by its project), `live` (each live document of one project's evaluation: outcome, `pending`, `due`, `Reread`, the `Stamp` of its evidence, and its ancestors), `close` (ancestors across projects), `queue` (worst outcome first, then upstream before downstream within an outcome, then by `Key`; `Cycle` when no order exists), `outcomes`, `Checkpoint::{Skipped, Reviewed}` suppression, and `changed_sources`. |
+| `crates/core/src/review/answer.rs` | What an answer records: `yes_rereads` (a plain yes rereads when the reread is due and no compared source changed), `records_reread` (a document without sources always records a reread), `reread_only` and `RereadOnly::{Due, NoSources}`, `takes` (which documents an answer given to several at once records), and the checkpoint rules `Checkpoint::reviewed` (bound to the review's expectations, not to a later reading) and `Checkpoint::stands`. |
+| `crates/core/src/review/partial.rs` | A review of some sources alone: `selection` names the picked sources by their declared spelling and kind, and `narrowed` restricts the displayed comparison to them, deriving its expectations through `Expectation::describe` exactly as `diff` of that selection would. |
+| `crates/core/src/review/undo.rs` | Taking an answer back: `Restore::capture` keeps each written file's contents before and after, `Restore::then` joins the writes of an answer given to several documents and marks files changed in between as interleaved, and `Restore::plan` builds the restoring `WritePlan`, refusing (`Unrestorable::Changed`) a file that is no longer as the answer left it, that the answer created, or that has no canonical oid. |
+
+- **What the frontend keeps.** Facts as people read them, the reasons shown when a document returns, the confirmation of an answer given to every document (`Batch`), the closing summary, and applying plans (including mapping `ApplyError::Stale` to a refusal) stay in the CLI.
+- **The two bulk re-checks.** Before each write of an answer given to several documents, the line mode records a document only while it is still in the queue (`queue`), and the full screen only while it still takes the answer (`takes`). Both rules live here; each mode calls its own.
 
 ## Design rationale
 

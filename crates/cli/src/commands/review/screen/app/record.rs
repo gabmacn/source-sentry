@@ -5,10 +5,10 @@ use std::fmt::Write as _;
 
 use source_sentry_core::model::DocumentId;
 use source_sentry_core::mutate::{DocumentDiff, Selection};
+use source_sentry_core::review;
 
 use super::super::super::session::{CHANGED, Undone, Written};
-use super::super::super::state::Key as Id;
-use super::picks::narrowed;
+use super::super::super::state::{Key as Id, Named as _};
 use super::{App, Cursor, Flow, Mode, Overlay};
 use crate::describe;
 use crate::exit::Failure;
@@ -58,7 +58,7 @@ impl App<'_> {
 				};
 				// The cursor goes to what returned, so that it is in sight.
 				if let Some((id, _)) = reviews.first() {
-					self.focus(id);
+					self.return_to(id);
 				}
 				said
 			}
@@ -106,8 +106,16 @@ impl App<'_> {
 			// A document without sources takes no other review, so its
 			// question names the reread it records.
 			let rereads = self.picks.sources.is_empty()
-				&& (compared.sources.is_empty()
-					|| self.session.yes_rereads(&shown.id, compared));
+				&& review::reread_only(
+					self
+						.session
+						.state
+						.documents
+						.get(&shown.id)
+						.map(AsRef::as_ref),
+					compared,
+				)
+				.is_some();
 			self.mode = Mode::Held(reread || rereads);
 		}
 	}
@@ -128,7 +136,7 @@ impl App<'_> {
 		let selection = self.selection();
 		let compared = match &selection {
 			None => whole,
-			Some(_) => narrowed(&whole, &self.picks.sources),
+			Some(_) => review::narrowed(&whole, &self.picks.sources),
 		};
 		let covered = selection.as_ref().map(|_| self.picks.sources.len());
 		let written = self.session.write_selected(
@@ -141,7 +149,7 @@ impl App<'_> {
 		match written {
 			Written::Changed => {
 				self.rebuild()?;
-				self.focus(&id);
+				self.return_to(&id);
 				self.notice = Some(CHANGED.to_owned());
 			}
 			Written::Recorded(reread) => {
@@ -179,7 +187,7 @@ impl App<'_> {
 				};
 				self.select(next);
 			}
-			_ => self.focus(id),
+			_ => self.return_to(id),
 		}
 	}
 
@@ -252,17 +260,11 @@ impl App<'_> {
 	/// The confirmation lists what this takes, and the batch records what it
 	/// still takes when its turn comes.
 	fn takes(&self, id: &Id, compared: &DocumentDiff, reread: bool) -> bool {
-		self
-			.session
-			.state
-			.documents
-			.get(id)
-			.is_some_and(|document| {
-				reread
-					|| (document.pending
-						&& !compared.sources.is_empty()
-						&& !self.session.yes_rereads(id, compared))
-			})
+		review::takes(
+			self.session.state.documents.get(id).map(AsRef::as_ref),
+			compared,
+			reread,
+		)
 	}
 
 	/// Records every confirmed comparison, each with whether it records a
@@ -367,7 +369,7 @@ impl App<'_> {
 		self.cache.clear();
 		self.rebuild()?;
 		if let Some(id) = self.shown.as_ref().map(|shown| shown.id.clone()) {
-			self.focus(&id);
+			self.return_to(&id);
 		}
 		if let Err(failure) = result {
 			self.notice = Some(failure.message);

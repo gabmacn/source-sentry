@@ -153,27 +153,30 @@ impl FromStr for Expectation {
 	}
 }
 
-/// The expectations that describe a selection: each current file, and each
-/// former pattern member that no current source includes, sorted by path.
-pub(super) fn describe(
-	present: &BTreeMap<RepoPath, ObjectId>,
-	removed: &BTreeSet<RepoPath>,
-) -> Vec<Expectation> {
-	let mut expectations: Vec<Expectation> = present
-		.iter()
-		.map(|(path, oid)| Expectation::Present {
-			path: path.clone(),
-			oid: oid.clone(),
-		})
-		.chain(
-			removed
-				.iter()
-				.filter(|path| !present.contains_key(*path))
-				.map(|path| Expectation::Absent { path: path.clone() }),
-		)
-		.collect();
-	expectations.sort_by(|left, right| left.path().cmp(right.path()));
-	expectations
+impl Expectation {
+	/// The expectations that describe a selection: each current file in
+	/// `present`, and each former pattern member in `removed` that no current
+	/// source includes, sorted by path.
+	pub(crate) fn describe(
+		present: &BTreeMap<RepoPath, ObjectId>,
+		removed: &BTreeSet<RepoPath>,
+	) -> Vec<Self> {
+		let mut expectations: Vec<Self> = present
+			.iter()
+			.map(|(path, oid)| Self::Present {
+				path: path.clone(),
+				oid: oid.clone(),
+			})
+			.chain(
+				removed
+					.iter()
+					.filter(|path| !present.contains_key(*path))
+					.map(|path| Self::Absent { path: path.clone() }),
+			)
+			.collect();
+		expectations.sort_by(|left, right| left.path().cmp(right.path()));
+		expectations
+	}
 }
 
 /// Every difference between `observed`, the snapshot's expectations, and

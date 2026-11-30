@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use source_sentry_core::model::Outcome;
 
-use super::super::super::state::Key as Id;
+use super::super::super::state::{Key as Id, Named as _};
 use super::super::super::{Batch, BulkReread};
 use super::super::app::{App, Kept, Listed, Overlay, Past, Shown, Target};
 use super::pane::thumb;

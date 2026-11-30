@@ -4,7 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use source_sentry_core::model::Outcome;
 
-use super::super::super::state::Key as Id;
+use super::super::super::state::{Key as Id, Named as _};
 use super::super::app::{App, Cursor, Focus, Kind, Target};
 use super::text::{fit, fit_path};
 use super::{
@@ -19,7 +19,7 @@ use crate::{mark, output};
 fn marked(app: &App, row: Cursor, id: &Id) -> Option<Style> {
 	let under = app.sidebar.cursor == row;
 	let shown = app.shown.as_ref().is_some_and(|shown| &shown.id == id);
-	if under && app.focus == Focus::Sidebar {
+	if under && app.focus() == Focus::Sidebar {
 		Some(selected())
 	} else if under || shown || app.picks.documents.contains(id) {
 		Some(muted())

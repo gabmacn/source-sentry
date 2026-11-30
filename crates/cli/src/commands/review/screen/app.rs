@@ -206,6 +206,62 @@ pub(super) enum Pane {
 	Document,
 }
 
+/// Which list has the focus, and what the pane shows. The changed sources
+/// have the focus only while the pane shows them, so the pane is held apart
+/// only while another list has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+	/// The sidebar has the focus, beside this pane.
+	Sidebar(Pane),
+	/// The name of the document on display has the focus, beside this pane.
+	Title(Pane),
+	/// The changed sources have the focus, and the pane shows the changes.
+	Sources,
+}
+
+impl View {
+	/// Which list has the focus.
+	fn focus(self) -> Focus {
+		match self {
+			Self::Sidebar(_) => Focus::Sidebar,
+			Self::Title(_) => Focus::Title,
+			Self::Sources => Focus::Sources,
+		}
+	}
+
+	/// What the pane shows.
+	fn pane(self) -> Pane {
+		match self {
+			Self::Sidebar(pane) | Self::Title(pane) => pane,
+			Self::Sources => Pane::Changes,
+		}
+	}
+
+	/// The focus moved to the sidebar or to the name, the pane unchanged, or
+	/// to the changed sources, which the pane then shows.
+	fn focused(self, focus: Focus) -> Self {
+		match focus {
+			Focus::Sidebar => Self::Sidebar(self.pane()),
+			Focus::Title => Self::Title(self.pane()),
+			Focus::Sources => Self::Sources,
+		}
+	}
+
+	/// The other pane. The changed sources go out of sight with the changes,
+	/// so their focus returns to the sidebar.
+	fn toggled(self) -> Self {
+		let other = |pane| match pane {
+			Pane::Changes => Pane::Document,
+			Pane::Document => Pane::Changes,
+		};
+		match self {
+			Self::Sidebar(pane) => Self::Sidebar(other(pane)),
+			Self::Title(pane) => Self::Title(other(pane)),
+			Self::Sources => Self::Sidebar(Pane::Document),
+		}
+	}
+}
+
 /// The screen as last drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
@@ -237,15 +293,13 @@ pub(super) struct App<'a> {
 	pub(super) session: Session<'a>,
 	/// The documents listed in the sidebar, and where the cursor is.
 	pub(super) sidebar: Sidebar,
-	/// Which list the arrow keys and Tab move in.
-	pub(super) focus: Focus,
+	/// Which list the arrow keys and Tab move in, and what the pane shows.
+	view: View,
 	/// The document under the cursor, loaded.
 	pub(super) shown: Option<Rc<Shown>>,
 	/// Every document loaded since the latest evaluation, so that returning
 	/// to one costs nothing.
 	pub(super) cache: BTreeMap<Id, Rc<Shown>>,
-	/// What the pane shows.
-	pub(super) pane: Pane,
 	/// Which changed file is selected.
 	pub(super) file: usize,
 	/// How far the changes and the document are scrolled, in rows as drawn,
@@ -288,10 +342,9 @@ impl<'a> App<'a> {
 				expanded: false,
 				cursor: Cursor::None,
 			},
-			focus: Focus::Sidebar,
+			view: View::Sidebar(Pane::Changes),
 			shown: None,
 			cache: BTreeMap::new(),
-			pane: Pane::Changes,
 			file: 0,
 			scroll: (0, 0),
 			mode: Mode::Browse,
@@ -307,6 +360,21 @@ impl<'a> App<'a> {
 		app.rebuild()?;
 		app.select(app.sidebar.first());
 		Ok(app)
+	}
+
+	/// Which list the arrow keys and Tab move in.
+	pub(super) fn focus(&self) -> Focus {
+		self.view.focus()
+	}
+
+	/// What the pane shows, or on a wide screen, which side scrolls.
+	pub(super) fn pane(&self) -> Pane {
+		self.view.pane()
+	}
+
+	/// Moves the focus to `focus`, as [`View::focused`] does.
+	fn set_focus(&mut self, focus: Focus) {
+		self.view = self.view.focused(focus);
 	}
 
 	/// The repository and its path display.
@@ -417,7 +485,7 @@ impl<'a> App<'a> {
 			| (Some(Overlay::All(..)), Key::Char('i' | 'I')) => Some("Recording…"),
 			(Some(Overlay::Contexts(_)), Key::Enter) => Some("Evaluating…"),
 			(Some(Overlay::Log(_)), Key::Char('u' | 'U')) => Some("Taking back…"),
-			(None, Key::Char('h' | 'H')) if self.focus == Focus::Sources => {
+			(None, Key::Char('h' | 'H')) if self.focus() == Focus::Sources => {
 				Some("Reading its history…")
 			}
 			_ => None,
@@ -530,7 +598,7 @@ impl<'a> App<'a> {
 	/// it, takes its place.
 	fn load(&mut self, cursor: Cursor) {
 		self.sidebar.cursor = cursor;
-		self.focus = Focus::Sidebar;
+		self.set_focus(Focus::Sidebar);
 		if matches!(cursor, Cursor::Header(_) | Cursor::Others) {
 			return;
 		}
@@ -569,7 +637,7 @@ impl<'a> App<'a> {
 
 	/// Puts the cursor back on `id` after the lists changed, wherever it is
 	/// listed now.
-	fn focus(&mut self, id: &Id) {
+	fn return_to(&mut self, id: &Id) {
 		let cursor = if let Some(index) =
 			self.sidebar.open.iter().position(|open| open == id)
 		{

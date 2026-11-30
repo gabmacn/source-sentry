@@ -11,7 +11,7 @@ use source_sentry_core::mutate::DocumentDiff;
 
 use super::super::super::changes::{self, Entry};
 use super::super::super::state::{
-	Document, Key as Id, Stamp, State as Evaluated,
+	Document, Key as Id, Named as _, Stamp, State as Evaluated,
 };
 use super::App;
 use crate::workspace::Workspace;

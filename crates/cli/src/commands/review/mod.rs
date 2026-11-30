@@ -20,6 +20,7 @@ use std::io::{self, IsTerminal as _};
 
 use source_sentry_core::model::DocumentId;
 use source_sentry_core::mutate::DocumentDiff;
+use source_sentry_core::review::RereadOnly;
 
 use crate::cli::ReviewArgs;
 use crate::exit::{self, Failure};
@@ -112,19 +113,9 @@ struct BulkReread {
 	/// directory.
 	name: String,
 	/// Why a reread is the review it takes.
-	why: RereadWhy,
+	why: RereadOnly,
 	/// Whether the reviewer has not seen its comparison as it is now.
 	unseen: bool,
-}
-
-/// Why `a` would record a document by a reread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RereadWhy {
-	/// Its reread is due and none of its sources changed, so a reread is all
-	/// that is left to confirm, as a plain `y` records it.
-	Due,
-	/// It has no sources, so a reread is the only review it can take.
-	NoSources,
 }
 
 impl Batch {
@@ -183,8 +174,8 @@ impl Batch {
 		let (mut due, mut sourceless, mut unseen) = (0, 0, 0);
 		for reread in listed {
 			match reread.why {
-				RereadWhy::Due => due += 1,
-				RereadWhy::NoSources => sourceless += 1,
+				RereadOnly::Due => due += 1,
+				RereadOnly::NoSources => sourceless += 1,
 			}
 			if reread.unseen {
 				unseen += 1;
@@ -251,8 +242,8 @@ impl Batch {
 			.filter_map(|(id, _)| self.rereads.get(id));
 		for reread in listed {
 			let why = match reread.why {
-				RereadWhy::Due => "its reread is due and no source changed",
-				RereadWhy::NoSources => "it has no sources",
+				RereadOnly::Due => "its reread is due and no source changed",
+				RereadOnly::NoSources => "it has no sources",
 			};
 			let seen = if reread.unseen { ", not seen yet" } else { "" };
 			let _ = writeln!(text, "  {}  {why}{seen}", reread.name);

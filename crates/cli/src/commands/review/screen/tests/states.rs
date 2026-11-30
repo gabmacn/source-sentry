@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::super::app::{
-	App, Area, Cursor, Field, Flow, Focus, Key, Overlay, Target,
+	App, Area, Cursor, Field, Flow, Focus, Key, Overlay, Pane, Target,
 };
 use super::{Repo, drawn, fixture, json, press};
 
@@ -109,7 +109,7 @@ fn tried(app: &mut App, opens: &[Key], key: Key) -> String {
 	}
 	press(app, opens);
 	drawn(app, 80, 20);
-	let before = (app.sidebar.cursor, app.focus);
+	let before = (app.sidebar.cursor, app.focus());
 
 	let flow = app.key(key).unwrap();
 
@@ -120,8 +120,8 @@ fn tried(app: &mut App, opens: &[Key], key: Key) -> String {
 	if app.box_scroll() > 0 {
 		let _ = write!(said, " scroll {}", app.box_scroll());
 	}
-	if (app.sidebar.cursor, app.focus) != before {
-		let _ = write!(said, " at {:?} {:?}", app.sidebar.cursor, app.focus);
+	if (app.sidebar.cursor, app.focus()) != before {
+		let _ = write!(said, " at {:?} {:?}", app.sidebar.cursor, app.focus());
 	}
 	said
 }
@@ -556,11 +556,11 @@ fn escape_on_a_held_answer_keeps_the_picked_sources() {
 	assert_eq!((app.held(), app.picks.sources.len()), (Some(false), 1));
 	press(&mut app, &[Key::Escape]);
 	assert_eq!(
-		(app.held(), app.picks.sources.len(), app.focus),
+		(app.held(), app.picks.sources.len(), app.focus()),
 		(None, 1, Focus::Sources)
 	);
 	press(&mut app, &[Key::Escape]);
-	assert_eq!((app.picks.sources.len(), app.focus), (0, Focus::Sources));
+	assert_eq!((app.picks.sources.len(), app.focus()), (0, Focus::Sources));
 }
 
 /// A held answer survives a window too small for the layout, where only
@@ -606,7 +606,7 @@ fn a_drag_starts_its_own_range_in_another_list() {
 		(Cursor::Open(0), 2)
 	);
 	app.drag(Target::Source(1));
-	assert_eq!((app.focus, app.file), (Focus::Sources, 1));
+	assert_eq!((app.focus(), app.file), (Focus::Sources, 1));
 	assert_eq!(app.picks.sources, BTreeSet::from([0, 1]));
 
 	let mut app = App::new(&workspace, &args).unwrap();
@@ -615,4 +615,26 @@ fn a_drag_starts_its_own_range_in_another_list() {
 	app.drag(Target::Row(Cursor::Open(1)));
 	assert_eq!(app.sidebar.cursor, Cursor::Open(1));
 	assert_eq!(app.picks.documents.len(), 2, "{:?}", app.picks.documents);
+}
+
+/// The changed sources have the focus only while the pane shows them: the
+/// document taking the pane's place returns the focus to the sidebar, and a
+/// changed file chosen while the document is shown brings the changes back.
+#[test]
+fn the_sources_lose_the_focus_while_the_document_is_shown() {
+	let repo = two_sources();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+
+	press(&mut app, &[Key::Right]);
+	assert_eq!((app.focus(), app.pane()), (Focus::Sources, Pane::Changes));
+	press(&mut app, &[Key::Char('v')]);
+	assert_eq!((app.focus(), app.pane()), (Focus::Sidebar, Pane::Document));
+
+	press(&mut app, &[Key::Right]);
+	assert_eq!((app.focus(), app.pane()), (Focus::Sources, Pane::Changes));
+	press(&mut app, &[Key::Up, Key::Up, Key::Char('v')]);
+	assert_eq!((app.focus(), app.pane()), (Focus::Title, Pane::Document));
+	press(&mut app, &[Key::Char('v')]);
+	assert_eq!((app.focus(), app.pane()), (Focus::Title, Pane::Changes));
 }

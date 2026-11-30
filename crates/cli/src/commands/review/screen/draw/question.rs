@@ -153,14 +153,14 @@ fn buttons(app: &App, pen: &mut Pen, y: u16, columns: u16) {
 	let on_document =
 		matches!(app.sidebar.cursor, Cursor::Open(_) | Cursor::Other(_));
 	let shown = app.shown.as_deref();
-	let on_source = on_document && app.focus == Focus::Sources;
+	let on_source = on_document && app.focus() == Focus::Sources;
 	// A sealed record takes no answer, so it is not picked either.
 	let on_live_row = on_document
-		&& app.focus == Focus::Sidebar
+		&& app.focus() == Focus::Sidebar
 		&& shown.is_some_and(|shown| !shown.is_sealed());
 	// What Enter does where the selection is. The question's own caps say
 	// it for a held answer, the header and the label of the others.
-	let enter = match (app.held(), app.focus) {
+	let enter = match (app.held(), app.focus()) {
 		_ if !on_document => None,
 		(Some(_), _) => None,
 		(None, Focus::Sources) => Some("whole path"),
@@ -199,7 +199,7 @@ fn buttons(app: &App, pen: &mut Pen, y: u16, columns: u16) {
 			.saturating_sub(GAP)
 	};
 	// The pane's swap names where it leads, unless that costs a button.
-	let long = row(match app.pane {
+	let long = row(match app.pane() {
 		Pane::Changes => "document",
 		Pane::Document => "changes",
 	});

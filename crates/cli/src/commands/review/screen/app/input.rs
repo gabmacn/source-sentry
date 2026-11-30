@@ -60,7 +60,7 @@ impl App<'_> {
 			_ if self.overlay().is_some() => {}
 			Target::Row(row) => {
 				let again = self.sidebar.cursor == row
-					&& self.focus == Focus::Sidebar
+					&& self.focus() == Focus::Sidebar
 					&& self.picks.documents.is_empty();
 				self.notice = None;
 				self.withdraw();
@@ -87,7 +87,7 @@ impl App<'_> {
 				self.withdraw();
 				self.picks.end_range();
 				if file < files {
-					let again = self.focus == Focus::Sources
+					let again = self.focus() == Focus::Sources
 						&& self.file == file
 						&& self.picks.sources.is_empty();
 					self.picks.sources.clear();
@@ -102,12 +102,12 @@ impl App<'_> {
 			// answer.
 			Target::Title => {
 				self.notice = None;
-				self.focus = Focus::Title;
+				self.set_focus(Focus::Title);
 				self.show_name();
 			}
 			Target::Field(field) => {
 				self.notice = None;
-				self.focus = Focus::Sidebar;
+				self.set_focus(Focus::Sidebar);
 				self.sidebar.cursor = Cursor::Header(field);
 				self.header_key(field, Key::Enter);
 			}
@@ -136,8 +136,7 @@ impl App<'_> {
 
 	/// Moves the focus to a changed file of the document on display.
 	pub(super) fn select_file(&mut self, file: usize) {
-		self.focus = Focus::Sources;
-		self.pane = Pane::Changes;
+		self.set_focus(Focus::Sources);
 		if self.file != file {
 			self.file = file;
 			self.scroll.0 = 0;
@@ -211,7 +210,7 @@ impl App<'_> {
 			matches!(self.sidebar.cursor, Cursor::Open(_) | Cursor::Other(_));
 		let files = self.shown.as_ref().map_or(0, |shown| shown.files().len());
 		let picking = !self.picks.documents.is_empty();
-		match (self.focus, key) {
+		match (self.focus(), key) {
 			(_, Key::Interrupt | Key::Char('q' | 'Q')) => return Ok(Flow::Quit),
 			(_, Key::Char('?')) => self.open_box(Overlay::Keys),
 			// Escape first lets go of what was picked.
@@ -236,7 +235,7 @@ impl App<'_> {
 				self.enter_pane();
 			}
 			(Focus::Sources, Key::Up) if self.file == 0 => {
-				self.focus = Focus::Title;
+				self.set_focus(Focus::Title);
 			}
 			(Focus::Sources, Key::Up) => self.move_file(false, false),
 			(Focus::Sources, Key::Down) => self.move_file(true, false),
@@ -256,7 +255,7 @@ impl App<'_> {
 				self.select_file(self.file);
 			}
 			(Focus::Sources | Focus::Title, Key::Left | Key::Escape) => {
-				self.focus = Focus::Sidebar;
+				self.set_focus(Focus::Sidebar);
 			}
 			(_, Key::Char('o' | 'O')) => self.toggle_others(),
 			// A key acts on what is selected: the list of sources belongs to a
@@ -264,16 +263,8 @@ impl App<'_> {
 			(_, Key::Char('s' | 'S')) if on_document => self.list_sources(),
 			(_, Key::Char('u' | 'U')) => self.open_log(),
 			(_, Key::Char('h' | 'H')) => self.show_history(),
-			(_, Key::Char('v' | 'V')) => {
-				// The sources are out of sight while the document is shown.
-				self.pane = match self.pane {
-					Pane::Changes => Pane::Document,
-					Pane::Document => Pane::Changes,
-				};
-				if self.pane == Pane::Document && self.focus == Focus::Sources {
-					self.focus = Focus::Sidebar;
-				}
-			}
+			// The sources are out of sight while the document is shown.
+			(_, Key::Char('v' | 'V')) => self.view = self.view.toggled(),
 			(_, Key::PageUp) => self.scroll_by(false),
 			(_, Key::PageDown) => self.scroll_by(true),
 			(_, Key::Char('y' | 'Y')) if on_document || picking => self.arm(false),
@@ -338,10 +329,9 @@ impl App<'_> {
 			return;
 		};
 		if shown.files().is_empty() {
-			self.focus = Focus::Title;
+			self.set_focus(Focus::Title);
 		} else {
-			self.focus = Focus::Sources;
-			self.pane = Pane::Changes;
+			self.set_focus(Focus::Sources);
 		}
 	}
 
@@ -366,7 +356,7 @@ impl App<'_> {
 
 	/// Scrolls what the pane shows by one page.
 	pub(super) fn scroll_by(&mut self, down: bool) {
-		self.scroll_rows(self.pane, down, self.layout.page.max(1));
+		self.scroll_rows(self.pane(), down, self.layout.page.max(1));
 	}
 
 	/// Turns the wheel over a part of the screen: the documents move under
@@ -406,7 +396,7 @@ impl App<'_> {
 				self.picks.end_range();
 				self.step(down, false);
 			}
-			Area::Pane => self.scroll_rows(self.pane, down, WHEEL),
+			Area::Pane => self.scroll_rows(self.pane(), down, WHEEL),
 			Area::Changes => self.scroll_rows(Pane::Changes, down, WHEEL),
 			Area::Document => self.scroll_rows(Pane::Document, down, WHEEL),
 		}

@@ -18,20 +18,20 @@ use source_sentry_core::mutate::{
 	AttestRequest, Baseline, DocumentDiff, Expectation, MutateError, Selection,
 	attest, diff,
 };
-use source_sentry_core::ports::{
-	BytesHash, Canonical, PlannedWrite, Precondition, RepoPath, Snapshot as _,
-	WritePlan,
-};
+use source_sentry_core::ports::RepoPath;
 
 use source_sentry_git::{ApplyError, WorkingTreeSnapshot};
 
 use super::closing::{Closing, Part};
 use super::opening::Opening;
-use super::state::{Checkpoint, State, changed_sources};
-use super::{Answer, Batch, Bulk, BulkReread, Interface, RereadWhy, View};
+use super::state::{Named as _, State};
+use super::{Answer, Batch, Bulk, BulkReread, Interface, View};
 use crate::cli::ReviewArgs;
 use crate::exit::{self, Failure};
 use crate::workspace::{Workspace, load_project};
+use source_sentry_core::review::{
+	self, Checkpoint, Restore, Unrestorable, changed_sources,
+};
 
 /// What an attempt to record a review did.
 pub(super) enum Written {
@@ -51,13 +51,8 @@ pub(super) struct Step {
 	/// How many sources it covered, when it reviewed some of a document's
 	/// sources alone.
 	pub(super) sources: Option<usize>,
-	/// Each file it wrote, with the contents before the answer and after it.
-	/// A file the answer created has nothing before, and cannot be restored.
-	files: BTreeMap<RepoPath, (Option<Vec<u8>>, Vec<u8>)>,
-	/// The files another program changed between two of its writes, for an
-	/// answer given to several documents at once: restoring them would erase
-	/// that change, so the answer cannot be taken back.
-	interleaved: BTreeSet<RepoPath>,
+	/// What its writes changed, which taking it back restores.
+	restore: Restore,
 }
 
 /// What an attempt to take back the newest answer did.
@@ -246,11 +241,7 @@ impl<'a> Session<'a> {
 			}
 		}
 		self.answered.retain(|id, answer| {
-			matches!(answer, Checkpoint::Skipped(_))
-				|| next
-					.documents
-					.get(id)
-					.is_some_and(|document| document.pending)
+			answer.stands(next.documents.get(id).map(AsRef::as_ref))
 		});
 		self.state = next;
 		Ok(())
@@ -296,17 +287,10 @@ impl<'a> Session<'a> {
 		id: &DocumentId,
 		compared: &DocumentDiff,
 	) -> bool {
-		let rereads = self
-			.state
-			.documents
-			.get(id)
-			.is_some_and(|document| document.reread.is_due());
-		rereads
-			&& compared
-				.sources
-				.iter()
-				.flat_map(|source| &source.entries)
-				.all(|entry| !entry.is_changed())
+		review::yes_rereads(
+			self.state.documents.get(id).map(AsRef::as_ref),
+			compared,
+		)
 	}
 
 	/// The confirmation of `a` for `comparisons`: the due documents first,
@@ -324,13 +308,10 @@ impl<'a> Session<'a> {
 		let rereads = comparisons
 			.iter()
 			.filter_map(|(id, compared)| {
-				let why = if compared.sources.is_empty() {
-					RereadWhy::NoSources
-				} else if self.yes_rereads(id, compared) {
-					RereadWhy::Due
-				} else {
-					return None;
-				};
+				let why = review::reread_only(
+					self.state.documents.get(id).map(AsRef::as_ref),
+					compared,
+				)?;
 				let reread = BulkReread {
 					name: id.display(self.workspace),
 					why,
@@ -448,7 +429,7 @@ impl<'a> Session<'a> {
 		selection: &Selection,
 		reread: bool,
 	) -> Result<Written, Failure> {
-		let reread = reread || compared.sources.is_empty();
+		let reread = review::records_reread(reread, compared);
 		let snapshot = self
 			.workspace
 			.repository
@@ -475,23 +456,8 @@ impl<'a> Session<'a> {
 			}
 			Err(error) => return Err(Failure::mutate(self.workspace, &error)),
 		};
-		// What each file holds now is what taking the answer back restores.
-		let files = planned
-			.plan
-			.writes
-			.iter()
-			.map(|write| {
-				let before = match write.precondition {
-					Precondition::Present { .. } => Some(
-						snapshot
-							.read(&write.path)
-							.map_err(|error| Failure::backend(&error))?,
-					),
-					Precondition::Absent => None,
-				};
-				Ok((write.path.clone(), (before, write.contents.clone())))
-			})
-			.collect::<Result<_, Failure>>()?;
+		let restore = Restore::capture(&snapshot, &planned.plan)
+			.map_err(|error| Failure::backend(&error))?;
 		self
 			.workspace
 			.repository
@@ -506,8 +472,7 @@ impl<'a> Session<'a> {
 				Selection::Sources(names) => Some(names.len()),
 				Selection::Declared(specs) => Some(specs.len()),
 			},
-			files,
-			interleaved: BTreeSet::new(),
+			restore,
 		});
 		self.finished += 1;
 		Ok(Written::Recorded(reread))
@@ -535,19 +500,7 @@ impl<'a> Session<'a> {
 		first.sources = None;
 		for step in later.drain(..) {
 			first.reviews.extend(step.reviews);
-			for (path, (before, after)) in step.files {
-				match first.files.get_mut(&path) {
-					Some(held) => {
-						if before.as_ref() != Some(&held.1) {
-							first.interleaved.insert(path.clone());
-						}
-						held.1 = after;
-					}
-					None => {
-						first.files.insert(path, (before, after));
-					}
-				}
-			}
+			first.restore.then(step.restore);
 		}
 	}
 
@@ -564,7 +517,7 @@ impl<'a> Session<'a> {
 		let Some(step) = self.steps.last() else {
 			return Ok(Undone::Nothing);
 		};
-		if let Some(path) = step.interleaved.first() {
+		if let Some(path) = step.restore.interleaved() {
 			return Ok(Undone::Interleaved(self.workspace.display_path(path)));
 		}
 		let snapshot = self
@@ -574,39 +527,12 @@ impl<'a> Session<'a> {
 			.map_err(|error| Failure::backend(&error))?;
 		let changed =
 			|path: &RepoPath| Ok(Undone::Changed(self.workspace.display_path(path)));
-		let mut read = Vec::with_capacity(step.files.len());
-		for (path, (before, after)) in &step.files {
-			let Ok(now) = snapshot.read(path) else {
-				return changed(path);
-			};
-			if before.is_none() || now != *after {
-				return changed(path);
+		let plan = match step.restore.plan(&snapshot) {
+			Ok(plan) => plan,
+			Err(Unrestorable::Changed(path)) => return changed(&path),
+			Err(Unrestorable::Backend(error)) => {
+				return Err(Failure::backend_in(self.workspace, &error));
 			}
-			read.push(BytesHash::of(&now));
-		}
-		let paths: Vec<RepoPath> = step.files.keys().cloned().collect();
-		let oids = snapshot
-			.canonical_oids(&paths)
-			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
-		let mut writes = Vec::new();
-		for (((path, (before, _)), oid), read_hash) in
-			step.files.iter().zip(oids).zip(read)
-		{
-			let (Some(before), Canonical::Oid(oid)) = (before, oid) else {
-				return changed(path);
-			};
-			writes.push(PlannedWrite {
-				path: path.clone(),
-				precondition: Precondition::Present {
-					expected: oid,
-					read_hash,
-				},
-				contents: before.clone(),
-			});
-		}
-		let plan = WritePlan {
-			writes,
-			deletes: Vec::new(),
 		};
 		match self.workspace.repository.apply(&plan) {
 			Ok(()) => {}
@@ -647,18 +573,10 @@ impl<'a> Session<'a> {
 		if let Some(document) = self.state.documents.get(id)
 			&& document.pending
 		{
-			let mut stamp = document.stamp.clone();
-			for expectation in &compared.expectations {
-				if let Some(state) = stamp.sources.get_mut(expectation.path()) {
-					*state = match expectation {
-						Expectation::Present { oid, .. } => Some(oid.clone()),
-						Expectation::Absent { .. } => None,
-					};
-				}
-			}
-			self
-				.answered
-				.insert(id.clone(), Checkpoint::Reviewed(stamp));
+			self.answered.insert(
+				id.clone(),
+				Checkpoint::reviewed(document, &compared.expectations),
+			);
 		}
 		Ok(())
 	}

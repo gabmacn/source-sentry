@@ -43,7 +43,7 @@ pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 	let title = Rect::new(area.x, area.y, width(&name).min(room), 1);
 	let over = pen.hit(title, Target::Title);
 	pen.text(area.x, area.y, &name, strong(), room);
-	if app.focus == Focus::Title {
+	if app.focus() == Focus::Title {
 		pen.fill(title, selected());
 	} else if over {
 		pen.fill(title, hovered());
@@ -90,7 +90,7 @@ pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 		}
 		changes(app, shown, pen, left);
 		document(app, shown, pen, right);
-	} else if app.pane == Pane::Changes {
+	} else if app.pane() == Pane::Changes {
 		changes(app, shown, pen, left);
 	} else {
 		document(app, shown, pen, right);
@@ -200,7 +200,7 @@ pub(in super::super) fn pane_rows(
 
 /// The changed files, then the selected file's changes.
 fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
-	let heading = if app.pane == Pane::Changes {
+	let heading = if app.pane() == Pane::Changes {
 		strong()
 	} else {
 		dim().add_modifier(Modifier::BOLD)
@@ -267,7 +267,7 @@ fn files(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) -> u16 {
 		let picked = owners
 			.get(index)
 			.is_some_and(|owner| app.picks.sources.contains(owner));
-		let mark = if index == app.file && app.focus == Focus::Sources {
+		let mark = if index == app.file && app.focus() == Focus::Sources {
 			Some(selected())
 		} else if index == app.file || picked {
 			Some(muted())
@@ -381,7 +381,7 @@ fn rows(app: &App, drawn: &[(usize, bool, String)], pen: &mut Pen, area: Rect) {
 
 /// The document's own text, numbered.
 fn document(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
-	let active = app.pane == Pane::Document;
+	let active = app.pane() == Pane::Document;
 	let after = pen.text(
 		area.x,
 		area.y,

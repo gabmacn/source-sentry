@@ -45,8 +45,8 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | File | Responsibility |
 |---|---|
 | `mod.rs` | Entrypoint (`require_terminal`, `run`), shared review data types (`Answer`, `View`, `Batch`, `BulkReread`, `Bulk`), and the `Interface` trait decoupling session logic from terminal I/O. |
-| `state.rs` | Multi-project evaluation state (`State`, `Key`, `Stamp`, `Document`, `Reread`, `Checkpoint`), fatal diagnostic gating, and topological dependency ordering within outcome tiers (`State::queue`). |
-| `session.rs` | Stateful review engine (`Session`): expectation-bound immediate writes, cascade re-evaluation (`reload`), checkpoint suppression, bulk batch assembly, session undo (`Step`, `undo`), and line-mode loop. |
+| `state.rs` | Multi-project evaluation state (`State`), fatal diagnostic gating, and each live document's facts as people read them beside the core's reading of it (`Document`); the display of a `Key` (`Named`). The ordering and suppression rules it calls live in the core's `review` module. |
+| `session.rs` | Stateful review engine (`Session`): expectation-bound immediate writes, cascade re-evaluation (`reload`), checkpoint bookkeeping, bulk batch assembly, session undo (`Step`, `undo`, applying the core's restoring plan), and line-mode loop. |
 | `terminal.rs` | Line-mode `Interface` implementation built on `inquire`, respecting `--color` and mapping Ctrl-C / Esc / EOF to clean exit. |
 | `render.rs` | Line-mode document and diff formatting (`PREVIEW_LINES = 40`, `Paint::{Styled, Plain}`). |
 | `changes.rs` | Shared diff row model (`Entry`, `Row`) and grapheme-cell-aware tab expansion (`TAB_STOP = 4`). |
@@ -121,7 +121,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 ## Interactive review architecture
 
-`source-sentry review` shares one stateful engine (`Session` + `State`) across two user interfaces:
+`source-sentry review` shares one stateful engine (`Session` + `State`) across two user interfaces. The rules that engine applies live in the core's `review` module (`crates/core/src/review/`, see [`mutations.md`](mutations.md#interactive-review-rules-review)): the queue and its order, when a review records a reread, what a recorded or skipped answer suppresses, what a review of picked sources binds, and how an answer is taken back. The CLI keeps the interaction: prompts, the line mode's questions, the full screen, and every message.
 
 - **Full-screen TUI (`screen.rs`, `screen/app.rs`, `screen/draw.rs`)**: Used by default when 24-bit color is available (`output::full_colour()` — disabled by `--color=never` or `NO_COLOR`), `--plain` is not set, and the terminal is at least `80×20`.
 - **Line mode (`terminal.rs`, `render.rs`)**: Fallback using `inquire` prompts when `--plain` is passed, color is restricted, or the terminal is below `80×20`.
@@ -131,7 +131,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 ### Multi-project queue and cascade re-evaluation
 
 - `State::load_with` evaluates the starting project and every nested project, returning both `State` and the `WorkingTreeSnapshot` used to produce it. Any fatal diagnostic across those projects stops `review` before entering the session.
-- `State::queue` orders pending documents by worst `Outcome` first, then topologically upstream-before-downstream within equal outcomes (handling cycles safely), and finally by path. Line mode queues due documents by default (`--all` includes pending non-due ones); full-screen displays all pending documents and labels non-due items `not due`.
+- `State::queue` calls `review::queue`, which orders pending documents by worst `Outcome` first, then topologically upstream-before-downstream within equal outcomes (refusing a cycle), and finally by path. Line mode queues due documents by default (`--all` includes pending non-due ones); full-screen displays all pending documents and labels non-due items `not due`.
 - Every review action (`y` or `r`) calls `mutate::attest` with `expectations: Some(compared.expectations)` and writes immediately through `GitRepository::apply`.
 
 > **Why `review` writes immediately and exits `0` on completion or quit.** Interactive review is a human workflow rather than a CI gate. Persisting each confirmed answer immediately ensures Ctrl-C, quitting, or a crash never loses completed reviews, while the in-session undo log provides safe local reversal.
@@ -141,13 +141,13 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 ### Checkpoints, seen tracking, and reread protection
 
-- **Checkpoints:** Line-mode skip (`n`) records `Checkpoint::Skipped(stamp)`, suppressing the document until a direct source changes. A whole-document review that remains pending (for example, while waiting on an upstream document) records `Checkpoint::Reviewed(stamp)` pinned to the bound expectation OIDs—never freshly re-read OIDs—so a concurrent edit between write and reload still re-queues the document.
+- **Checkpoints:** Line-mode skip (`n`) records `Checkpoint::Skipped(stamp)`, suppressing the document until a direct source changes. A whole-document review that remains pending (for example, while waiting on an upstream document) records `Checkpoint::reviewed`, pinned to the bound expectation OIDs—never freshly re-read OIDs—so a concurrent edit between write and reload still re-queues the document.
 - **Seen tracking:** `Seen { expectations, baselines }` records what the reviewer actually viewed. Background prefetching and sidebar wheel-scrolling do not mark documents seen; partial reviews or source edits invalidate seen status so bulk approval (`a`) accurately reports unseen counts.
-- **Reread isolation:** Bulk `Batch` partitions documents that can only be cleared by `--reread` (`RereadWhy::{Due, NoSources}`) so rereads are never silently recorded alongside source attestations without explicit confirmation.
+- **Reread isolation:** Bulk `Batch` partitions documents that can only be cleared by `--reread` (the core's `review::reread_only`, `RereadOnly::{Due, NoSources}`) so rereads are never silently recorded alongside source attestations without explicit confirmation.
 
 ### Session undo
 
-Each applied write records pre- and post-write file bytes in a `Step`. Batch actions merge steps via `Session::join`, flagging any path modified externally between writes in `Step::interleaved`. Pressing `u` in the log overlay builds a verified rollback `WritePlan` that checks current disk bytes against `after` and refuses to undo if a file was edited externally or interleaved.
+Each applied write records pre- and post-write file bytes in a `Step`, through the core's `review::Restore::capture`. Batch actions merge steps via `Session::join` (`Restore::then`), flagging any path modified externally between writes as interleaved. Pressing `u` in the log overlay refuses an interleaved answer before reading the repository, then asks `Restore::plan` for a verified rollback `WritePlan` that checks current disk bytes against `after`, and applies it, refusing if a file was edited externally.
 
 ### Full-screen responsiveness and terminal safety
 

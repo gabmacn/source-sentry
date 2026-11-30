@@ -66,7 +66,7 @@ fn a_picked_pattern_is_recorded_as_it_was_shown() {
 	let mut app = App::new(&workspace, &args).unwrap();
 	assert_eq!(app.shown.as_ref().unwrap().owners(), [0, 1, 1]);
 	press(&mut app, &[Key::Right, Key::Down, Key::Char(' ')]);
-	assert_eq!((app.focus, app.picks.sources.len()), (Focus::Sources, 1));
+	assert_eq!((app.focus(), app.picks.sources.len()), (Focus::Sources, 1));
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	let entry = repo.entry("docs/a.md");
