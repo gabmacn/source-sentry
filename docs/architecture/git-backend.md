@@ -15,12 +15,13 @@ Two invariants govern every module in `crates/git/`:
 
 | File | Responsibility |
 |---|---|
-| `crates/git/src/lib.rs` | Public API surface: `GitRepository`, `CommandStyle`, `WorkingTreeSnapshot`, `CommitSnapshot`, `ApplyError`, `Unwritable`, `PathCommit`, `PathCommits`. |
-| `crates/git/src/repository.rs` | Repository opening (`open`, `open_from_env`), `HEAD` and revision resolution, snapshot construction, git configuration queries, working-tree status helpers, temporary-index detection, and alternate object database attachment. |
+| `crates/git/src/lib.rs` | Public API surface: `GitRepository`, `ReviewerNames`, `WorkingTreeSnapshot`, `CommitSnapshot`, `ApplyError`, `Unwritable`, `AssumeUnchangedPlaceholder`, `PathCommit`, `PathCommits`. |
+| `crates/git/src/repository.rs` | Repository opening (`open`, `open_from_env`), `HEAD` and revision resolution, snapshot construction, git configuration queries (including `reviewer_names`, the raw values of `source-sentry.reviewer` and `user.name`), working-tree status helpers, temporary-index detection, and alternate object database attachment. |
 | `crates/git/src/discover.rs` | Environment-honouring discovery via `git rev-parse --path-format=absolute` and `git count-objects -v` to resolve `git_dir`, `common_dir`, `objects`, `work_dir`, `prefix`, and `GIT_ALTERNATE_OBJECT_DIRECTORIES`. |
 | `crates/git/src/command.rs` | Bound and unbound `git` subprocess execution (`Git`), environment sanitization, concurrent stdin/stdout piping, and Windows long-path diagnostics. |
 | `crates/git/src/ids.rs` | Conversions between `git2::Oid` / `git2::ObjectFormat` and `ObjectId` / `HashAlgorithm`, plus native in-memory blob hashing (`blob_oid`) for SHA-1 and SHA-256. |
 | `crates/git/src/error.rs` | `Failure` error wrapper and mapping of `git2` missing-object errors to `BackendErrorKind::MissingObject`. |
+| `crates/git/src/advice.rs` | `AssumeUnchangedPlaceholder`, the `BackendError` source whose message advises a git command. It names the command as a core `Suggestion`, which the caller's `RenderContext` spells. |
 | `crates/git/src/index.rs` | Index reading via `git ls-files -z --stage -t`, handling sparse/split indexes, skip-worktree entries, gitlinks, symlinks, and unmerged conflict stages. |
 | `crates/git/src/presence.rs` | Non-symlink-following filesystem probing (`Probe`, `Presence`), ancestor directory caching, and cross-platform symlink target encoding. |
 | `crates/git/src/snapshot.rs` | `WorkingTreeSnapshot` and `CommitSnapshot` implementations of `Snapshot`, including canonical byte reads and symlink placeholder handling under `core.symlinks=false`. |
@@ -72,14 +73,14 @@ Both SHA-1 and SHA-256 repositories are supported. `ids::algorithm_of_format` re
 
 Two concrete types implement `source_sentry_core::ports::Snapshot`:
 
-- **`CommitSnapshot`**: Walks a committed `git2::Tree` into `TreeFile::{Blob, Submodule}`. Every blob is already canonical in the object database; submodules report `Canonical::Submodule` and fail `read`.
+- **`CommitSnapshot`**: Walks a committed `git2::Tree` into `TreeFile::{Blob, Submodule}`. Every blob is already canonical in the object database; submodules report `Refusal::Submodule` and fail `read`.
 - **`WorkingTreeSnapshot`**: Models the working tree layered over git's index (`read_index` via `git ls-files -z --stage -t`).
 
 Key membership and safety rules for `WorkingTreeSnapshot`:
 
 - **Index defines membership.** Untracked files are never snapshot members. Tracked files deleted from disk are absent from `paths()`. Paths flagged `skip-worktree` (`S`) remain present and read their index blob. Intent-to-add files are present and hashed from disk.
 - **Unmerged conflict entries.** When a path has multiple index stages, `IndexRecord` keeps the first stage's mode and OID, stores stage 2 ("ours") in `consulted`, and classifies the working-tree entry by what is actually on disk.
-- **Submodules.** Gitlinks (`0o160000`) appear in `paths()` while their directory exists on disk (`Probe::holds_directory`) and always appear in `CommitSnapshot`. Their canonical status is `Canonical::Submodule`.
+- **Submodules.** Gitlinks (`0o160000`) appear in `paths()` while their directory exists on disk (`Probe::holds_directory`) and always appear in `CommitSnapshot`. Their canonical status is `Refusal::Submodule`.
 - **Symlinks are never followed.** `Probe` uses `fs::symlink_metadata` and caches verified non-symlink ancestor directories. Symlinks are hashed by their target bytes via `blob_oid`, normalizing `\` to `/` on Windows.
 - **Path encoding strictness.** Non-UTF-8 or non-canonical paths in an evaluated snapshot fail with `BackendErrorKind::Git` (exit 4). By contrast, `History::blobs_in` silently skips non-UTF-8 paths in historical commits because past commits cannot be rewritten and could never have contained valid Source Sentry lockfiles.
 
@@ -97,19 +98,19 @@ working-tree regular files
         │
         ├─ filter = "lfs" ──────► native streaming lfs::clean_file
         │                           ├─ PassThrough ──► batch git hash-object (LFS disabled)
-        │                           ├─ Extension ────► Canonical::UnsupportedLfsExtension
+        │                           ├─ Extension ────► Refusal::UnsupportedLfsExtension
         │                           └─ Hydrated ─────► check lfs.extension.* config, then
         │                                              blob_oid (or git hash-object --stdin
         │                                              if working-tree-encoding is set)
         │
-        ├─ filter = <other> ────► Canonical::UnsupportedFilter (origin via attributes/origin.rs)
+        ├─ filter = <other> ────► Refusal::UnsupportedFilter (origin via attributes/origin.rs)
         │
         └─ filter = None ───────► check reserved driver names (filter.{set,unset,unspecified}.*)
                                     │
                                     ▼
 2. Kept-CRLF pre-filter (eol.rs: route + index CRLF scan + git ls-files -z --eol)
         │
-        ├─ kept CRLF conflict ──► Canonical::CrlfInIndex
+        ├─ kept CRLF conflict ──► Refusal::CrlfInIndex
         │
         └─ clean ───────────────► 3. Batched git hash-object --stdin-paths (no -w, LFS disabled)
 ```
@@ -118,18 +119,18 @@ working-tree regular files
 
 Running `git-lfs clean` would write objects into `.git/lfs/objects`, breaking check purity. Instead, `lfs::clean_file` follows the Git LFS 3 reference client (`lfs/gitfilter_clean.go` and `lfs/pointer.go`) and streams files in-process:
 
-- Files under the 1,024-byte pointer cutoff are decoded as Git LFS pointers (accepting `https://git-lfs.github.com/spec/v1` and the legacy alpha/pre-release version URLs accepted by the reference decoder). Valid pointers without extensions (and empty files) pass through to `git hash-object` with `LFS_DRIVER_DISABLED` so standard conversions still apply; pointers with `ext-<n>-<name>` lines report `Canonical::UnsupportedLfsExtension`.
+- Files under the 1,024-byte pointer cutoff are decoded as Git LFS pointers (accepting `https://git-lfs.github.com/spec/v1` and the legacy alpha/pre-release version URLs accepted by the reference decoder). Valid pointers without extensions (and empty files) pass through to `git hash-object` with `LFS_DRIVER_DISABLED` so standard conversions still apply; pointers with `ext-<n>-<name>` lines report `Refusal::UnsupportedLfsExtension`.
 - Hydrated files are streamed through SHA-256 to produce the canonical `spec/v1` pointer (`version https://git-lfs.github.com/spec/v1`, `oid sha256:<hex>`, `size <n>`). If `lfs.extension.*` configuration is active, hashing refuses with `UnsupportedLfsExtension`; otherwise the pointer is hashed directly (or through `git hash-object --stdin --path=...` when `working-tree-encoding` applies).
 
 ### Unsupported filters and attribute origins
 
-Any clean filter other than `lfs` is refused as `Canonical::UnsupportedFilter`, because executing arbitrary filter commands during checks can mutate repository state or run untrusted code, and machine-local filter configuration would make checks non-reproducible.
+Any clean filter other than `lfs` is refused as `Refusal::UnsupportedFilter`, because executing arbitrary filter commands during checks can mutate repository state or run untrusted code, and machine-local filter configuration would make checks non-reproducible.
 
 Because `git check-attr` does not report *which* `.gitattributes` file and line defined `filter=<name>`, `attributes/origin.rs` and `attributes/wildmatch.rs` implement a bounded, git-compatible attribute stack evaluator (respecting index fallback for missing/symlinked `.gitattributes`, C-unquoting, and bounded macro expansion up to depth 64 and line length 2048). If the evaluator's result ever disagrees with `git check-attr`, it falls back gracefully to `"origin unknown"` rather than misreporting.
 
 ### Kept-CRLF in the index (`CrlfInIndex`)
 
-Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `eol.rs` identifies candidate paths whose conversion route is `Auto` or `Autocrlf` and whose index blob contains CRLF, then queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits). Conflicting files become `Canonical::CrlfInIndex`, advising `git add --renormalize`.
+Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `eol.rs` identifies candidate paths whose conversion route is `Auto` or `Autocrlf` and whose index blob contains CRLF, then queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits). Conflicting files become `Refusal::CrlfInIndex`, advising `git add --renormalize`.
 
 ### Edited symlink placeholders (`core.symlinks=false`)
 
@@ -171,4 +172,6 @@ On platforms or repositories with `core.symlinks=false`, symlinks are checked ou
   - Never assume `core.symlinks=true`; normalize symlink target backslashes to `/` on Windows.
   - Never copy Windows read-only attributes onto temporary staging files; keep temp filename lengths bounded (`STAGED_NAME_BYTES = 64`).
 - **Keep conflict stages straight:** Any index-content lookup for a potentially unmerged path must consult `IndexRecord.consulted` (stage 2) rather than `IndexRecord.oid` (first stage).
-- **Adding a `Canonical` variant:** Update `canonical.rs`, `write.rs` (`describe_reason`), and the core's `mutate::canonical_problem` together.
+- **Adding a `Refusal` variant:** Update `canonical.rs`, the core's `mutate::canonical_problem` and the evaluator's diagnostics in `evaluate::run::hashing` together. `ApplyError::Unverifiable` holds a `Refusal` and displays it through `canonical_problem`, so the git crate keeps no wording of its own.
+- **Advising a git command:** Never format the command in this crate. Return it as data, a core `Suggestion` carried by the error, so that the CLI writes it to run where the user started (after `-C`, from a subdirectory). `Display` writes it as it runs from the root, through `RecordedPaths`.
+- **Keep rules in the core:** This crate reads git's configuration raw. For example, `reviewer_names` returns the last value of each key, blank or not, and the core's `mutate::default_reviewer` decides which name is recorded.

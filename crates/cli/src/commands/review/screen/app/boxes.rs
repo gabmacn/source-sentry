@@ -682,8 +682,7 @@ impl App<'_> {
 		let remembered =
 			repository.remember_reviewer((!name.is_empty()).then_some(name));
 		self.session.reviewer = if name.is_empty() {
-			repository
-				.default_reviewer()
+			crate::commands::default_reviewer(repository)
 				.map_err(|error| Failure::backend(&error))?
 		} else {
 			Some(name.to_owned())

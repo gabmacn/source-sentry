@@ -17,7 +17,8 @@ use crate::claims::{
 };
 use crate::model::DocumentId;
 use crate::ports::{
-	BackendError, BackendErrorKind, Canonical, ObjectId, RepoPath, Snapshot,
+	BackendError, BackendErrorKind, Canonical, ObjectId, Refusal, RepoPath,
+	Snapshot,
 };
 
 /// The canonical oid of every path that evaluation compares.
@@ -32,13 +33,7 @@ impl Hashes {
 	pub(super) fn oid(&self, path: &RepoPath) -> Option<&ObjectId> {
 		match self.canonical.get(path) {
 			Some(Canonical::Oid(oid)) => Some(oid),
-			Some(
-				Canonical::UnsupportedFilter { .. }
-				| Canonical::UnsupportedLfsExtension
-				| Canonical::CrlfInIndex
-				| Canonical::Submodule,
-			)
-			| None => None,
+			Some(Canonical::Refused(_)) | None => None,
 		}
 	}
 }
@@ -141,7 +136,7 @@ fn diagnose(
 	const NO_GUESS: &str = "no oid was guessed";
 	let (kind, message) = match value {
 		Canonical::Oid(_) => return,
-		Canonical::Submodule => {
+		Canonical::Refused(Refusal::Submodule) => {
 			// The diagnostic is reported at each declaration that names it.
 			for naming in namings {
 				diagnostics.push(
@@ -160,10 +155,10 @@ fn diagnose(
 			}
 			return;
 		}
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter,
 			attribute_origin,
-		} => (
+		}) => (
 			DiagnosticKind::UnsupportedFilter,
 			format!(
 				"Cannot canonicalize {path}: unsupported clean filter {filter} \
@@ -171,7 +166,7 @@ fn diagnose(
 				 --rev, or use a supported conversion"
 			),
 		),
-		Canonical::UnsupportedLfsExtension => (
+		Canonical::Refused(Refusal::UnsupportedLfsExtension) => (
 			DiagnosticKind::UnsupportedLfsExtension,
 			format!(
 				"Cannot canonicalize {path}: its Git LFS pointer uses extensions, \
@@ -179,7 +174,7 @@ fn diagnose(
 				 blobs with --rev, or store the file without LFS extensions"
 			),
 		),
-		Canonical::CrlfInIndex => (
+		Canonical::Refused(Refusal::CrlfInIndex) => (
 			DiagnosticKind::CrlfInIndex,
 			format!(
 				"Cannot canonicalize {path}: the index holds it with CRLF line \

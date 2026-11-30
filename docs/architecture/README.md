@@ -43,7 +43,7 @@ source-sentry (crates/cli)
 |---|---|
 | `Cargo.toml` | Workspace members, shared package metadata, annotated dependency list (each with a comment naming its job), and workspace lint configuration. |
 | `crates/core/src/lib.rs` | Product and repository-layout constants (`CONFIG_NAME`, `LOCKFILE_NAME`, `DIR_NAME`, `PRESETS_DIR_NAME`, `REMOTES_DIR_NAME`, `CACHE_DIR_NAME`) and top-level module declarations. |
-| `crates/core/src/ports.rs` | Repository read traits (`Snapshot`, `History`), boundary enums (`Revision`, `Canonical`, `FirstParent`, `BackendError`), and mutation output types (`WritePlan`, `PlannedWrite`, `PlannedDelete`, `BytesHash`). |
+| `crates/core/src/ports.rs` | Repository read traits (`Snapshot`, `History`), boundary enums (`Revision`, `Canonical`, `Refusal`, `FirstParent`, `BackendError`), and mutation output types (`WritePlan`, `PlannedWrite`, `PlannedDelete`, `BytesHash`). |
 | `crates/core/src/testing.rs` | In-memory `FakeSnapshot` and `FakeHistory` implementations (gated behind `#[cfg(any(test, feature = "testing"))]`) used across workspace tests. |
 
 ## Core pipeline
@@ -92,7 +92,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
 - **`Snapshot`** represents either the working tree (`Revision::WorkingTree { head }`) or a committed tree (`Revision::Commit(CommitId)`):
   - `paths()` returns all tracked `RepoPath`s in sorted order.
   - `read(path)` returns snapshot bytes; `read_canonical(path, canonical)` returns canonical bytes when reproducible (e.g., undoing CRLF conversion or reading staged objects for clean diffs), or `None` when not reproducible (such as an unstaged `working-tree-encoding`).
-  - `canonical_oids(paths)` batches canonical blob OID computation in input order, returning `Canonical` per path: `Oid(ObjectId)` or a structured non-hashable condition (`UnsupportedFilter`, `UnsupportedLfsExtension`, `CrlfInIndex`, `Submodule`).
+  - `canonical_oids(paths)` batches canonical blob OID computation in input order, returning `Canonical` per path: `Oid(ObjectId)`, or `Refused(Refusal)` with a structured non-hashable condition (`UnsupportedFilter`, `UnsupportedLfsExtension`, `CrlfInIndex`, `Submodule`).
 - **`History`** exposes first-parent commit history lazily:
   - `first_parent_walk(start)` returns `impl Iterator<Item = Result<Commit, BackendError>> + '_`, where each `Commit` carries `id`, `committer_time`, and `first_parent: FirstParent::{Commit, Root, Shallow}`.
   - `blobs_at(commit, paths)` batches historical blob OID lookups in input order.

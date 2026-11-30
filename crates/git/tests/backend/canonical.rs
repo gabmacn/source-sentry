@@ -4,7 +4,7 @@ use std::{fmt::Write as _, fs, path::Path};
 
 use sha2::{Digest as _, Sha256};
 use source_sentry_core::ports::{
-	BackendErrorKind, Canonical, History as _, ObjectId, Snapshot as _,
+	BackendErrorKind, Canonical, History as _, ObjectId, Refusal, Snapshot as _,
 };
 
 use crate::support::{TestRepo, object_id, path};
@@ -162,7 +162,7 @@ fn lfs_pointers_with_extensions_are_rejected() {
 
 	assert_eq!(
 		canonical(&repo, "extended.bin"),
-		Canonical::UnsupportedLfsExtension
+		Canonical::Refused(Refusal::UnsupportedLfsExtension)
 	);
 }
 
@@ -180,31 +180,31 @@ fn other_filters_are_reported_with_their_origin() {
 
 	assert_eq!(
 		canonical(&repo, "data.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "other".to_owned(),
 			attribute_origin: ".gitattributes:2".to_owned(),
-		}
+		})
 	);
 	assert_eq!(
 		canonical(&repo, "sub/special.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "custom".to_owned(),
 			attribute_origin: "sub/.gitattributes:1".to_owned(),
-		}
+		})
 	);
 	assert_eq!(
 		canonical(&repo, "sub/plain.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "other".to_owned(),
 			attribute_origin: ".gitattributes:2".to_owned(),
-		}
+		})
 	);
 	assert_eq!(
 		canonical(&repo, "local.cfg"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "local".to_owned(),
 			attribute_origin: ".git/info/attributes:1".to_owned(),
-		}
+		})
 	);
 }
 
@@ -228,7 +228,10 @@ fn batches_keep_the_order_of_the_request() {
 		])
 		.unwrap();
 	assert_eq!(oids[0], Canonical::Oid(repo.blob_at("HEAD", "c.txt")));
-	assert!(matches!(oids[1], Canonical::UnsupportedFilter { .. }));
+	assert!(matches!(
+		oids[1],
+		Canonical::Refused(Refusal::UnsupportedFilter { .. })
+	));
 	assert_eq!(oids[2], Canonical::Oid(repo.blob_at("HEAD", "a.txt")));
 	assert_eq!(oids[3], oids[0]);
 }
@@ -324,7 +327,10 @@ fn crlf_kept_from_the_index_is_reported() {
 	repo.write(".gitattributes", "* text=auto\n");
 	repo.write("f.txt", "a\r\nb\r\nc\r\n");
 
-	assert_eq!(canonical(&repo, "f.txt"), Canonical::CrlfInIndex);
+	assert_eq!(
+		canonical(&repo, "f.txt"),
+		Canonical::Refused(Refusal::CrlfInIndex)
+	);
 	// The disagreement it reports: `git hash-object` converts the line
 	// endings, while `git add` keeps the CRLF the index already holds.
 	assert_eq!(
@@ -345,7 +351,10 @@ fn crlf_kept_under_core_autocrlf_is_reported() {
 	repo.commit_all("commit CRLF without attributes");
 	repo.git(&["config", "core.autocrlf", "input"]);
 
-	assert_eq!(canonical(&repo, "f.txt"), Canonical::CrlfInIndex);
+	assert_eq!(
+		canonical(&repo, "f.txt"),
+		Canonical::Refused(Refusal::CrlfInIndex)
+	);
 }
 
 #[test]
@@ -392,7 +401,10 @@ fn encoded_files_are_judged_by_the_index() {
 
 	// `git ls-files --eol` sees UTF-16 as `-text`, yet `git add` would keep
 	// the index's CRLF after decoding it.
-	assert_eq!(canonical(&repo, "utf16.txt"), Canonical::CrlfInIndex);
+	assert_eq!(
+		canonical(&repo, "utf16.txt"),
+		Canonical::Refused(Refusal::CrlfInIndex)
+	);
 }
 
 /// Commits `link` as a symbolic link to `target.txt`, checked out as a
@@ -506,10 +518,10 @@ fn an_edited_placeholder_under_a_clean_filter_is_refused() {
 	repo.write("link", "edited-target");
 	repo.write("plain.txt", "edited\n");
 
-	let refused = Canonical::UnsupportedFilter {
+	let refused = Canonical::Refused(Refusal::UnsupportedFilter {
 		filter: "upper".to_owned(),
 		attribute_origin: ".gitattributes:1".to_owned(),
-	};
+	});
 	let repository = repo.open();
 	let snapshot = repository.working_tree_snapshot().unwrap();
 	assert_eq!(
@@ -608,12 +620,12 @@ fn an_assume_unchanged_placeholder_git_must_convert_is_an_error() {
 	let snapshot = repository.working_tree_snapshot().unwrap();
 	let error = snapshot.canonical_oids(&[path("link")]).unwrap_err();
 	assert_eq!(error.kind, BackendErrorKind::Git);
-	let message = error.source.to_string();
-	assert!(message.contains("`link`"), "{message}");
-	assert!(message.contains("marked assume-unchanged"), "{message}");
-	assert!(
-		message.contains("`git update-index --no-assume-unchanged -- link`"),
-		"{message}"
+	assert_eq!(
+		error.source.to_string(),
+		"`link` is an edited placeholder of a symbolic link that is marked \
+		 assume-unchanged, so git does not compare it with the index, and \
+		 what `git add` would store for it cannot be computed; clear the mark \
+		 with `git update-index --no-assume-unchanged -- link` and check again"
 	);
 }
 
@@ -803,7 +815,7 @@ fn assert_converted((repo, hashed, added): (TestRepo, Canonical, ObjectId)) {
 /// which is then reported as CRLF held in the index.
 fn assert_crlf_kept((repo, hashed, added): (TestRepo, Canonical, ObjectId)) {
 	assert_eq!(added, repo.hash(b"c\r\n"));
-	assert_eq!(hashed, Canonical::CrlfInIndex);
+	assert_eq!(hashed, Canonical::Refused(Refusal::CrlfInIndex));
 }
 
 /// Under "auto" conversion, `git add` keeps the CRLF of a path in a merge
@@ -888,10 +900,10 @@ fn a_filter_set_in_stage_2_of_a_conflicted_attribute_file_is_located() {
 
 	assert_eq!(
 		canonical(&repo, "f.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "crypt".to_owned(),
 			attribute_origin: ".gitattributes:1".to_owned(),
-		}
+		})
 	);
 }
 
@@ -921,10 +933,10 @@ fn a_driver_hidden_beyond_the_macro_depth_limit_is_refused() {
 
 	assert_eq!(
 		canonical(&repo, "src.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "set".to_owned(),
 			attribute_origin: "origin unknown".to_owned(),
-		}
+		})
 	);
 	assert!(!repo.path().join("filter-marker").exists());
 }
@@ -990,10 +1002,10 @@ fn attribute_files_reached_through_a_link_are_read() {
 			"{case}"
 		);
 
-		let Canonical::UnsupportedFilter {
+		let Canonical::Refused(Refusal::UnsupportedFilter {
 			filter,
 			attribute_origin,
-		} = canonical(&repo, "src.dat")
+		}) = canonical(&repo, "src.dat")
 		else {
 			panic!("{case}: not refused");
 		};
@@ -1024,10 +1036,10 @@ fn an_unreadable_attribute_file_leaves_a_driver_unruled_out() {
 
 	assert_eq!(
 		canonical(&repo, "src.dat"),
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "unspecified".to_owned(),
 			attribute_origin: "origin unknown".to_owned(),
-		}
+		})
 	);
 	assert!(!repo.path().join("filter-marker").exists());
 }
@@ -1073,10 +1085,10 @@ fn drivers_named_like_attribute_states_are_refused_when_configured() {
 		repo.git(&["config", &format!("filter.{word}.clean"), "tr a-z A-Z"]);
 		assert_eq!(
 			canonical(&repo, "data.dat"),
-			Canonical::UnsupportedFilter {
+			Canonical::Refused(Refusal::UnsupportedFilter {
 				filter: word.to_owned(),
 				attribute_origin: ".gitattributes:1".to_owned(),
-			},
+			}),
 			"{word}"
 		);
 		// A path without the attribute is untouched, even with a driver named

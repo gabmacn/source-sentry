@@ -423,7 +423,7 @@ fn completes<S: Snapshot>(
 		.zip(canonical)
 		.filter_map(|(path, canonical)| match canonical {
 			Canonical::Oid(oid) => Some((path, oid)),
-			_ => None,
+			Canonical::Refused(_) => None,
 		})
 		.collect();
 	Ok(rest.iter().all(|source| is_fresh(claim, source, &current)))

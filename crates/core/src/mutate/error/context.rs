@@ -33,14 +33,18 @@ pub trait RenderContext: PathDisplay {
 pub enum Suggestion<'a> {
 	/// Renormalize a file in git's index.
 	Renormalize(&'a RepoPath),
+	/// Clear the `assume-unchanged` mark of a file in git's index, so that
+	/// git compares it with the index again.
+	ClearAssumeUnchanged(&'a RepoPath),
 	/// Move a document's on-file declaration into a lockfile.
 	TrackInLockfile(&'a DocumentId),
 }
 
 /// The repository's own view: a file at the root is named alone, the
 /// project is the repository's, a location and a diagnostic are shown in
-/// full, and a command is spelled as it runs from the root without naming
-/// its arguments.
+/// full, and a command is spelled as it runs from the root. A command that
+/// can act on the whole repository does so without naming its arguments;
+/// one that acts on a single file names it after `--`.
 impl RenderContext for RecordedPaths {
 	fn file_in(&self, directory: &RepoPath, name: &str) -> String {
 		if directory.is_root() {
@@ -64,9 +68,11 @@ impl RenderContext for RecordedPaths {
 
 	fn command(&self, suggestion: &Suggestion<'_>) -> String {
 		match suggestion {
-			Suggestion::Renormalize(_) => "git add --renormalize .",
-			Suggestion::TrackInLockfile(_) => "track --from on-file",
+			Suggestion::Renormalize(_) => "git add --renormalize .".to_owned(),
+			Suggestion::ClearAssumeUnchanged(path) => {
+				format!("git update-index --no-assume-unchanged -- {path}")
+			}
+			Suggestion::TrackInLockfile(_) => "track --from on-file".to_owned(),
 		}
-		.to_owned()
 	}
 }

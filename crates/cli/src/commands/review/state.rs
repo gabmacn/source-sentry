@@ -262,7 +262,7 @@ impl State {
 			super::super::now(),
 			Some(context),
 		)
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 		valid(workspace, &evaluation)?;
 		let mut documents = BTreeMap::new();
 		for subject in &evaluation.subjects {

@@ -98,7 +98,7 @@ fn rewrites_and_deletes_leave_the_index_alone() {
 
 	let a = match snapshot_oid(&repo, "a.md") {
 		Canonical::Oid(id) => id,
-		other => panic!("{other:?}"),
+		other @ Canonical::Refused(_) => panic!("{other:?}"),
 	};
 	let plan = WritePlan {
 		writes: vec![

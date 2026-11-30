@@ -1,7 +1,7 @@
 //! Applying write plans all or nothing.
 
 use source_sentry_core::ports::{
-	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition,
+	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition, Refusal,
 	Snapshot as _, WritePlan,
 };
 use source_sentry_git::{ApplyError, Unwritable};
@@ -309,7 +309,7 @@ fn filtered_files_cannot_be_verified() {
 		matches!(
 			&error,
 			ApplyError::Unverifiable {
-				reason: Canonical::UnsupportedFilter { .. },
+				reason: Refusal::UnsupportedFilter { .. },
 				..
 			}
 		),
@@ -393,7 +393,7 @@ fn crlf_kept_from_the_index_cannot_be_verified() {
 		matches!(
 			&error,
 			ApplyError::Unverifiable {
-				reason: Canonical::CrlfInIndex,
+				reason: Refusal::CrlfInIndex,
 				..
 			}
 		),

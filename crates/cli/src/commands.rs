@@ -22,7 +22,8 @@ pub(crate) use diff::shell_word;
 
 use jiff::Timestamp;
 use source_sentry_core::model::whole_second;
-use source_sentry_core::ports::Snapshot as _;
+use source_sentry_core::ports::{BackendError, Snapshot as _};
+use source_sentry_git::GitRepository;
 
 use crate::cli::{Cli, Command};
 use crate::exit::Failure;
@@ -150,11 +151,26 @@ fn person(
 ) -> Result<Option<String>, Failure> {
 	match given {
 		Some(name) => Ok(Some(name.to_owned())),
-		None => workspace
-			.repository
-			.default_reviewer()
+		None => default_reviewer(&workspace.repository)
 			.map_err(|error| Failure::backend(&error)),
 	}
+}
+
+/// The name recorded when none is given: the core's choice between the
+/// names git's configuration gives in `repository`.
+///
+/// # Errors
+///
+/// Fails when git's configuration cannot be read.
+pub(crate) fn default_reviewer(
+	repository: &GitRepository,
+) -> Result<Option<String>, BackendError> {
+	let names = repository.reviewer_names()?;
+
+	Ok(source_sentry_core::mutate::default_reviewer(
+		names.reviewer.as_deref(),
+		names.user_name.as_deref(),
+	))
 }
 
 #[cfg(test)]

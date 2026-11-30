@@ -6,8 +6,8 @@ use std::{
 };
 
 use source_sentry_core::ports::{
-	BackendError, BackendErrorKind, Canonical, CommitId, ObjectId, RepoPath,
-	Revision, Snapshot,
+	BackendError, BackendErrorKind, Canonical, CommitId, ObjectId, Refusal,
+	RepoPath, Revision, Snapshot,
 };
 
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
 ///   so, like every working-tree file, it is hashed from the working tree.
 /// - A submodule (gitlink) is a member while its directory exists, so that
 ///   the core can report it. Its canonical value is
-///   [`Canonical::Submodule`]; it has no content, so [`Snapshot::read`]
+///   [`Refusal::Submodule`]; it has no content, so [`Snapshot::read`]
 ///   fails for it.
 /// - Content and canonical oids are read from the working tree when asked
 ///   for. A symbolic link is never followed: its content is its target.
@@ -153,7 +153,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 			// placeholder.
 			let link = record.is_symlink() && !record.unmerged;
 			let canonical = if record.is_gitlink() && !record.unmerged {
-				Some(Canonical::Submodule)
+				Some(Canonical::Refused(Refusal::Submodule))
 			} else if record.skip_worktree {
 				Some(Canonical::Oid(record.oid.clone()))
 			} else {
@@ -197,7 +197,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 					Presence::Absent
 						if record.is_gitlink() && probe.holds_directory(path)? =>
 					{
-						Some(Canonical::Submodule)
+						Some(Canonical::Refused(Refusal::Submodule))
 					}
 					Presence::Absent => return Err(absent(path)),
 				}
@@ -227,7 +227,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 /// Its members are the tree's blobs, symbolic links included, and its
 /// submodules (gitlinks), so that the core can report them.
 /// Canonical oids are the tree's blob oids, which need no hashing; a
-/// submodule's canonical value is [`Canonical::Submodule`], and
+/// submodule's canonical value is [`Refusal::Submodule`], and
 /// [`Snapshot::read`] fails for it.
 #[derive(Debug)]
 pub struct CommitSnapshot<'repo> {
@@ -331,7 +331,7 @@ impl Snapshot for CommitSnapshot<'_> {
 			.map(|path| {
 				Ok(match self.member(path)? {
 					TreeFile::Blob(id) => Canonical::Oid(id.clone()),
-					TreeFile::Submodule => Canonical::Submodule,
+					TreeFile::Submodule => Canonical::Refused(Refusal::Submodule),
 				})
 			})
 			.collect()

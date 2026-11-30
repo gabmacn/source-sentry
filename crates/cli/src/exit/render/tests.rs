@@ -19,8 +19,8 @@ use source_sentry_core::model::{
 use source_sentry_core::mutate::{
 	Expectation, Mismatch, MutateError, Placement, Target,
 };
-use source_sentry_core::ports::{BackendError, BackendErrorKind, Canonical};
-use source_sentry_git::ApplyError;
+use source_sentry_core::ports::{BackendError, BackendErrorKind, Refusal};
+use source_sentry_git::{ApplyError, AssumeUnchangedPlaceholder};
 
 use super::super::Failure;
 use crate::workspace::{Workspace, load};
@@ -100,9 +100,9 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		oid: oid(),
 	};
 	let absent = |name: &str| Expectation::Absent { path: path(name) };
-	let canonical = |canonical| MutateError::NotCanonical {
+	let canonical = |reason| MutateError::NotCanonical {
 		path: path("a.rs"),
-		canonical,
+		reason,
 	};
 
 	vec![
@@ -182,14 +182,13 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			at: "2026-01-02T03:04:05Z".parse().unwrap(),
 		},
-		canonical(Canonical::Oid(oid())),
-		canonical(Canonical::UnsupportedFilter {
+		canonical(Refusal::UnsupportedFilter {
 			filter: "lfs".to_owned(),
 			attribute_origin: ".gitattributes:1".to_owned(),
 		}),
-		canonical(Canonical::UnsupportedLfsExtension),
-		canonical(Canonical::CrlfInIndex),
-		canonical(Canonical::Submodule),
+		canonical(Refusal::UnsupportedLfsExtension),
+		canonical(Refusal::CrlfInIndex),
+		canonical(Refusal::Submodule),
 		MutateError::NothingSelected {
 			document: local("a.md"),
 		},
@@ -550,18 +549,13 @@ fn other_failures(start: &Path) -> String {
 	let _ = writeln!(text, "[{}] {}", failure.code, failure.message);
 
 	let reasons = [
-		Canonical::Oid(
-			"sha1:ed7002b439e9ac845f22357d822bac1444730fbd"
-				.parse()
-				.unwrap(),
-		),
-		Canonical::UnsupportedFilter {
+		Refusal::UnsupportedFilter {
 			filter: "lfs".to_owned(),
 			attribute_origin: ".gitattributes:1".to_owned(),
 		},
-		Canonical::UnsupportedLfsExtension,
-		Canonical::CrlfInIndex,
-		Canonical::Submodule,
+		Refusal::UnsupportedLfsExtension,
+		Refusal::CrlfInIndex,
+		Refusal::Submodule,
 	];
 	for file in ["docs/a.rs", "src/lib.rs"] {
 		for reason in &reasons {
@@ -572,6 +566,26 @@ fn other_failures(start: &Path) -> String {
 			let failure = Failure::apply(&workspace, &error);
 			let _ = writeln!(text, "[{}] {}", failure.code, failure.message);
 		}
+	}
+
+	// The advice to clear an assume-unchanged mark, through each failure
+	// that can carry it.
+	let placeholder = || {
+		BackendError::new(
+			BackendErrorKind::Git,
+			AssumeUnchangedPlaceholder {
+				path: path("src/link"),
+			},
+		)
+	};
+	let failures = [
+		Failure::backend_in(&workspace, &placeholder()),
+		Failure::load(&workspace, &LoadError::Backend(placeholder())),
+		Failure::mutate(&workspace, &MutateError::Backend(placeholder())),
+		Failure::apply(&workspace, &ApplyError::Backend(placeholder())),
+	];
+	for failure in failures {
+		let _ = writeln!(text, "[{}] {}", failure.code, failure.message);
 	}
 	anonymous(&text, start)
 }
@@ -673,7 +687,6 @@ const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- a.rs`; no oid was guessed
@@ -773,7 +786,6 @@ const DIRECTORY_AT_ROOT: &str = r"[2] `docs/a.md` belongs to project docs, so it
 [2] `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `docs/a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- docs/a.rs`; no oid was guessed
@@ -873,7 +885,6 @@ const DIRECTORY_IN_PROJECT: &str = r"[2] `a.md` belongs to project ., so its dec
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- a.rs`; no oid was guessed
@@ -973,7 +984,6 @@ const DIRECTORY_BELOW_PROJECT: &str = r"[2] `../a.md` belongs to project .., so 
 [2] `../a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `../a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `../a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `../a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 [4] cannot canonicalize `../a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `../a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `../a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../a.rs`; no oid was guessed
@@ -1058,30 +1068,34 @@ src/lib.rs: the file is not valid UTF-8
 [3] the configs are invalid:
   - docs/preset.yaml: `documents.ignore[1]`: the file is not valid UTF-8 (imported through docs/.source-sentry/source-sentry.yaml → src/lib.rs). Use '*.md'
   - src/lib.rs: the file is not valid UTF-8
-[4] cannot verify docs/a.rs: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; nothing was changed
 [4] cannot verify docs/a.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
 [4] cannot verify docs/a.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
 [4] cannot verify docs/a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- docs/a.rs`; nothing was changed
 [4] cannot verify docs/a.rs: it is a submodule, and submodules are not supported; nothing was changed
-[4] cannot verify src/lib.rs: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; nothing was changed
 [4] cannot verify src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
 [4] cannot verify src/lib.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
 [4] cannot verify src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- src/lib.rs`; nothing was changed
 [4] cannot verify src/lib.rs: it is a submodule, and submodules are not supported; nothing was changed
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again; nothing was changed
 --
 ../preset.yaml: `documents.ignore[1]`: the file is not valid UTF-8 (imported through ../.source-sentry/source-sentry.yaml → ../../src/lib.rs). Use '*.md'
 ../../src/lib.rs: the file is not valid UTF-8
 [3] the configs are invalid:
   - ../preset.yaml: `documents.ignore[1]`: the file is not valid UTF-8 (imported through ../.source-sentry/source-sentry.yaml → ../../src/lib.rs). Use '*.md'
   - ../../src/lib.rs: the file is not valid UTF-8
-[4] cannot verify ../a.rs: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; nothing was changed
 [4] cannot verify ../a.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
 [4] cannot verify ../a.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
 [4] cannot verify ../a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../a.rs`; nothing was changed
 [4] cannot verify ../a.rs: it is a submodule, and submodules are not supported; nothing was changed
-[4] cannot verify ../../src/lib.rs: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; nothing was changed
 [4] cannot verify ../../src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
 [4] cannot verify ../../src/lib.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
 [4] cannot verify ../../src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../../src/lib.rs`; nothing was changed
 [4] cannot verify ../../src/lib.rs: it is a submodule, and submodules are not supported; nothing was changed
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again
+[4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again; nothing was changed
 ";

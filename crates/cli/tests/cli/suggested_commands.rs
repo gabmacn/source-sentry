@@ -200,6 +200,19 @@ fn the_assume_unchanged_advice_runs_where_it_was_printed() {
 	let check = ["-C", "../docs", "check", "--at", crate::support::AT];
 	let refused = repo.run_in("src", &check);
 	refused.expect_code(4);
+	let message = "error: the repository backend failed (the repository could \
+	               not be read): `src/link` is an edited placeholder of a \
+	               symbolic link that is marked assume-unchanged, so git does \
+	               not compare it with the index, and what `git add` would \
+	               store for it cannot be computed; clear the mark with `git -C \
+	               ../docs update-index --no-assume-unchanged -- ../src/link` \
+	               and check again\n";
+	assert_eq!(refused.stderr, message);
+	// A planner that reads the file stops with the same advice.
+	let attest =
+		repo.run_in("src", &["-C", "../docs", "attest", "guide.md", "--yes"]);
+	attest.expect_code(4);
+	assert_eq!(attest.stderr, message);
 	let command = quoted(&refused.stderr, "git -C");
 	assert_eq!(
 		command, "git -C ../docs update-index --no-assume-unchanged -- ../src/link",

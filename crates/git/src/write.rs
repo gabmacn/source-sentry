@@ -51,8 +51,10 @@ use std::{
 	fs, io,
 };
 
+use source_sentry_core::model::RecordedPaths;
+use source_sentry_core::mutate::canonical_problem;
 use source_sentry_core::ports::{
-	BackendError, Canonical, ObjectId, RepoPath, WritePlan,
+	BackendError, ObjectId, Refusal, RepoPath, WritePlan,
 };
 
 use self::{
@@ -104,12 +106,15 @@ pub enum ApplyError {
 	},
 	/// A target's current content cannot be canonicalized, so the plan's
 	/// expectation cannot be checked.
-	#[error("cannot verify {path}: {}", describe_reason(reason))]
+	#[error(
+		"cannot verify {path}: {}",
+		canonical_problem(&RecordedPaths, path, reason)
+	)]
 	Unverifiable {
 		/// The target.
 		path: RepoPath,
 		/// Why no canonical oid could be computed.
-		reason: Canonical,
+		reason: Refusal,
 	},
 	/// A target changed while the plan was being verified.
 	#[error("{0} changed while the write plan was being verified")]
@@ -249,25 +254,6 @@ fn saved_as_same_object(path: &RepoPath, expected: &ObjectId) -> ApplyError {
 		path: path.clone(),
 		expected: Some(expected.clone()),
 		actual: Some(expected.clone()),
-	}
-}
-
-/// Explains a [`Canonical`] that is not an oid.
-fn describe_reason(reason: &Canonical) -> String {
-	match reason {
-		Canonical::Oid(id) => id.to_string(),
-		Canonical::UnsupportedFilter {
-			filter,
-			attribute_origin,
-		} => format!("unsupported clean filter {filter} ({attribute_origin})"),
-		Canonical::UnsupportedLfsExtension => {
-			"a Git LFS pointer uses extensions".to_owned()
-		}
-		Canonical::CrlfInIndex => "the index holds it with CRLF line endings \
-		                           although its attributes ask git to \
-		                           normalize it; run `git add --renormalize .`"
-			.to_owned(),
-		Canonical::Submodule => "it is a submodule".to_owned(),
 	}
 }
 

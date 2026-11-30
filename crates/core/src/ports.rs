@@ -36,6 +36,13 @@ pub enum Revision {
 pub enum Canonical {
 	/// The blob git would store for this path.
 	Oid(ObjectId),
+	/// No oid was computed, for this reason.
+	Refused(Refusal),
+}
+
+/// Why a path has no canonical blob oid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
 	/// An external clean or process filter applies, so no oid was guessed.
 	UnsupportedFilter {
 		/// The filter driver's name.

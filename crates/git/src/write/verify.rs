@@ -136,7 +136,7 @@ impl GitRepository {
 			.into_iter();
 		let mut next_oid = |path: &RepoPath| match canonical.next() {
 			Some(Canonical::Oid(id)) => Ok(id),
-			Some(reason) => Err(ApplyError::Unverifiable {
+			Some(Canonical::Refused(reason)) => Err(ApplyError::Unverifiable {
 				path: path.clone(),
 				reason,
 			}),

@@ -12,14 +12,14 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 |---|---|
 | `crates/cli/src/main.rs` | Process entrypoint, `clap` parsing (injecting the terminal emblem on TTY top-level help), color initialization, command dispatch, error rendering, and stdout flush verification (`output::finish`). |
 | `crates/cli/src/cli.rs` | `clap` argument definitions (`Cli`, `Command`, shared flag groups) and order-preserving `--source` / `--pattern` extraction (`Cli::from_matches`, `ordered_sources`). |
-| `crates/cli/src/commands.rs` | Central command dispatch (`run`), project scope adjustment for document-targeted commands, second-truncated timestamps (`now`), and reviewer name fallback (`person`). |
-| `crates/cli/src/workspace.rs` | `Workspace` wrapper managing `-C`, canonical vs. display roots (`root` / `root_shown`), effective working directory (`current`), project discovery (`projects`), lexical path normalization, display formatting, and `CommandStyle` installation. |
+| `crates/cli/src/commands.rs` | Central command dispatch (`run`), project scope adjustment for document-targeted commands, second-truncated timestamps (`now`), and reviewer name fallback (`person`, and `default_reviewer`, which applies the core's `mutate::default_reviewer` to the names `GitRepository::reviewer_names` reads). |
+| `crates/cli/src/workspace.rs` | `Workspace` wrapper managing `-C`, canonical vs. display roots (`root` / `root_shown`), effective working directory (`current`), project discovery (`projects`), lexical path normalization, and display formatting, including the git commands that hints advise (`git_command`). |
 | `crates/cli/src/workspace/sources.rs` | Source specifier rebasing (`source_spec`), typed source selection (`selection`, `selection_from`), pattern spelling helpers, removals, and `--expect` parsing/display. |
 | `crates/cli/src/output.rs` | Global color state (`set_color`, `full_colour`), `Printer`, `--quiet`-immune data output (`data`), `stderr` errors (`error`), styling helpers, and the `FAILED_WRITE` exit-code latch. |
 | `crates/cli/src/mark.rs` | Half-block terminal emblem (`MARK`, `SMALL`) and 24-bit RGB gradient shading (`Gradient`, `dressed`, `shaded`). |
 | `crates/cli/src/describe.rs` | Shared human phrasing for subjects, facts, deadlines, source changes, deciding rules, config origins, and hints across `check`, `explain`, and `review`. |
 | `crates/cli/src/exit.rs` | Exit code constants (`0`, `1`, `2`, `3`, `4`, `64`), `Failure`, `refusal_code`, error chaining, and `ApplyError` formatting. |
-| `crates/cli/src/exit/render.rs` | Workspace-relative rendering of `ConfigError`, `Diagnostic`, and `Canonical` problems. |
+| `crates/cli/src/exit/render.rs` | Workspace-relative rendering of `ConfigError`, `Diagnostic`, `Refusal` problems, and a backend error's sources: `cause` writes the command an `AssumeUnchangedPlaceholder` advises through the workspace's `RenderContext`. |
 | `crates/cli/src/exit/render/mutation.rs` | `WorkspaceContext`: the `RenderContext` that shows the core's mutation messages with workspace-relative paths and commands. |
 
 ### Command handlers (`crates/cli/src/commands/`)

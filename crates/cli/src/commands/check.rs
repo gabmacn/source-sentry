@@ -195,7 +195,7 @@ fn evaluate_snapshot<S: Snapshot>(
 		at,
 		Some(context),
 	)
-	.map_err(|error| Failure::backend(&error))?;
+	.map_err(|error| Failure::backend_in(workspace, &error))?;
 	add_hints(workspace, &configs, &mut evaluation);
 	Ok((evaluation, Some(configs)))
 }

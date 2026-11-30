@@ -13,7 +13,7 @@ use crate::evaluate::run::{RuleOrigin, SubjectKind, Timing, check};
 use crate::evaluate::settings::SettingOrigin;
 use crate::model::{Fact, Outcome};
 use crate::policy::{Basis, ContextOrigin, ExitCode, RuleRef, Threshold};
-use crate::ports::Canonical;
+use crate::ports::{Canonical, Refusal};
 use crate::testing::path;
 
 /// A repository whose privacy policy, `docs/privacy.md`, has a week of grace
@@ -285,10 +285,10 @@ fn an_unsupported_filter_is_an_operational_error() {
 	let repo = privacy_policy();
 	let snapshot = repo.checkout().with_canonical(
 		"src/a.rs",
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "crypt".to_owned(),
 			attribute_origin: ".gitattributes:3".to_owned(),
-		},
+		}),
 	);
 	let evaluation = evaluate(&repo.history, &snapshot, day(3), None);
 	assert_eq!(kinds(&evaluation), [DiagnosticKind::UnsupportedFilter]);
@@ -326,7 +326,7 @@ fn a_submodule_source_is_a_configuration_error() {
 	]);
 	let snapshot = repo
 		.checkout()
-		.with_canonical("vendor/lib", Canonical::Submodule);
+		.with_canonical("vendor/lib", Canonical::Refused(Refusal::Submodule));
 	let evaluation = evaluate(&repo.history, &snapshot, day(1), None);
 	assert_eq!(kinds(&evaluation), [DiagnosticKind::Submodule]);
 	let diagnostic = &evaluation.diagnostics[0];
@@ -453,7 +453,7 @@ fn each_threshold_gives_its_exit_code() {
 	let configuration = repo.evaluate(day(3), Some("unknown"));
 	let snapshot = repo
 		.checkout()
-		.with_canonical("src/a.rs", Canonical::CrlfInIndex);
+		.with_canonical("src/a.rs", Canonical::Refused(Refusal::CrlfInIndex));
 	let operational = evaluate(&repo.history, &snapshot, day(3), Some("unknown"));
 
 	let codes: Vec<(u8, u8)> =

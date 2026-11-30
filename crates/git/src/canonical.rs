@@ -10,13 +10,13 @@
 //!   same batch with the LFS driver disabled, so git's built-in conversions
 //!   still apply to them; hydrated content becomes a pointer that is hashed
 //!   natively;
-//! - any other filter: [`Canonical::UnsupportedFilter`], with the line that
+//! - any other filter: [`Refusal::UnsupportedFilter`], with the line that
 //!   set it.
 //!
 //! Before the batch runs, [`crate::eol`] finds the files for which
 //! `git hash-object` and `git add` would disagree, because `git add` keeps
 //! CRLF line endings that the index already holds. They are reported as
-//! [`Canonical::CrlfInIndex`] instead of being hashed.
+//! [`Refusal::CrlfInIndex`] instead of being hashed.
 //!
 //! An edited placeholder, the plain file that stands for a symbolic link
 //! under `core.symlinks=false`, takes the same route: `git add` keeps the
@@ -40,10 +40,11 @@ use std::{
 };
 
 use source_sentry_core::ports::{
-	BackendError, BackendErrorKind, Canonical, ObjectId, RepoPath,
+	BackendError, BackendErrorKind, Canonical, ObjectId, Refusal, RepoPath,
 };
 
 use crate::{
+	advice::AssumeUnchangedPlaceholder,
 	attributes::{
 		self, Conversion, FilterLine, OriginContext, State, locate_filter,
 		resolve_filter,
@@ -134,10 +135,10 @@ impl<'a> Canonicalizer<'a> {
 				Some("lfs") => {
 					self.clean_lfs(work_dir, path, conversion, &mut lfs_extensions)?
 				}
-				Some(driver) => Some(Canonical::UnsupportedFilter {
+				Some(driver) => Some(Canonical::Refused(Refusal::UnsupportedFilter {
 					filter: driver.to_owned(),
 					attribute_origin: self.origin(path, driver),
-				}),
+				})),
 			};
 			if known.is_none() {
 				pending.push(position);
@@ -160,7 +161,7 @@ impl<'a> Canonicalizer<'a> {
 			if let Some(canonical) = placeholders.remove(&position) {
 				results[position] = Some(canonical);
 			} else if kept.contains(path) {
-				results[position] = Some(Canonical::CrlfInIndex);
+				results[position] = Some(Canonical::Refused(Refusal::CrlfInIndex));
 			} else {
 				batch.push(paths[position]);
 				batch_positions.push(position);
@@ -327,17 +328,9 @@ impl<'a> Canonicalizer<'a> {
 			return Ok(id);
 		}
 		if self.assume_unchanged(path)? {
-			let clear = self
-				.repository
-				.advised_command(&["update-index", "--no-assume-unchanged"], &[path]);
-			return Err(failure(
+			return Err(BackendError::new(
 				BackendErrorKind::Git,
-				format!(
-					"`{path}` is an edited placeholder of a symbolic link that is \
-					 marked assume-unchanged, so git does not compare it with the \
-					 index, and what `git add` would store for it cannot be \
-					 computed; clear the mark with `{clear}` and check again"
-				),
+				AssumeUnchangedPlaceholder { path: path.clone() },
 			));
 		}
 		self
@@ -450,7 +443,7 @@ impl<'a> Canonicalizer<'a> {
 		let pointer = match cleaned {
 			Cleaned::PassThrough => return Ok(None),
 			Cleaned::Extension => {
-				return Ok(Some(Canonical::UnsupportedLfsExtension));
+				return Ok(Some(Canonical::Refused(Refusal::UnsupportedLfsExtension)));
 			}
 			Cleaned::Hydrated(pointer) => pointer,
 		};
@@ -461,7 +454,7 @@ impl<'a> Canonicalizer<'a> {
 		let canonical = if configured {
 			// The clean filter would record the configured extensions in the
 			// pointer.
-			Canonical::UnsupportedLfsExtension
+			Canonical::Refused(Refusal::UnsupportedLfsExtension)
 		} else if conversion.working_tree_encoding.value().is_some() {
 			Canonical::Oid(self.hash_content_at(path, &pointer)?)
 		} else {
@@ -565,10 +558,10 @@ impl<'a> Canonicalizer<'a> {
 			return Ok(None);
 		}
 		let refused = |origin: String| {
-			Ok(Some(Canonical::UnsupportedFilter {
+			Ok(Some(Canonical::Refused(Refusal::UnsupportedFilter {
 				filter: word.to_owned(),
 				attribute_origin: origin,
-			}))
+			})))
 		};
 		// Only a line that sets `filter=<word>` makes the word a driver's
 		// name; a line that gives the state git printed, or no line where git

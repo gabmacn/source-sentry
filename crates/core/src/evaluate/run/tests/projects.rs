@@ -15,7 +15,7 @@ use crate::evaluate::run::projects::narrowed;
 use crate::evaluate::run::{Coverage, Evaluation, check, check_local};
 use crate::model::{DocumentId, Fact, Outcome};
 use crate::policy::ExitCode;
-use crate::ports::{BackendError, BackendErrorKind, Canonical};
+use crate::ports::{BackendError, BackendErrorKind, Canonical, Refusal};
 use crate::testing::{FakeHistory, FakeSnapshot, fake_oid, path};
 
 /// The other project's config.
@@ -115,12 +115,12 @@ fn a_healthy_citation_reports_only_the_citing_project() {
 fn a_hashing_error_on_a_cited_documents_source_is_reported() {
 	let repo = citing("version: 1\n", &up_guide(), &["up/guide.md"], &[]);
 	for canonical in [
-		Canonical::CrlfInIndex,
-		Canonical::UnsupportedLfsExtension,
-		Canonical::UnsupportedFilter {
+		Canonical::Refused(Refusal::CrlfInIndex),
+		Canonical::Refused(Refusal::UnsupportedLfsExtension),
+		Canonical::Refused(Refusal::UnsupportedFilter {
 			filter: "custom".to_owned(),
 			attribute_origin: ".gitattributes".to_owned(),
-		},
+		}),
 	] {
 		let snapshot = repo.checkout().with_canonical("up/code.rs", canonical);
 		let evaluation = evaluate(&repo.history, &snapshot, day(1), None);
@@ -150,7 +150,7 @@ fn a_hashing_error_on_an_unrelated_documents_source_is_not_reported() {
 	);
 	let snapshot = repo
 		.checkout()
-		.with_canonical("up/other.rs", Canonical::CrlfInIndex);
+		.with_canonical("up/other.rs", Canonical::Refused(Refusal::CrlfInIndex));
 	let direct = check_project(&repo.history, &snapshot, "up", day(1)).unwrap();
 	assert_eq!(kinds(&direct), [DiagnosticKind::CrlfInIndex]);
 

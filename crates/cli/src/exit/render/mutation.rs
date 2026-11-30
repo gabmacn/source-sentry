@@ -118,6 +118,9 @@ impl RenderContext for WorkspaceContext<'_> {
 			Suggestion::Renormalize(path) => self
 				.workspace
 				.git_command(&["add", "--renormalize"], &[path]),
+			Suggestion::ClearAssumeUnchanged(path) => self
+				.workspace
+				.git_command(&["update-index", "--no-assume-unchanged"], &[path]),
 			Suggestion::TrackInLockfile(document) => self.track_in_lockfile(document),
 		}
 	}
@@ -133,7 +136,7 @@ pub(super) fn render(
 ) -> String {
 	match error {
 		MutateError::Backend(_) | MutateError::InvalidSchedule(_) => {
-			super::super::chain(error)
+			super::super::chain_in(workspace, error)
 		}
 		_ => error
 			.display(&WorkspaceContext::new(workspace, inventory))

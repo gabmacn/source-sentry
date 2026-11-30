@@ -39,7 +39,7 @@ impl History for GitRepository {
 
 	/// Looks every path up in one commit's tree. A path that names a
 	/// directory or a submodule (gitlink) is `None`, because neither is a blob;
-	/// snapshots report submodules as `Canonical::Submodule` instead. A
+	/// snapshots report submodules as `Refusal::Submodule` instead. A
 	/// symbolic link is a blob holding its target.
 	fn blobs_at(
 		&self,

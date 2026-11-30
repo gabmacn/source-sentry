@@ -6,7 +6,8 @@ use std::{
 };
 
 use source_sentry_core::ports::{
-	BytesHash, PlannedDelete, PlannedWrite, Precondition, Snapshot as _,
+	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition,
+	Snapshot as _,
 };
 use tempfile::TempDir;
 
@@ -1036,4 +1037,44 @@ fn a_backup_whose_path_is_taken_meanwhile_is_kept() {
 	assert_eq!(backups.len(), 1);
 	let backup = directory.path().join(&backups[0]);
 	assert_eq!(fs::read(backup).unwrap(), b"gone");
+}
+
+/// An unverifiable target's message names the reason no oid was computed,
+/// in the core's wording, with commands as they run from the root.
+#[test]
+fn an_unverifiable_target_explains_its_reason() {
+	let reasons = [
+		Refusal::UnsupportedFilter {
+			filter: "lfs".to_owned(),
+			attribute_origin: ".gitattributes:1".to_owned(),
+		},
+		Refusal::UnsupportedLfsExtension,
+		Refusal::CrlfInIndex,
+		Refusal::Submodule,
+	];
+	let messages: Vec<String> = reasons
+		.into_iter()
+		.map(|reason| {
+			ApplyError::Unverifiable {
+				path: RepoPath::new("docs/a.rs").unwrap(),
+				reason,
+			}
+			.to_string()
+		})
+		.collect();
+	assert_eq!(
+		messages,
+		[
+			"cannot verify docs/a.rs: unsupported clean filter lfs \
+			 (.gitattributes:1). Evaluate committed blobs with --rev, or use a \
+			 supported conversion",
+			"cannot verify docs/a.rs: its Git LFS pointer uses extensions, which \
+			 are not supported",
+			"cannot verify docs/a.rs: the index holds it with CRLF line endings \
+			 although its attributes ask git to normalize it. Run `git add \
+			 --renormalize .`",
+			"cannot verify docs/a.rs: it is a submodule, and submodules are not \
+			 supported",
+		]
+	);
 }

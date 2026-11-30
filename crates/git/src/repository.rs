@@ -14,6 +14,16 @@ use crate::{
 	snapshot::{CommitSnapshot, WorkingTreeSnapshot},
 };
 
+/// The names git's configuration gives for recording a review, as
+/// [`GitRepository::reviewer_names`] reads them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewerNames {
+	/// The value of `source-sentry.reviewer`, or `None` when it is unset.
+	pub reviewer: Option<String>,
+	/// The value of `user.name`, or `None` when it is unset.
+	pub user_name: Option<String>,
+}
+
 /// A git repository opened for Source Sentry.
 ///
 /// It implements [`History`](source_sentry_core::ports::History), produces
@@ -23,7 +33,7 @@ use crate::{
 /// # Requirements
 ///
 /// The `git` executable must be on the `PATH` for working-tree snapshots,
-/// write plans and [`GitRepository::default_reviewer`]. History and
+/// write plans and [`GitRepository::reviewer_names`]. History and
 /// committed snapshots need only `git2`.
 ///
 /// Both SHA-1 and SHA-256 repositories can be opened. SHA-256
@@ -38,16 +48,7 @@ pub struct GitRepository {
 	common_dir: PathBuf,
 	prefix: Option<RepoPath>,
 	index_file: Option<PathBuf>,
-	command_style: Option<Box<CommandStyle>>,
 }
-
-/// Writes a git command that a message advises the user to run: given its
-/// arguments and the repository paths it names, it returns the command line.
-///
-/// A program that runs git elsewhere than in the working tree's root, such
-/// as after `-C`, sets one with [`GitRepository::set_command_style`], so that
-/// the advice runs as written where the user is.
-pub type CommandStyle = dyn Fn(&[&str], &[&RepoPath]) -> String + Send + Sync;
 
 impl std::fmt::Debug for GitRepository {
 	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -217,35 +218,7 @@ impl GitRepository {
 			common_dir,
 			prefix,
 			index_file: None,
-			command_style: None,
 		})
-	}
-
-	/// Sets how messages write the git commands they advise. Without one,
-	/// a command is written to run in the working tree's root: `git`, the
-	/// arguments, `--` and the repository paths.
-	pub fn set_command_style(
-		&mut self,
-		style: impl Fn(&[&str], &[&RepoPath]) -> String + Send + Sync + 'static,
-	) {
-		self.command_style = Some(Box::new(style));
-	}
-
-	/// A git command for a message, written in the style that
-	/// [`GitRepository::set_command_style`] set.
-	pub(crate) fn advised_command(
-		&self,
-		arguments: &[&str],
-		paths: &[&RepoPath],
-	) -> String {
-		if let Some(style) = &self.command_style {
-			return style(arguments, paths);
-		}
-		let mut words = vec!["git"];
-		words.extend(arguments);
-		words.push("--");
-		words.extend(paths.iter().map(|path| path.as_str()));
-		words.join(" ")
 	}
 
 	/// Where the directory that [`GitRepository::open_from_env`] started in
@@ -345,19 +318,19 @@ impl GitRepository {
 		CommitSnapshot::new(self, commit)
 	}
 
-	/// The name recorded by default for a review, a seal, a retirement or a
-	/// rename: `source-sentry.reviewer` from git's configuration when it is
-	/// set, or else git's `user.name`; `None` when both are unset or empty.
-	/// It reads git's own configuration, so every level and include git
-	/// honours applies. Each key has the value git uses, the one set last;
-	/// when that value is empty, the key counts as unset, even if another
-	/// level sets a name.
+	/// The two names git's configuration gives for recording a review, as
+	/// git reads them, with every level and include it honours: the value
+	/// of `source-sentry.reviewer` and that of `user.name`. Each is the
+	/// value git uses, the one set last, or `None` when no level sets the
+	/// key; a key set without a value reads as an empty name.
+	/// [`default_reviewer`](source_sentry_core::mutate::default_reviewer)
+	/// decides which of them is recorded.
 	///
 	/// # Errors
 	///
 	/// Fails with [`BackendErrorKind::GitExecutable`] when `git` cannot run or
 	/// fails, and with [`BackendErrorKind::Git`] when a name is not UTF-8.
-	pub fn default_reviewer(&self) -> Result<Option<String>, BackendError> {
+	pub fn reviewer_names(&self) -> Result<ReviewerNames, BackendError> {
 		let args = [
 			"config",
 			"--null",
@@ -368,7 +341,7 @@ impl GitRepository {
 		match finished.status.code() {
 			Some(0) => {}
 			// Git exits with 1 when neither key is set.
-			Some(1) => return Ok(None),
+			Some(1) => return Ok(ReviewerNames::default()),
 			_ => return Err(exit_failure(&args, &finished)),
 		}
 		let listed = String::from_utf8(finished.stdout).map_err(|source| {
@@ -378,10 +351,10 @@ impl GitRepository {
 				source,
 			)
 		})?;
+
 		// Each entry is `<key>\n<value>`, or `<key>` alone for a key without
 		// a value, and ends with a NUL. A key set at several levels is listed
-		// once for each; git uses the last, and only that value decides
-		// whether a name is set.
+		// once for each; git uses the last.
 		let named = |key: &str| {
 			listed
 				.split('\0')
@@ -390,10 +363,12 @@ impl GitRepository {
 				.filter(|(name, _)| *name == key)
 				.map(|(_, value)| value)
 				.next_back()
-				.filter(|value| !value.trim().is_empty())
 				.map(str::to_owned)
 		};
-		Ok(named(REVIEWER_KEY).or_else(|| named("user.name")))
+		Ok(ReviewerNames {
+			reviewer: named(REVIEWER_KEY),
+			user_name: named("user.name"),
+		})
 	}
 
 	/// Remembers `name` as this repository's default reviewer, in its local

@@ -67,11 +67,21 @@ impl Failure {
 		Self::new(OPERATIONAL, chain(error))
 	}
 
+	/// A backend failure, like [`Failure::backend`], from a step that can
+	/// fail with advice to run a git command, such as computing canonical
+	/// oids: the command is written to run where the user started.
+	pub(crate) fn backend_in(
+		workspace: &Workspace,
+		error: &BackendError,
+	) -> Self {
+		Self::new(OPERATIONAL, chain_in(workspace, error))
+	}
+
 	/// Configs that failed to load: exit 3 when they are invalid, 4 when the
 	/// snapshot could not be read.
 	pub(crate) fn load(workspace: &Workspace, error: &LoadError) -> Self {
 		match error {
-			LoadError::Backend(error) => Self::backend(error),
+			LoadError::Backend(error) => Self::backend_in(workspace, error),
 			LoadError::Invalid(errors) => {
 				let mut message = String::from("the configs are invalid:");
 				for error in errors {
@@ -118,7 +128,7 @@ impl Failure {
 				workspace.display_path(path),
 				render::canonical_problem(workspace, path, reason)
 			),
-			_ => chain(error),
+			_ => chain_in(workspace, error),
 		};
 		// A failed write, deletion or intent-to-add already says that nothing
 		// was changed, and a failed rollback must not say it.
@@ -189,10 +199,24 @@ fn refusal_code(error: &MutateError) -> u8 {
 /// An error and each of its sources, joined with `: `, skipping a source
 /// whose message the error already includes.
 fn chain(error: &dyn Error) -> String {
+	chain_shown(error, ToString::to_string)
+}
+
+/// [`chain`], with any git command a source advises written to run where
+/// the user started.
+fn chain_in(workspace: &Workspace, error: &dyn Error) -> String {
+	chain_shown(error, |cause| render::cause(workspace, cause))
+}
+
+/// [`chain`], with each source's message written by `show`.
+fn chain_shown(
+	error: &dyn Error,
+	show: impl Fn(&(dyn Error + 'static)) -> String,
+) -> String {
 	let mut message = error.to_string();
 	let mut source = error.source();
 	while let Some(cause) = source {
-		let text = cause.to_string();
+		let text = show(cause);
 		if !message.contains(&text) {
 			message.push_str(": ");
 			message.push_str(&text);
@@ -207,7 +231,7 @@ mod tests {
 	use std::process::Command;
 
 	use source_sentry_core::model::RepoPath;
-	use source_sentry_core::ports::Canonical;
+	use source_sentry_core::ports::Refusal;
 
 	use super::*;
 
@@ -276,7 +300,7 @@ mod tests {
 		let workspace = Workspace::open(Some(&docs)).unwrap();
 		let error = ApplyError::Unverifiable {
 			path: RepoPath::new("src/a.rs").unwrap(),
-			reason: Canonical::CrlfInIndex,
+			reason: Refusal::CrlfInIndex,
 		};
 		let failure = Failure::apply(&workspace, &error);
 		assert_eq!(failure.code, OPERATIONAL);

@@ -2,10 +2,12 @@
 
 use std::error::Error as _;
 
+use source_sentry_core::mutate::default_reviewer;
 use source_sentry_core::ports::{
-	BackendErrorKind, Canonical, History as _, RepoPath, Revision, Snapshot,
+	BackendErrorKind, Canonical, History as _, Refusal, RepoPath, Revision,
+	Snapshot,
 };
-use source_sentry_git::GitRepository;
+use source_sentry_git::{GitRepository, ReviewerNames};
 
 use crate::support::{TestRepo, path};
 
@@ -90,7 +92,7 @@ fn submodules_are_members_without_content() {
 			.canonical_oids(&[path("vendor/lib"), path("file.txt")])
 			.unwrap(),
 		[
-			Canonical::Submodule,
+			Canonical::Refused(Refusal::Submodule),
 			Canonical::Oid(repo.blob_at("HEAD", "file.txt")),
 		]
 	);
@@ -106,7 +108,7 @@ fn submodules_are_members_without_content() {
 	);
 	assert_eq!(
 		committed.canonical_oids(&[path("vendor/lib")]).unwrap(),
-		[Canonical::Submodule]
+		[Canonical::Refused(Refusal::Submodule)]
 	);
 	assert!(committed.read(&path("vendor/lib")).is_err());
 }
@@ -151,7 +153,7 @@ fn a_regular_file_in_a_submodule_conflict_is_a_member() {
 	);
 	assert_eq!(
 		snapshot.canonical_oids(&[path("source.txt")]).unwrap(),
-		[Canonical::Submodule]
+		[Canonical::Refused(Refusal::Submodule)]
 	);
 	assert_eq!(
 		snapshot.read(&path("source.txt")).unwrap_err().kind,
@@ -197,7 +199,7 @@ fn assert_populated_submodule(snapshot: &impl Snapshot, repo: &TestRepo) {
 			.canonical_oids(&[path("vendor/lib"), path(".gitmodules")])
 			.unwrap(),
 		[
-			Canonical::Submodule,
+			Canonical::Refused(Refusal::Submodule),
 			Canonical::Oid(repo.blob_at("HEAD", ".gitmodules")),
 		]
 	);
@@ -410,8 +412,27 @@ fn opening_outside_a_repository_fails() {
 	assert_eq!(error.kind, BackendErrorKind::Git);
 }
 
-/// A name remembered for Source Sentry comes before git's own, until it is
-/// forgotten; forgetting twice is not an error.
+/// The two names git's configuration gives, with the core's choice between
+/// them: the name recorded by default.
+fn names_and_default(
+	repository: &GitRepository,
+) -> (ReviewerNames, Option<String>) {
+	let names = repository.reviewer_names().unwrap();
+	let recorded =
+		default_reviewer(names.reviewer.as_deref(), names.user_name.as_deref());
+	(names, recorded)
+}
+
+/// The names as a test expects them.
+fn reviewers(reviewer: Option<&str>, user_name: Option<&str>) -> ReviewerNames {
+	ReviewerNames {
+		reviewer: reviewer.map(str::to_owned),
+		user_name: user_name.map(str::to_owned),
+	}
+}
+
+/// A name remembered for Source Sentry is read beside git's own, and comes
+/// before it, until it is forgotten; forgetting twice is not an error.
 #[test]
 fn a_remembered_reviewer_precedes_git_user_name_until_forgotten() {
 	let repo = TestRepo::init();
@@ -419,14 +440,20 @@ fn a_remembered_reviewer_precedes_git_user_name_until_forgotten() {
 	let repository = repo.open();
 	repository.remember_reviewer(Some("-A Name")).unwrap();
 	assert_eq!(
-		repository.default_reviewer().unwrap().as_deref(),
-		Some("-A Name")
+		names_and_default(&repository),
+		(
+			reviewers(Some("-A Name"), Some("Test Reviewer")),
+			Some("-A Name".to_owned())
+		)
 	);
 	repository.remember_reviewer(None).unwrap();
 	repository.remember_reviewer(None).unwrap();
 	assert_eq!(
-		repository.default_reviewer().unwrap().as_deref(),
-		Some("Test Reviewer")
+		names_and_default(&repository),
+		(
+			reviewers(None, Some("Test Reviewer")),
+			Some("Test Reviewer".to_owned())
+		)
 	);
 }
 
@@ -437,15 +464,18 @@ fn the_default_reviewer_is_git_user_name() {
 
 	let repository = repo.open();
 	assert_eq!(
-		repository.default_reviewer().unwrap().as_deref(),
-		Some("Test Reviewer")
+		names_and_default(&repository),
+		(
+			reviewers(None, Some("Test Reviewer")),
+			Some("Test Reviewer".to_owned())
+		)
 	);
 }
 
 /// The variable that hands [`default_reviewer_in_a_child`] its repository.
 const REVIEWER_REPOSITORY: &str = "SOURCE_SENTRY_TEST_REVIEWER_REPOSITORY";
-/// The variable that hands [`default_reviewer_in_a_child`] the name it
-/// expects, written with `{:?}`.
+/// The variable that hands [`default_reviewer_in_a_child`] the names and
+/// the name it expects, written with `{:?}`.
 const REVIEWER_EXPECTED: &str = "SOURCE_SENTRY_TEST_REVIEWER_EXPECTED";
 
 /// Run only by [`an_empty_name_at_a_more_specific_level_counts_as_unset`],
@@ -457,28 +487,32 @@ fn default_reviewer_in_a_child() {
 		return;
 	};
 	let expected = std::env::var(REVIEWER_EXPECTED).unwrap();
-	let reviewer = GitRepository::open(repository)
-		.unwrap()
-		.default_reviewer()
-		.unwrap();
-	assert_eq!(format!("{reviewer:?}"), expected);
+	let found = names_and_default(&GitRepository::open(repository).unwrap());
+	assert_eq!(format!("{found:?}"), expected);
 }
 
-/// A name takes the value git uses, the one set at the most specific level.
-/// When that value is empty, the key counts as unset even though the global
-/// configuration sets a name: an empty `source-sentry.reviewer` falls back
-/// to `user.name`, and an empty `user.name` leaves no name.
+/// A name takes the value git uses, the one set at the most specific level,
+/// and an empty value is read as it is. That empty value counts as unset
+/// even though the global configuration sets a name: an empty
+/// `source-sentry.reviewer` falls back to `user.name`, and an empty
+/// `user.name` leaves no name.
 #[test]
 fn an_empty_name_at_a_more_specific_level_counts_as_unset() {
 	let global_both = "[source-sentry]\n\treviewer = Global Reviewer\n\
 		[user]\n\tname = Global User\n";
 	// The global configuration, the keys set to an empty value in the
-	// repository's own, and the name expected.
-	let cases: [(&str, &[&str], Option<&str>); 4] = [
-		(global_both, &[], Some("Global Reviewer")),
+	// repository's own, the names read and the name recorded.
+	let cases: [(&str, &[&str], ReviewerNames, Option<&str>); 4] = [
+		(
+			global_both,
+			&[],
+			reviewers(Some("Global Reviewer"), Some("Test Author")),
+			Some("Global Reviewer"),
+		),
 		(
 			global_both,
 			&["source-sentry.reviewer"],
+			reviewers(Some(""), Some("Test Author")),
 			Some("Test Author"),
 		),
 		(
@@ -486,11 +520,17 @@ fn an_empty_name_at_a_more_specific_level_counts_as_unset() {
 	name = Global User
 ",
 			&["user.name"],
+			reviewers(None, Some("")),
 			None,
 		),
-		(global_both, &["source-sentry.reviewer", "user.name"], None),
+		(
+			global_both,
+			&["source-sentry.reviewer", "user.name"],
+			reviewers(Some(""), Some("")),
+			None,
+		),
 	];
-	for (global, emptied, expected) in cases {
+	for (global, emptied, read, recorded) in cases {
 		let repo = TestRepo::init();
 		for key in emptied {
 			repo.git(&["config", key, ""]);
@@ -511,7 +551,7 @@ fn an_empty_name_at_a_more_specific_level_counts_as_unset() {
 			.env(REVIEWER_REPOSITORY, repo.path())
 			.env(
 				REVIEWER_EXPECTED,
-				format!("{:?}", expected.map(str::to_owned)),
+				format!("{:?}", (read, recorded.map(str::to_owned))),
 			)
 			.output()
 			.unwrap();
@@ -569,7 +609,10 @@ fn reading_a_snapshot_writes_nothing() {
 	let paths = snapshot.paths().unwrap();
 	let oids = snapshot.canonical_oids(&paths).unwrap();
 	let notes = paths.iter().position(|path| path.as_str() == "notes.txt");
-	assert_eq!(oids[notes.unwrap()], Canonical::CrlfInIndex);
+	assert_eq!(
+		oids[notes.unwrap()],
+		Canonical::Refused(Refusal::CrlfInIndex)
+	);
 	for path in &paths {
 		snapshot.read(path).unwrap();
 	}
@@ -578,7 +621,7 @@ fn reading_a_snapshot_writes_nothing() {
 		commit.unwrap();
 	}
 	repository.blobs_at(&head, &paths).unwrap();
-	repository.default_reviewer().unwrap();
+	repository.reviewer_names().unwrap();
 	drop(snapshot);
 	drop(repository);
 

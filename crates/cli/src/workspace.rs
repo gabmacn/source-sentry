@@ -105,27 +105,6 @@ impl Workspace {
 		let scope = repository.prefix().cloned().unwrap_or_default();
 		let mut current = root.clone();
 		current.extend(scope.components());
-		// The backend's own advice names git commands too; they are written
-		// as this workspace writes them, to run where the user started.
-		let repo_argument = repo.map(Path::to_path_buf);
-		let mut repository = repository;
-		{
-			let (root, root_shown, current, repo_argument) = (
-				root.clone(),
-				root_shown.clone(),
-				current.clone(),
-				repo_argument.clone(),
-			);
-			repository.set_command_style(move |arguments, paths| {
-				git_command_line(
-					repo_argument.as_deref(),
-					arguments,
-					paths
-						.iter()
-						.map(|path| relative_path(&root, &root_shown, &current, path)),
-				)
-			});
-		}
 		Ok(Self {
 			scope,
 			projects,
@@ -133,7 +112,7 @@ impl Workspace {
 			root,
 			root_shown,
 			current,
-			repo_argument,
+			repo_argument: repo.map(Path::to_path_buf),
 		})
 	}
 

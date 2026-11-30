@@ -25,7 +25,7 @@ use crate::model::{
 	ClassName, DocumentId, PathDisplay, PathError, RebaseError, RecordedPaths,
 	RepoPath,
 };
-use crate::ports::{BackendError, Canonical};
+use crate::ports::{BackendError, Refusal};
 use crate::{CONFIG_NAME, DIR_NAME};
 
 /// Why a mutation command planned nothing.
@@ -135,8 +135,8 @@ pub enum MutateError {
 	NotCanonical {
 		/// The file.
 		path: RepoPath,
-		/// What the backend reported instead of an oid.
-		canonical: Canonical,
+		/// Why the backend computed no oid.
+		reason: Refusal,
 	},
 	/// An explicit selection that names no source.
 	NothingSelected {
@@ -577,11 +577,11 @@ impl MutateError {
 				 superseding record",
 				document = context.document(document),
 			),
-			Self::NotCanonical { path, canonical } => write!(
+			Self::NotCanonical { path, reason } => write!(
 				formatter,
 				"cannot canonicalize `{shown}`: {problem}; no oid was guessed",
 				shown = context.path(path),
-				problem = canonical_problem(context, path, canonical),
+				problem = canonical_problem(context, path, reason),
 			),
 			Self::NothingSelected { document } => write!(
 				formatter,
@@ -1053,31 +1053,30 @@ impl fmt::Display for Mismatch {
 	}
 }
 
-/// What a non-oid canonical value of `path` means, and how to fix it, with
-/// the command shown by `context`.
+/// Why `path` has no canonical oid, and how to fix it, with the command
+/// shown by `context`.
 pub fn canonical_problem<C: RenderContext + ?Sized>(
 	context: &C,
 	path: &RepoPath,
-	canonical: &Canonical,
+	reason: &Refusal,
 ) -> String {
-	match canonical {
-		Canonical::Oid(oid) => format!("it has the oid {oid}"),
-		Canonical::UnsupportedFilter {
+	match reason {
+		Refusal::UnsupportedFilter {
 			filter,
 			attribute_origin,
 		} => format!(
 			"unsupported clean filter {filter} ({attribute_origin}). Evaluate \
 			 committed blobs with --rev, or use a supported conversion"
 		),
-		Canonical::UnsupportedLfsExtension => {
+		Refusal::UnsupportedLfsExtension => {
 			"its Git LFS pointer uses extensions, which are not supported".to_owned()
 		}
-		Canonical::CrlfInIndex => format!(
+		Refusal::CrlfInIndex => format!(
 			"the index holds it with CRLF line endings although its attributes \
 			 ask git to normalize it. Run `{}`",
 			context.command(&Suggestion::Renormalize(path))
 		),
-		Canonical::Submodule => {
+		Refusal::Submodule => {
 			"it is a submodule, and submodules are not supported".to_owned()
 		}
 	}

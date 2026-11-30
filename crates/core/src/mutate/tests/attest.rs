@@ -12,7 +12,7 @@ use crate::mutate::{
 	AttestRequest, AttestedEntry, Expectation, Mismatch, MutateError, Selection,
 	attest,
 };
-use crate::ports::{BytesHash, Canonical, Snapshot as _};
+use crate::ports::{BytesHash, Canonical, Refusal, Snapshot as _};
 
 /// An attestation of every source of `document`, without expectations.
 fn request(document: DocumentId) -> AttestRequest {
@@ -459,12 +459,15 @@ fn a_sealed_record_is_refused() {
 #[test]
 fn a_source_without_a_canonical_oid_is_refused() {
 	let tree = on_file();
-	let canonical = Canonical::UnsupportedFilter {
+	let reason = Refusal::UnsupportedFilter {
 		filter: "crypt".to_owned(),
 		attribute_origin: ".gitattributes:1".to_owned(),
 	};
-	let tree =
-		Tree::of(tree.snapshot.with_canonical("src/a.rs", canonical.clone()));
+	let tree = Tree::of(
+		tree
+			.snapshot
+			.with_canonical("src/a.rs", Canonical::Refused(reason.clone())),
+	);
 	let error = attest(
 		&tree.snapshot,
 		&tree.inventory,
@@ -473,13 +476,13 @@ fn a_source_without_a_canonical_oid_is_refused() {
 	.unwrap_err();
 	let MutateError::NotCanonical {
 		path: file,
-		canonical: found,
+		reason: found,
 	} = &error
 	else {
 		panic!("expected a refusal, got {error:?}");
 	};
 	assert_eq!(file, &path("src/a.rs"));
-	assert_eq!(found, &canonical);
+	assert_eq!(found, &reason);
 	assert!(error.to_string().contains("--rev"), "{error}");
 }
 

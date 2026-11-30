@@ -587,7 +587,7 @@ impl<'a> Session<'a> {
 		let paths: Vec<RepoPath> = step.files.keys().cloned().collect();
 		let oids = snapshot
 			.canonical_oids(&paths)
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		let mut writes = Vec::new();
 		for (((path, (before, _)), oid), read_hash) in
 			step.files.iter().zip(oids).zip(read)

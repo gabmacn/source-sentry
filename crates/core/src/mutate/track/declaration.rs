@@ -11,7 +11,7 @@ use crate::model::{
 	Declaration, DocumentId, PathError, PathSource, PatternSource, RepoPath,
 	SourceDecl, SourceGlob, resolve_project_source,
 };
-use crate::ports::{Canonical, Snapshot};
+use crate::ports::{Canonical, Refusal, Snapshot};
 
 /// The pattern `declared` of a document in `project`, resolved from where it
 /// is declared, as the declaration reader compares patterns: `src/*.rs` in
@@ -174,7 +174,7 @@ pub(in crate::mutate) fn sources<S: Snapshot>(
 	if let Some(((path, source), _)) = named
 		.into_iter()
 		.zip(canonical)
-		.find(|(_, canonical)| *canonical == Canonical::Submodule)
+		.find(|(_, canonical)| *canonical == Canonical::Refused(Refusal::Submodule))
 	{
 		return Err(MutateError::SubmoduleSource {
 			document: document.clone(),

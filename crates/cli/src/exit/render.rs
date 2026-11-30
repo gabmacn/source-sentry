@@ -8,7 +8,8 @@ use source_sentry_core::claims::Inventory;
 use source_sentry_core::config::ConfigError;
 use source_sentry_core::model::RepoPath;
 use source_sentry_core::mutate::MutateError;
-use source_sentry_core::ports::Canonical;
+use source_sentry_core::ports::Refusal;
+use source_sentry_git::AssumeUnchangedPlaceholder;
 
 use self::mutation::WorkspaceContext;
 use crate::workspace::Workspace;
@@ -20,18 +21,32 @@ pub(super) fn config(workspace: &Workspace, error: &ConfigError) -> String {
 		.to_string()
 }
 
-/// What a non-oid canonical value of `path` means, and how to fix it, with
-/// any command written to run where the user started.
+/// Why `path` has no canonical oid, and how to fix it, with any command
+/// written to run where the user started.
 pub(super) fn canonical_problem(
 	workspace: &Workspace,
 	path: &RepoPath,
-	canonical: &Canonical,
+	reason: &Refusal,
 ) -> String {
 	source_sentry_core::mutate::canonical_problem(
 		&WorkspaceContext::new(workspace, None),
 		path,
-		canonical,
+		reason,
 	)
+}
+
+/// One source of an error, with any git command it advises written to run
+/// where the user started.
+pub(super) fn cause(
+	workspace: &Workspace,
+	cause: &(dyn std::error::Error + 'static),
+) -> String {
+	match cause.downcast_ref::<AssumeUnchangedPlaceholder>() {
+		Some(placeholder) => {
+			placeholder.message(&WorkspaceContext::new(workspace, None))
+		}
+		None => cause.to_string(),
+	}
 }
 
 /// A planner refusal whose structured paths belong to this invocation.

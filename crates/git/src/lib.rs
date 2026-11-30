@@ -13,8 +13,9 @@
 //! - [`GitRepository::apply`] applies a [`WritePlan`] all or nothing. It is the
 //!   only code in Source Sentry that writes files, and `check` never calls it.
 //!   Files it creates are marked intent-to-add.
-//! - [`GitRepository::default_reviewer`] reads the name to record from git's
-//!   configuration, and [`GitRepository::remember_reviewer`] stores one there.
+//! - [`GitRepository::reviewer_names`] reads the names git's configuration
+//!   gives for recording a review, and [`GitRepository::remember_reviewer`]
+//!   stores one there; the core decides which name is recorded.
 //! - [`GitRepository::path_commits`] lists the commits that changed a path.
 //!
 //! `git2` reads history and objects. The `git` executable, which must be on
@@ -37,6 +38,7 @@
 //! [`History`]: source_sentry_core::ports::History
 //! [`WritePlan`]: source_sentry_core::ports::WritePlan
 
+mod advice;
 mod attributes;
 mod canonical;
 mod command;
@@ -55,7 +57,8 @@ mod repository;
 mod snapshot;
 mod write;
 
+pub use advice::AssumeUnchangedPlaceholder;
 pub use log::{PathCommit, PathCommits};
-pub use repository::{CommandStyle, GitRepository};
+pub use repository::{GitRepository, ReviewerNames};
 pub use snapshot::{CommitSnapshot, WorkingTreeSnapshot};
 pub use write::{ApplyError, Unwritable};

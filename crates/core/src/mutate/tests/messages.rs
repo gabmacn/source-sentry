@@ -14,7 +14,7 @@ use crate::claims::{Diagnostic, DiagnosticKind, Location};
 use crate::config::{ConfigError, ConfigErrorKind};
 use crate::evaluate::schedule::ScheduleError;
 use crate::model::{ClassName, DocumentId, PathError, RebaseError, RepoPath};
-use crate::ports::{BackendError, BackendErrorKind, Canonical};
+use crate::ports::{BackendError, BackendErrorKind, Refusal};
 use crate::testing::fake_oid;
 
 /// Every refusal, with variations for each branch of its message, whose
@@ -88,9 +88,9 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		oid: oid(),
 	};
 	let absent = |name: &str| Expectation::Absent { path: path(name) };
-	let canonical = |canonical| MutateError::NotCanonical {
+	let canonical = |reason| MutateError::NotCanonical {
 		path: path("a.rs"),
-		canonical,
+		reason,
 	};
 
 	vec![
@@ -170,14 +170,13 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			at: "2026-01-02T03:04:05Z".parse().unwrap(),
 		},
-		canonical(Canonical::Oid(oid())),
-		canonical(Canonical::UnsupportedFilter {
+		canonical(Refusal::UnsupportedFilter {
 			filter: "lfs".to_owned(),
 			attribute_origin: ".gitattributes:1".to_owned(),
 		}),
-		canonical(Canonical::UnsupportedLfsExtension),
-		canonical(Canonical::CrlfInIndex),
-		canonical(Canonical::Submodule),
+		canonical(Refusal::UnsupportedLfsExtension),
+		canonical(Refusal::CrlfInIndex),
+		canonical(Refusal::Submodule),
 		MutateError::NothingSelected {
 			document: local("a.md"),
 		},
@@ -508,7 +507,6 @@ the repository backend failed (a file could not be read)
 `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-cannot canonicalize `a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed
@@ -608,7 +606,6 @@ the repository backend failed (a file could not be read)
 `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-cannot canonicalize `docs/a.rs`: it has the oid sha1:ed7002b439e9ac845f22357d822bac1444730fbd; no oid was guessed
 cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
 cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed

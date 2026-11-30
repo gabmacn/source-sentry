@@ -257,6 +257,26 @@ pub(super) fn remote_lockfile_path(
 		.map_err(|_| invalid())
 }
 
+/// The name recorded by default for a review, a seal, a retirement or a
+/// rename, from the two names git's configuration gives: `reviewer`, the
+/// value of `source-sentry.reviewer`, when it is set, or else `user_name`,
+/// the value of `user.name`; `None` when both are unset or blank.
+///
+/// Each value is the one git uses, the one set last. A blank value counts
+/// as unset, even if another level of git's configuration sets a name.
+#[must_use]
+pub fn default_reviewer(
+	reviewer: Option<&str>,
+	user_name: Option<&str>,
+) -> Option<String> {
+	let set = |value: &str| !value.trim().is_empty();
+
+	reviewer
+		.filter(|value| set(value))
+		.or_else(|| user_name.filter(|value| set(value)))
+		.map(str::to_owned)
+}
+
 /// Checks a reviewer's name before it is written: names only,
 /// never emails, and never blank.
 ///
@@ -428,9 +448,9 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 			.zip(self.canonical(paths)?)
 			.map(|(path, canonical)| match canonical {
 				Canonical::Oid(oid) => Ok(oid),
-				canonical => Err(MutateError::NotCanonical {
+				Canonical::Refused(reason) => Err(MutateError::NotCanonical {
 					path: path.clone(),
-					canonical,
+					reason,
 				}),
 			})
 			.collect()
