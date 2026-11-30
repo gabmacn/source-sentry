@@ -30,6 +30,52 @@ that version's section, so a release cannot be made without one.
   the commands could not write themselves: a name must use ASCII letters,
   digits, `-`, `_` and `.`, and must not start with `.`. Before, any name
   without `@` was read, such as `legal team.lock` or `.hidden.lock`.
+- The `source-sentry-core` crate's modules form a strict layering, and the
+  items that broke it moved down. `SourceGlob` and `PatternProblem` are in
+  `model` instead of `claims`, and `directory` is `model::directory`
+  instead of `report::directory`. `model::Position` replaces
+  `adapters::Position` and `config::Position`; it has no `Display`, but
+  `compact` (`L:C`) and `in_words` (`line L, column C`). Recurrence
+  validation, with `ScheduleError` and `Recurrence`, lives in a new
+  `schedule` module, and `evaluate::schedule` re-exports it. `Origin` is
+  either `BuiltIn` or `Config`, and `Scope::BuiltIn` and
+  `Origin::built_in` are gone. `SLUG_SHORT` is removed, since the command
+  has no short alias.
+- Values whose fields had to agree in the `source-sentry-core` crate are
+  now types that cannot disagree. `PlannedWrite` has one `precondition`, a
+  `Precondition` that is `Absent` or `Present { expected, read_hash }`,
+  in place of `expected` and `read_hash`. `PathSource` carries
+  `attestation: Option<Attestation>` in place of `oid` and `reviewed`; the
+  written format is unchanged. `Canonical` is `Oid` or `Refused(Refusal)`,
+  and `MutateError::NotCanonical` and `ApplyError::Unverifiable` hold the
+  `Refusal`. `TrackRequest` names its placement with `target:
+  Option<Target>` in place of `target` and `placement_named`.
+- Each refusal of the `source-sentry-core` crate's `mutate` module is
+  written once and shown through a `RenderContext`, which decides how paths
+  and suggested commands read: `MutateError::display` takes one, and
+  `Display` uses the repository's own spelling.
+- The rules of interactive review are in a new `review` module of the
+  `source-sentry-core` crate: which documents a review asks about and in
+  what order, when an answer records a reread, how a review narrows to
+  picked sources, and the plan that takes an answer back.
+- The reviewer that `attest` and `review` record by default is decided by
+  `mutate::default_reviewer` in the `source-sentry-core` crate.
+  `GitRepository::default_reviewer` in the `source-sentry-git` crate
+  becomes `reviewer_names`, which returns the configured names as git
+  reads them, and `CommandStyle` and `set_command_style` are gone: advice
+  to run a git command is carried as data, and the caller writes it.
+
+### Fixed
+
+- In the full-screen `review`, a drag from one pick list into the other
+  starts a new range. Before, a range begun with Shift+Down in the sidebar
+  and continued by a drag over the sources picked the wrong files.
+- A write that has to create a directory refuses it when it has become a
+  symbolic link since the write was checked, before staging anything
+  through it. Before, a temporary file could be written into the link's
+  target before the refusal.
+- The git commands that find the repository ignore replacement refs, as
+  every other git command Source Sentry runs already did.
 
 ## [0.2.0] - 2026-11-22
 
