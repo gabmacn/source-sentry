@@ -6,6 +6,7 @@ mod diff;
 mod edits;
 mod expectation;
 mod init;
+mod messages;
 mod migrate;
 mod relocate;
 mod rename;

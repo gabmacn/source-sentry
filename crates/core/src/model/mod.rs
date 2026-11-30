@@ -7,6 +7,7 @@
 //! [`crate::adapters`] and [`crate::config`].
 
 mod declaration;
+mod display;
 mod identity;
 mod oid;
 mod path;
@@ -19,6 +20,7 @@ pub use declaration::{
 	PathSource, PatternSource, Rename, Retired, Review, Schedule, Seal,
 	SourceDecl, UnpairedAttestation, parse_date, whole_second,
 };
+pub use display::{PathDisplay, RecordedPaths};
 pub use identity::{DocumentId, IdentityError, RemoteIdentity, Service};
 pub use oid::{CommitId, HashAlgorithm, ObjectId, OidError};
 pub(crate) use path::{

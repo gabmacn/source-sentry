@@ -3,7 +3,7 @@
 use std::fmt;
 
 use super::ConfigKind;
-use crate::model::RepoPath;
+use crate::model::{PathDisplay, RecordedPaths, RepoPath};
 use crate::ports::BackendError;
 
 /// A position in a config file.
@@ -109,15 +109,34 @@ impl ConfigError {
 	#[must_use]
 	pub fn message(&self) -> String {
 		let mut text = String::new();
-		let _ = self.write_problem(&mut text, self.position.is_some());
+		let _ =
+			self.write_problem(&mut text, &RecordedPaths, self.position.is_some());
 		text
 	}
 
+	/// This error with its paths shown by `paths`: the file and the
+	/// position, then the setting, the problem, the import chain and the
+	/// correction.
+	pub fn display<'a, P: PathDisplay + ?Sized>(
+		&'a self,
+		paths: &'a P,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| {
+			formatter.write_str(&paths.path(&self.file))?;
+			if let Some(position) = self.position {
+				write!(formatter, ":{position}")?;
+			}
+			formatter.write_str(": ")?;
+			self.write_problem(formatter, paths, true)
+		})
+	}
+
 	/// Writes the setting, when `setting` asks for it, the problem, the
-	/// import chain and the correction.
-	fn write_problem(
+	/// import chain shown by `paths`, and the correction.
+	fn write_problem<P: PathDisplay + ?Sized>(
 		&self,
 		out: &mut impl fmt::Write,
+		paths: &P,
 		setting: bool,
 	) -> fmt::Result {
 		if setting && let Some(setting) = &self.setting {
@@ -128,7 +147,7 @@ impl ConfigError {
 			let chain = self
 				.import_chain
 				.iter()
-				.map(ToString::to_string)
+				.map(|path| paths.path(path))
 				.collect::<Vec<_>>()
 				.join(" → ");
 			write!(out, " (imported through {chain})")?;
@@ -142,12 +161,7 @@ impl ConfigError {
 
 impl fmt::Display for ConfigError {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "{}", self.file)?;
-		if let Some(position) = self.position {
-			write!(formatter, ":{position}")?;
-		}
-		formatter.write_str(": ")?;
-		self.write_problem(formatter, true)
+		self.display(&RecordedPaths).fmt(formatter)
 	}
 }
 

@@ -22,7 +22,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::Mismatch;
-use crate::model::{ObjectId, OidError, PathError, RepoPath};
+use crate::model::{ObjectId, OidError, PathDisplay, PathError, RepoPath};
 
 /// The word that marks an expected removal.
 const ABSENT: &str = "absent";
@@ -52,16 +52,33 @@ impl Expectation {
 			Self::Present { path, .. } | Self::Absent { path } => path,
 		}
 	}
+
+	/// This expectation with its file shown by `paths`.
+	pub fn display<'a, P: PathDisplay + ?Sized>(
+		&'a self,
+		paths: &'a P,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| {
+			self.write(formatter, &paths.path(self.path()))
+		})
+	}
+
+	/// Writes this expectation with its file spelled `path`.
+	fn write(
+		&self,
+		formatter: &mut fmt::Formatter<'_>,
+		path: &str,
+	) -> fmt::Result {
+		match self {
+			Self::Present { oid, .. } => write!(formatter, "{path}@{oid}"),
+			Self::Absent { .. } => write!(formatter, "{path}@{ABSENT}"),
+		}
+	}
 }
 
 impl fmt::Display for Expectation {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
-			Self::Present { path, oid } => {
-				write!(formatter, "{}@{oid}", path.as_str())
-			}
-			Self::Absent { path } => write!(formatter, "{}@{ABSENT}", path.as_str()),
-		}
+		self.write(formatter, self.path().as_str())
 	}
 }
 

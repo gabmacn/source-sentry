@@ -9,7 +9,7 @@ use super::edits::Edits;
 use super::repo::{Placement, Repo, lockfile_path, remote_lockfile_path};
 use super::select::declared;
 use super::verify::verify;
-use super::{Inherited, MutateError, Planned};
+use super::{Inherited, MutateError, Planned, RenderContext};
 use crate::adapters::Adapter;
 use crate::claims::{
 	Claim, FRONTMATTER_FIELD, Inventory, Location, Mode, ResolvedSource,
@@ -19,7 +19,8 @@ use crate::config::ConfigSet;
 use crate::evaluate::schedule::invalid_rules;
 use crate::model::{
 	CadenceSetting, ClassName, Declaration, DocumentId, PathError, PathSource,
-	PatternSource, RepoPath, Schedule, SourceDecl, resolve_project_source,
+	PatternSource, RecordedPaths, RepoPath, Schedule, SourceDecl,
+	resolve_project_source,
 };
 use crate::ports::{Canonical, Snapshot};
 
@@ -57,25 +58,39 @@ pub enum Target {
 	},
 }
 
+impl Target {
+	/// This target with its lockfile and project shown by `context`, as the
+	/// placement it names, or the nearest local lockfile.
+	pub fn display<'a, C: RenderContext + ?Sized>(
+		&'a self,
+		context: &'a C,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| {
+			let placement = match self {
+				Self::Lockfile { directory: None } => {
+					return formatter.write_str("in a local lockfile");
+				}
+				Self::OnFile => Placement::OnFile,
+				Self::Lockfile {
+					directory: Some(directory),
+				} => Placement::Lockfile {
+					directory: directory.clone(),
+				},
+				Self::Remote { project, owner } => Placement::Remote {
+					project: project.clone(),
+					owner: owner.clone(),
+				},
+			};
+
+			write!(formatter, "{}", placement.display(context))
+		})
+	}
+}
+
+/// Writes the target with the paths the repository records.
 impl fmt::Display for Target {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
-			Self::OnFile => Placement::OnFile.fmt(formatter),
-			Self::Lockfile { directory: None } => {
-				formatter.write_str("in a local lockfile")
-			}
-			Self::Lockfile {
-				directory: Some(directory),
-			} => Placement::Lockfile {
-				directory: directory.clone(),
-			}
-			.fmt(formatter),
-			Self::Remote { project, owner } => Placement::Remote {
-				project: project.clone(),
-				owner: owner.clone(),
-			}
-			.fmt(formatter),
-		}
+		self.display(&RecordedPaths).fmt(formatter)
 	}
 }
 

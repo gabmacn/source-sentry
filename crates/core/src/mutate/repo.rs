@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use super::MutateError;
+use super::{MutateError, RenderContext};
 use crate::claims::{
 	Claim, DiagnosticKind, Inventory, LockfileKind, Mode, SeriesMembers,
 };
-use crate::model::{DocumentId, Lifecycle, ObjectId, RepoPath};
+use crate::model::{DocumentId, Lifecycle, ObjectId, RecordedPaths, RepoPath};
 use crate::ports::{BackendError, BackendErrorKind, Canonical, Snapshot};
 use crate::{DIR_NAME, LOCKFILE_NAME, REMOTES_DIR_NAME};
 
@@ -54,23 +54,32 @@ impl Placement {
 	}
 }
 
+impl Placement {
+	/// This placement with its lockfile and project shown by `context`.
+	pub fn display<'a, C: RenderContext + ?Sized>(
+		&'a self,
+		context: &'a C,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| match self {
+			Self::OnFile => formatter.write_str("on-file"),
+			Self::Lockfile { directory } => write!(
+				formatter,
+				"in {}",
+				context.file_in(directory, LOCKFILE_NAME)
+			),
+			Self::Remote { project, owner } => write!(
+				formatter,
+				"in the owner lockfile of `{owner}` in project {}",
+				context.path(project)
+			),
+		})
+	}
+}
+
+/// Writes the placement with the paths the repository records.
 impl fmt::Display for Placement {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
-			Self::OnFile => formatter.write_str("on-file"),
-			Self::Lockfile { directory } if directory.is_root() => {
-				write!(formatter, "in {LOCKFILE_NAME}")
-			}
-			Self::Lockfile { directory } => {
-				write!(formatter, "in {directory}/{LOCKFILE_NAME}")
-			}
-			Self::Remote { project, owner } => {
-				write!(
-					formatter,
-					"in the owner lockfile of `{owner}` in project {project}"
-				)
-			}
-		}
+		self.display(&RecordedPaths).fmt(formatter)
 	}
 }
 

@@ -71,7 +71,9 @@ pub use attest::{
 	AttestRequest, AttestSummary, AttestedEntry, AttestedSource, attest,
 };
 pub use diff::{Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff};
-pub use error::{Mismatch, MutateError};
+pub use error::{
+	Mismatch, MutateError, RenderContext, Suggestion, canonical_problem,
+};
 pub use expectation::{Expectation, ExpectationError};
 pub use init::{
 	Candidates, ClaimedDocument, InitPreview, InitRequest, InitSummary, init,

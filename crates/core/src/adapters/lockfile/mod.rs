@@ -36,6 +36,7 @@ use crate::model::{
 	Declaration, IdentityError, Lockfile, PathError, RemoteIdentity, RepoPath,
 	Retired, SourceDecl,
 };
+use crate::model::{PathDisplay, RecordedPaths};
 
 /// The lockfile format version that this version of Source Sentry reads and
 /// writes.
@@ -127,13 +128,37 @@ pub enum LockfileError {
 	},
 	/// Writing: a document of a [`LocalLockfile`] is not strictly inside its
 	/// directory.
-	#[error("`{path}` is not inside the lockfile's directory `{directory}`")]
+	#[error("{}", self.display(&RecordedPaths))]
 	OutsideDirectory {
 		/// The document.
 		path: RepoPath,
 		/// The lockfile's directory.
 		directory: RepoPath,
 	},
+}
+
+impl LockfileError {
+	/// This error with its paths shown by `paths`.
+	pub fn display<'a, P: PathDisplay + ?Sized>(
+		&'a self,
+		paths: &'a P,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| match self {
+			Self::OutsideDirectory { path, directory } => write!(
+				formatter,
+				"`{}` is not inside the lockfile's directory `{}`",
+				paths.path(path),
+				paths.path(directory)
+			),
+			Self::Syntax { .. }
+			| Self::DuplicateKey { .. }
+			| Self::UnsupportedSchema { .. }
+			| Self::Invalid { .. }
+			| Self::Key { .. }
+			| Self::Declaration(_)
+			| Self::InvalidTombstones { .. } => fmt::Display::fmt(self, formatter),
+		})
+	}
 }
 
 /// `the lockfile` for the top level, or the path in backticks.

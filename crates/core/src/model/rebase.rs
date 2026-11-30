@@ -1,9 +1,11 @@
 //! Re-expressing source declarations between directories.
 
+use std::fmt;
+
 use globset::GlobBuilder;
 
 use super::path::{GLOB_SYNTAX, Segment, has_glob, segments};
-use super::{PathError, RepoPath};
+use super::{PathDisplay, PathError, RecordedPaths, RepoPath};
 
 /// Why a source cannot be re-expressed safely.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -15,11 +17,30 @@ pub enum RebaseError {
 	#[error("`..` follows a wildcard; write the directories out instead")]
 	ParentAfterWildcard,
 	/// A directory would introduce glob syntax into the resolved pattern.
-	#[error("the directory `{0}` contains glob metacharacters")]
+	#[error("{}", self.display(&RecordedPaths))]
 	PatternDirectory(RepoPath),
 	/// The glob syntax is invalid.
 	#[error("invalid glob syntax: {0}")]
 	Glob(String),
+}
+
+impl RebaseError {
+	/// This error with its paths shown by `paths`.
+	pub fn display<'a, P: PathDisplay + ?Sized>(
+		&'a self,
+		paths: &'a P,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| match self {
+			Self::PatternDirectory(directory) => write!(
+				formatter,
+				"the directory `{}` contains glob metacharacters",
+				paths.path(directory)
+			),
+			Self::Path(_) | Self::ParentAfterWildcard | Self::Glob(_) => {
+				fmt::Display::fmt(self, formatter)
+			}
+		})
+	}
 }
 
 /// Re-expresses `declared`, a source path written relative to the directory `from`, relative to the directory `to`. A `/`-rooted spelling is returned unchanged.

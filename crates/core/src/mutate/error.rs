@@ -2,11 +2,18 @@
 //!
 //! Every refusal names what to fix. None of them is a partial result: a
 //! refused command plans nothing.
+//!
+//! Each message is written once, in [`MutateError::display`], against a
+//! [`RenderContext`] that shows its paths, locations and commands.
 
+mod context;
+
+use std::error::Error;
 use std::fmt;
 
 use jiff::Timestamp;
 
+pub use self::context::{RenderContext, Suggestion};
 use super::{Expectation, Placement, Target};
 use crate::adapters::Adapter;
 use crate::adapters::frontmatter::FrontmatterError;
@@ -14,16 +21,17 @@ use crate::adapters::lockfile::LockfileError;
 use crate::claims::{Diagnostic, Location};
 use crate::config::{ConfigError, LoadError};
 use crate::evaluate::schedule::ScheduleError;
-use crate::model::{ClassName, DocumentId, PathError, RebaseError, RepoPath};
+use crate::model::{
+	ClassName, DocumentId, PathDisplay, PathError, RebaseError, RecordedPaths,
+	RepoPath,
+};
 use crate::ports::{BackendError, Canonical};
+use crate::{CONFIG_NAME, DIR_NAME};
 
 /// Why a mutation command planned nothing.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum MutateError {
 	/// A local declaration cannot be placed outside the document's own project.
-	#[error(
-		"`{document}` belongs to project {project}, so its declaration cannot be placed in {destination}. To move the document, use `git mv` followed by `source-sentry rename`"
-	)]
 	OutsideProject {
 		/// The document that stays in place.
 		document: DocumentId,
@@ -33,9 +41,6 @@ pub enum MutateError {
 		destination: RepoPath,
 	},
 	/// A destination project lacks an explicitly assigned class.
-	#[error(
-		"destination project {project} does not define class `{class}`; declare or import the class before moving the declaration"
-	)]
 	DestinationClass {
 		/// The missing class.
 		class: ClassName,
@@ -44,7 +49,6 @@ pub enum MutateError {
 	},
 
 	/// A rename does not satisfy its preconditions.
-	#[error("cannot rename `{old}` to `{new}`: {reason}")]
 	RenameRefused {
 		/// The old identity.
 		old: DocumentId,
@@ -54,22 +58,15 @@ pub enum MutateError {
 		reason: &'static str,
 	},
 	/// A source cannot retain its identity after a document rename.
-	#[error(
-		"cannot rename `{document}`: cannot re-express source `{declared}`: {error}"
-	)]
 	CannotRenameSource {
 		/// The document whose declaration changes.
 		document: DocumentId,
 		/// The source's old spelling.
 		declared: String,
-		/// Why re-expression failed.
-		#[source]
+		/// Why re-expression failed, which is also the refusal's source.
 		error: RebaseError,
 	},
 	/// A pattern already holds a review at the destination path.
-	#[error(
-		"the pattern `{pattern}` of `{document}` already reviews `{path}`. Run `diff` and review the pattern's membership before renaming; neither review was discarded"
-	)]
 	RenameMemberConflict {
 		/// The dependent document.
 		document: DocumentId,
@@ -79,9 +76,6 @@ pub enum MutateError {
 		path: RepoPath,
 	},
 	/// A predecessor's source cannot retain its identity at the new location.
-	#[error(
-		"cannot register `{document}`: cannot inherit source `{declared}` from `{predecessor}`: {error}"
-	)]
 	CannotInherit {
 		/// The new entry.
 		document: DocumentId,
@@ -89,16 +83,14 @@ pub enum MutateError {
 		predecessor: RepoPath,
 		/// The source spelling in the predecessor.
 		declared: String,
-		/// Why re-expression failed.
-		#[source]
+		/// Why re-expression failed, which is also the refusal's source.
 		error: RebaseError,
 	},
 	/// The repository could not be read, so the command could not complete
-	/// (exit 4).
-	#[error(transparent)]
-	Backend(#[from] BackendError),
+	/// (exit 4). The refusal reads as the backend error, whose source is
+	/// its own.
+	Backend(BackendError),
 	/// The document has no claim.
-	#[error("`{document}` is not tracked. {}", not_tracked(*.retired))]
 	NotTracked {
 		/// The document.
 		document: DocumentId,
@@ -106,12 +98,6 @@ pub enum MutateError {
 		retired: bool,
 	},
 	/// The document has more than one claim.
-	#[error(
-		"`{document}` is claimed {} times ({}). Keep one declaration and remove \
-		 the others first",
-		.sites.len(),
-		list(.sites)
-	)]
 	DoubleClaim {
 		/// The document.
 		document: DocumentId,
@@ -120,7 +106,6 @@ pub enum MutateError {
 	},
 	/// Discovery reports configuration or integrity errors about the
 	/// document, which must be fixed first.
-	#[error("`{document}` has errors to fix first:\n{}", lines(.diagnostics))]
 	DocumentHasErrors {
 		/// The document.
 		document: DocumentId,
@@ -128,9 +113,6 @@ pub enum MutateError {
 		diagnostics: Vec<Diagnostic>,
 	},
 	/// `untrack` named a source that the declaration does not have.
-	#[error(
-		"`{document}` declares no source `{declared}`; `explain` lists the sources it declares"
-	)]
 	SourceNotDeclared {
 		/// The document.
 		document: DocumentId,
@@ -138,19 +120,11 @@ pub enum MutateError {
 		declared: String,
 	},
 	/// The document is a sealed record, whose sources are frozen.
-	#[error(
-		"`{document}` is a sealed record: its sources are frozen, and `attest` \
-		 never seals or reseals. A correction is a new, superseding record"
-	)]
 	Sealed {
 		/// The record.
 		document: DocumentId,
 	},
 	/// `seal` on a record that is already sealed.
-	#[error(
-		"`{document}` was already sealed at {at}. A correction is a new, \
-		 superseding record"
-	)]
 	AlreadySealed {
 		/// The record.
 		document: DocumentId,
@@ -158,10 +132,6 @@ pub enum MutateError {
 		at: Timestamp,
 	},
 	/// A file's canonical oid could not be computed, so none was guessed.
-	#[error(
-		"cannot canonicalize `{path}`: {}; no oid was guessed",
-		canonical_problem(.canonical)
-	)]
 	NotCanonical {
 		/// The file.
 		path: RepoPath,
@@ -169,19 +139,11 @@ pub enum MutateError {
 		canonical: Canonical,
 	},
 	/// An explicit selection that names no source.
-	#[error(
-		"the selection names no source of `{document}`; name at least one \
-		 declared path or pattern, or select all of them"
-	)]
 	NothingSelected {
 		/// The document.
 		document: DocumentId,
 	},
 	/// A selector that matches none of the document's sources.
-	#[error(
-		"`{document}` declares no source `{selector}`; its sources are {}",
-		quoted(.declared)
-	)]
 	UnknownSource {
 		/// The document.
 		document: DocumentId,
@@ -191,11 +153,6 @@ pub enum MutateError {
 		declared: Vec<String>,
 	},
 	/// An explicitly named source that the snapshot lacks.
-	#[error(
-		"the source `{declared}` of `{document}` is `{path}`, which is not \
-		 tracked in this snapshot. Restore the file or correct the path; only \
-		 a pattern's membership can acknowledge a removal"
-	)]
 	MissingSource {
 		/// The document.
 		document: DocumentId,
@@ -205,11 +162,6 @@ pub enum MutateError {
 		path: RepoPath,
 	},
 	/// An explicit source names a Source Sentry lockfile.
-	#[error(
-		"the source `{declared}` of `{document}` names a Source Sentry lockfile. \
-		 A lockfile cannot be a source: recording a review rewrites it and \
-		 makes the document stale again. Choose a source file instead"
-	)]
 	LockfileSource {
 		/// The document.
 		document: DocumentId,
@@ -217,11 +169,6 @@ pub enum MutateError {
 		declared: String,
 	},
 	/// A new pattern that matches nothing.
-	#[error(
-		"the new pattern `{pattern}` of `{document}` matches no tracked file, \
-		 and a new pattern that matches nothing is never recorded. Correct the \
-		 pattern, or add its files to git first"
-	)]
 	EmptyPattern {
 		/// The document.
 		document: DocumentId,
@@ -229,11 +176,6 @@ pub enum MutateError {
 		pattern: String,
 	},
 	/// A new source names a submodule, which has no content to review.
-	#[error(
-		"the source `{declared}` of `{document}` names `{path}`, which is a \
-		 submodule. Source Sentry does not support submodules: name files \
-		 outside it, or narrow the pattern to leave it out"
-	)]
 	SubmoduleSource {
 		/// The document.
 		document: DocumentId,
@@ -243,11 +185,6 @@ pub enum MutateError {
 		path: RepoPath,
 	},
 	/// The snapshot differs from the expectations the reviewer approved.
-	#[error(
-		"the snapshot does not match the expectations for `{document}`:\n{}\nRun \
-		 `diff` again, and have the changes reviewed",
-		lines(.mismatches)
-	)]
 	ExpectationMismatch {
 		/// The document.
 		document: DocumentId,
@@ -255,47 +192,26 @@ pub enum MutateError {
 		mismatches: Vec<Mismatch>,
 	},
 	/// `attest` with no source in the selection and no reread.
-	#[error(
-		"nothing to attest: `{document}` has no source in the selection. Pass \
-		 the reread option to record a review of the whole document"
-	)]
 	NothingToAttest {
 		/// The document.
 		document: DocumentId,
 	},
 	/// `seal` on a remote document.
-	#[error(
-		"`{document}` is a remote document, and remote documents cannot be records"
-	)]
 	RemoteRecord {
 		/// The document.
 		document: DocumentId,
 	},
 	/// `seal` on an on-file document.
-	#[error(
-		"`{document}` is tracked on-file, but records are tracked through \
-		 lockfiles only. Move it into a lockfile with `track --from on-file` \
-		 first, then seal it"
-	)]
 	OnFileRecord {
 		/// The document.
 		document: DocumentId,
 	},
 	/// `track --from` that would move a record on-file.
-	#[error(
-		"`{document}` is a sealed record, and records are tracked through \
-		 lockfiles only; move it to another lockfile instead"
-	)]
 	RecordToOnFile {
 		/// The record.
 		document: DocumentId,
 	},
 	/// `seal` on the living head of a series.
-	#[error(
-		"`{document}` is the living head of the series `{series}`, and a \
-		 `living` series whose newest entry is sealed is an error. Add a \
-		 successor first; this entry can be sealed once it is a predecessor"
-	)]
 	SealLivingHead {
 		/// The head.
 		document: DocumentId,
@@ -303,13 +219,6 @@ pub enum MutateError {
 		series: String,
 	},
 	/// `retire` on the living head of a series.
-	#[error(
-		"`{document}` is the living head of the series `{series}`. Retiring it \
-		 requires retiring the series, which is defined in {}: remove the \
-		 series there first. A head created by mistake is replaced by adding a \
-		 new successor",
-		defined_in(.config.as_ref())
-	)]
 	RetireLivingHead {
 		/// The head.
 		document: DocumentId,
@@ -319,21 +228,11 @@ pub enum MutateError {
 		config: Option<RepoPath>,
 	},
 	/// `retire` on an on-file document.
-	#[error(
-		"`{document}` is tracked on-file, so it needs no tombstone: deleting \
-		 the file, or its `source-sentry` key, removes its claim. Only lockfile \
-		 entries are retired"
-	)]
 	OnFileRetire {
 		/// The document.
 		document: DocumentId,
 	},
 	/// `track` on a document that is already claimed.
-	#[error(
-		"`{document}` is already tracked ({}), and a second claim would be a \
-		 double claim. Use `track --from` to move it",
-		list(.sites)
-	)]
 	AlreadyClaimed {
 		/// The document.
 		document: DocumentId,
@@ -341,27 +240,17 @@ pub enum MutateError {
 		sites: Vec<Location>,
 	},
 	/// A path that is one of Source Sentry's own files.
-	#[error(
-		"`{path}` is one of Source Sentry's own files (a file under \
-		 `.source-sentry/`, a lockfile or a directory config), never a document"
-	)]
 	NotADocument {
 		/// The path.
 		path: RepoPath,
 	},
 	/// A local document that the snapshot lacks.
-	#[error("`{path}` is not tracked in this snapshot; add it to git first")]
 	DocumentNotFound {
 		/// The path.
 		path: RepoPath,
 	},
 	/// On-file tracking of a document whose adapter cannot carry a
 	/// declaration.
-	#[error(
-		"`{document}` is read as {}, which cannot carry an on-file declaration; \
-		 track it in a lockfile instead",
-		adapter_name(*.adapter)
-	)]
 	NotDeclarationCapable {
 		/// The document.
 		document: DocumentId,
@@ -369,12 +258,6 @@ pub enum MutateError {
 		adapter: Option<Adapter>,
 	},
 	/// On-file tracking of a document that is a source of another document.
-	#[error(
-		"`{document}` is a source of {}, so it must be tracked through a \
-		 lockfile: attesting an on-file document rewrites it, which would make \
-		 every document that depends on it stale",
-		quoted(.dependents)
-	)]
 	UsedAsSource {
 		/// The document.
 		document: DocumentId,
@@ -382,11 +265,6 @@ pub enum MutateError {
 		dependents: Vec<DocumentId>,
 	},
 	/// A target that does not fit the document's kind.
-	#[error(
-		"`{document}` cannot be tracked {target}: local documents are tracked \
-		 on-file or in a local lockfile, and remote documents in an owner \
-		 lockfile"
-	)]
 	TargetMismatch {
 		/// The document.
 		document: DocumentId,
@@ -394,7 +272,6 @@ pub enum MutateError {
 		target: Target,
 	},
 	/// A source path or pattern that cannot be resolved.
-	#[error("the source `{declared}` of `{document}` is invalid: {error}")]
 	InvalidSource {
 		/// The document.
 		document: DocumentId,
@@ -404,11 +281,6 @@ pub enum MutateError {
 		error: PathError,
 	},
 	/// Two sources that name the same file, or the same pattern.
-	#[error(
-		"the sources `{first}` and `{declared}` of `{document}` name the same \
-		 {}; declare it once",
-		if *.pattern { "pattern" } else { "file" }
-	)]
 	DuplicateSource {
 		/// The document.
 		document: DocumentId,
@@ -420,61 +292,40 @@ pub enum MutateError {
 		pattern: bool,
 	},
 	/// A source that resolves to the document itself.
-	#[error(
-		"the source `{declared}` is `{document}` itself, and a document cannot \
-		 be its own source"
-	)]
 	SelfDependency {
 		/// The document.
 		document: DocumentId,
 		/// The source, as declared.
 		declared: String,
 	},
-	/// A class that the repository config does not declare.
-	#[error(
-		"class `{class}` is not declared. Declare it under `define.classes` in \
-		 .source-sentry/source-sentry.yaml"
-	)]
+	/// A class that the config of the command's project does not declare.
 	UndeclaredClass {
 		/// The class.
 		class: ClassName,
 	},
 	/// An empty owner identifier.
-	#[error("owner identifiers cannot be empty")]
 	EmptyOwner,
 	/// A remote owner whose name cannot name a lockfile.
-	#[error(
-		"`{owner}` cannot name an owner lockfile; use ASCII letters, digits, \
-		 `-`, `_` and `.`, not starting with `.`"
-	)]
 	InvalidOwnerName {
 		/// The owner, as given.
 		owner: String,
 	},
 	/// A reviewer name that cannot be written.
-	#[error("the reviewer `{reviewer}` cannot be written: {reason}")]
 	InvalidReviewer {
 		/// The name, as given.
 		reviewer: String,
 		/// Why it was rejected.
 		reason: &'static str,
 	},
-	/// A schedule that evaluation would reject.
-	#[error("the schedule is invalid: {0}")]
-	InvalidSchedule(#[from] ScheduleError),
+	/// A schedule that evaluation would reject, which is also the refusal's
+	/// source.
+	InvalidSchedule(ScheduleError),
 	/// A `url` for a local document.
-	#[error(
-		"`{document}` is a local document; only remote documents carry a `url`"
-	)]
 	UrlNotRemote {
 		/// The document.
 		document: DocumentId,
 	},
 	/// A lockfile directory that does not contain the document.
-	#[error(
-		"`{directory}` does not contain `{document}`, and a lockfile lists only \
-		 documents inside its directory"
-	)]
 	NotAnAncestor {
 		/// The document.
 		document: RepoPath,
@@ -482,11 +333,6 @@ pub enum MutateError {
 		directory: RepoPath,
 	},
 	/// A lockfile directory with a nearer lockfile in between.
-	#[error(
-		"{nearest} is nearer to `{document}` than `{directory}`, and only the \
-		 nearest lockfile may list a document. Use that lockfile, or a \
-		 directory below it"
-	)]
 	NearerLockfile {
 		/// The document.
 		document: RepoPath,
@@ -500,11 +346,6 @@ pub enum MutateError {
 	/// would take over another lockfile's entries (splitting), or a nested
 	/// lockfile that would keep entries after some of them move to its parent
 	/// (merging).
-	#[error(
-		"the lockfile with authority below `{directory}` changes, and {lockfile} \
-		 would keep entries there: {}. Move them in the same `track --from`",
-		quoted(.documents)
-	)]
 	StrandedEntries {
 		/// The lockfile that lists them now.
 		lockfile: RepoPath,
@@ -515,7 +356,6 @@ pub enum MutateError {
 		documents: Vec<DocumentId>,
 	},
 	/// A lockfile that cannot be read or written.
-	#[error("{path} cannot be used: {error}. Correct it first")]
 	InvalidLockfile {
 		/// The lockfile.
 		path: RepoPath,
@@ -523,7 +363,6 @@ pub enum MutateError {
 		error: LockfileError,
 	},
 	/// Frontmatter that cannot be read or rewritten.
-	#[error("the frontmatter of `{document}` cannot be rewritten: {error}")]
 	InvalidFrontmatter {
 		/// The document.
 		document: RepoPath,
@@ -532,16 +371,11 @@ pub enum MutateError {
 	},
 	/// A written file that would not read back as planned. This is a bug in
 	/// Source Sentry, never in the repository.
-	#[error(
-		"{path} would not read back as planned, so nothing was planned; this \
-		 is a bug in Source Sentry"
-	)]
 	RoundTrip {
 		/// The file.
 		path: RepoPath,
 	},
 	/// `track --from` naming the wrong current placement.
-	#[error("`{document}` is tracked {actual}, not {expected}")]
 	WrongOrigin {
 		/// The document.
 		document: DocumentId,
@@ -551,7 +385,6 @@ pub enum MutateError {
 		actual: Box<Placement>,
 	},
 	/// `track --from` to where the document already is.
-	#[error("`{document}` is already tracked {placement}")]
 	SamePlacement {
 		/// The document.
 		document: DocumentId,
@@ -559,20 +392,14 @@ pub enum MutateError {
 		placement: Placement,
 	},
 	/// `track --from` without documents.
-	#[error("name at least one document to move")]
 	NothingToMove,
 	/// A document named twice in one command.
-	#[error("`{document}` is named more than once")]
 	RepeatedDocument {
 		/// The document.
 		document: DocumentId,
 	},
 	/// A tombstone that a move would carry into a lockfile that already has
 	/// one for the same document.
-	#[error(
-		"`{document}` has tombstones in both {from} and {to}; resolve one of \
-		 them in review first"
-	)]
 	TombstoneConflict {
 		/// The document.
 		document: DocumentId,
@@ -582,35 +409,21 @@ pub enum MutateError {
 		to: RepoPath,
 	},
 	/// The plan would introduce configuration or integrity errors.
-	#[error(
-		"the change would introduce these errors, so nothing was planned:\n{}",
-		lines(.diagnostics)
-	)]
 	WouldIntroduce {
 		/// The errors that discovery would report after the change.
 		diagnostics: Vec<Diagnostic>,
 	},
 	/// The configs would no longer load after the change.
-	#[error(
-		"the configs would no longer load after the change, so nothing was \
-		 planned:\n{}",
-		lines(.errors)
-	)]
 	InvalidConfigs {
 		/// The configuration errors.
 		errors: Vec<ConfigError>,
 	},
 	/// `init` naming a path that is not an unclaimed candidate.
-	#[error(
-		"`{path}` is not an unclaimed candidate; `init` registers only files \
-		 that a root's scan finds and nothing claims"
-	)]
 	NotACandidate {
 		/// The path.
 		path: RepoPath,
 	},
 	/// A lockfile whose schema cannot be read.
-	#[error("{path} has no readable schema: {reason}. Correct it first")]
 	UnreadableSchema {
 		/// The lockfile.
 		path: RepoPath,
@@ -618,11 +431,6 @@ pub enum MutateError {
 		reason: String,
 	},
 	/// A lockfile schema that this version of Source Sentry cannot migrate.
-	#[error(
-		"{path} uses lockfile schema {found}, which this version of Source \
-		 Sentry does not know; it reads schema {current}. Use a version of \
-		 Source Sentry that supports it"
-	)]
 	UnknownSchema {
 		/// The lockfile.
 		path: RepoPath,
@@ -631,6 +439,556 @@ pub enum MutateError {
 		/// The schema this version writes.
 		current: u32,
 	},
+}
+
+impl MutateError {
+	/// This refusal with its paths, locations and suggested commands shown
+	/// by `context`.
+	pub fn display<'a, C: RenderContext + ?Sized>(
+		&'a self,
+		context: &'a C,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| self.write(context, formatter))
+	}
+
+	/// Writes this refusal as `context` shows it.
+	#[expect(
+		clippy::too_many_lines,
+		reason = "one exhaustive match holds every refusal's message, so a new \
+		          variant needs a message and every path in it goes through \
+		          the context"
+	)]
+	fn write<C: RenderContext + ?Sized>(
+		&self,
+		context: &C,
+		formatter: &mut fmt::Formatter<'_>,
+	) -> fmt::Result {
+		match self {
+			Self::OutsideProject {
+				document,
+				project,
+				destination,
+			} => write!(
+				formatter,
+				"`{document}` belongs to project {project}, so its declaration \
+				 cannot be placed in {destination}. To move the document, use \
+				 `git mv` followed by `source-sentry rename`",
+				document = context.document(document),
+				project = context.path(project),
+				destination = context.path(destination),
+			),
+			Self::DestinationClass { class, project } => write!(
+				formatter,
+				"destination project {project} does not define class `{class}`; \
+				 declare or import the class before moving the declaration",
+				project = context.path(project),
+			),
+			Self::RenameRefused { old, new, reason } => write!(
+				formatter,
+				"cannot rename `{old}` to `{new}`: {reason}",
+				old = context.document(old),
+				new = context.document(new),
+			),
+			Self::CannotRenameSource {
+				document,
+				declared,
+				error,
+			} => write!(
+				formatter,
+				"cannot rename `{document}`: cannot re-express source \
+				 `{declared}`: {error}",
+				document = context.document(document),
+				error = error.display(context),
+			),
+			Self::RenameMemberConflict {
+				document,
+				pattern,
+				path,
+			} => write!(
+				formatter,
+				"the pattern `{pattern}` of `{document}` already reviews \
+				 `{path}`. Run `diff` and review the pattern's membership before \
+				 renaming; neither review was discarded",
+				document = context.document(document),
+				path = context.path(path),
+			),
+			Self::CannotInherit {
+				document,
+				predecessor,
+				declared,
+				error,
+			} => write!(
+				formatter,
+				"cannot register `{document}`: cannot inherit source \
+				 `{declared}` from `{predecessor}`: {error}",
+				document = context.document(document),
+				predecessor = context.path(predecessor),
+				error = error.display(context),
+			),
+			Self::Backend(error) => fmt::Display::fmt(error, formatter),
+			Self::NotTracked { document, retired } => write!(
+				formatter,
+				"`{document}` is not tracked. {advice}",
+				document = context.document(document),
+				advice = if *retired {
+					"It was retired; `track` registers a new document under the \
+					 same name"
+				} else {
+					"Register it with `track` first"
+				},
+			),
+			Self::DoubleClaim { document, sites } => write!(
+				formatter,
+				"`{document}` is claimed {count} times ({sites}). Keep one \
+				 declaration and remove the others first",
+				document = context.document(document),
+				count = sites.len(),
+				sites = list(sites.iter().map(|site| context.location(site))),
+			),
+			Self::DocumentHasErrors {
+				document,
+				diagnostics,
+			} => write!(
+				formatter,
+				"`{document}` has errors to fix first:\n{diagnostics}",
+				document = context.document(document),
+				diagnostics = lines(
+					diagnostics
+						.iter()
+						.map(|diagnostic| context.diagnostic(diagnostic))
+				),
+			),
+			Self::SourceNotDeclared { document, declared } => write!(
+				formatter,
+				"`{document}` declares no source `{declared}`; `explain` lists \
+				 the sources it declares",
+				document = context.document(document),
+			),
+			Self::Sealed { document } => write!(
+				formatter,
+				"`{document}` is a sealed record: its sources are frozen, and \
+				 `attest` never seals or reseals. A correction is a new, \
+				 superseding record",
+				document = context.document(document),
+			),
+			Self::AlreadySealed { document, at } => write!(
+				formatter,
+				"`{document}` was already sealed at {at}. A correction is a new, \
+				 superseding record",
+				document = context.document(document),
+			),
+			Self::NotCanonical { path, canonical } => write!(
+				formatter,
+				"cannot canonicalize `{shown}`: {problem}; no oid was guessed",
+				shown = context.path(path),
+				problem = canonical_problem(context, path, canonical),
+			),
+			Self::NothingSelected { document } => write!(
+				formatter,
+				"the selection names no source of `{document}`; name at least \
+				 one declared path or pattern, or select all of them",
+				document = context.document(document),
+			),
+			Self::UnknownSource {
+				document,
+				selector,
+				declared,
+			} => write!(
+				formatter,
+				"`{document}` declares no source `{selector}`; its sources are \
+				 {declared}",
+				document = context.document(document),
+				declared = quoted(declared),
+			),
+			Self::MissingSource {
+				document,
+				declared,
+				path,
+			} => write!(
+				formatter,
+				"the source `{declared}` of `{document}` is `{path}`, which is \
+				 not tracked in this snapshot. Restore the file or correct the \
+				 path; only a pattern's membership can acknowledge a removal",
+				document = context.document(document),
+				path = context.path(path),
+			),
+			Self::LockfileSource { document, declared } => write!(
+				formatter,
+				"the source `{declared}` of `{document}` names a Source Sentry \
+				 lockfile. A lockfile cannot be a source: recording a review \
+				 rewrites it and makes the document stale again. Choose a \
+				 source file instead",
+				document = context.document(document),
+			),
+			Self::EmptyPattern { document, pattern } => write!(
+				formatter,
+				"the new pattern `{pattern}` of `{document}` matches no tracked \
+				 file, and a new pattern that matches nothing is never \
+				 recorded. Correct the pattern, or add its files to git first",
+				document = context.document(document),
+			),
+			Self::SubmoduleSource {
+				document,
+				declared,
+				path,
+			} => write!(
+				formatter,
+				"the source `{declared}` of `{document}` names `{path}`, which \
+				 is a submodule. Source Sentry does not support submodules: \
+				 name files outside it, or narrow the pattern to leave it out",
+				document = context.document(document),
+				path = context.path(path),
+			),
+			Self::ExpectationMismatch {
+				document,
+				mismatches,
+			} => write!(
+				formatter,
+				"the snapshot does not match the expectations for \
+				 `{document}`:\n{mismatches}\nRun `diff` again, and have the \
+				 changes reviewed",
+				document = context.document(document),
+				mismatches =
+					lines(mismatches.iter().map(|mismatch| mismatch.display(context))),
+			),
+			Self::NothingToAttest { document } => write!(
+				formatter,
+				"nothing to attest: `{document}` has no source in the \
+				 selection. Pass the reread option to record a review of the \
+				 whole document",
+				document = context.document(document),
+			),
+			Self::RemoteRecord { document } => write!(
+				formatter,
+				"`{document}` is a remote document, and remote documents cannot \
+				 be records",
+				document = context.document(document),
+			),
+			Self::OnFileRecord { document } => write!(
+				formatter,
+				"`{shown}` is tracked on-file, but records are tracked through \
+				 lockfiles only. Move it into a lockfile with `{command}` \
+				 first, then seal it",
+				shown = context.document(document),
+				command = context.command(&Suggestion::TrackInLockfile(document)),
+			),
+			Self::RecordToOnFile { document } => write!(
+				formatter,
+				"`{document}` is a sealed record, and records are tracked \
+				 through lockfiles only; move it to another lockfile instead",
+				document = context.document(document),
+			),
+			Self::SealLivingHead { document, series } => write!(
+				formatter,
+				"`{document}` is the living head of the series `{series}`, and a \
+				 `living` series whose newest entry is sealed is an error. Add a \
+				 successor first; this entry can be sealed once it is a \
+				 predecessor",
+				document = context.document(document),
+			),
+			Self::RetireLivingHead {
+				document,
+				series,
+				config,
+			} => write!(
+				formatter,
+				"`{document}` is the living head of the series `{series}`. \
+				 Retiring it requires retiring the series, which is defined in \
+				 {config}: remove the series there first. A head created by \
+				 mistake is replaced by adding a new successor",
+				document = context.document(document),
+				config = config.as_ref().map_or_else(
+					|| "the built-in defaults".to_owned(),
+					|config| context.path(config)
+				),
+			),
+			Self::OnFileRetire { document } => write!(
+				formatter,
+				"`{document}` is tracked on-file, so it needs no tombstone: \
+				 deleting the file, or its `source-sentry` key, removes its \
+				 claim. Only lockfile entries are retired",
+				document = context.document(document),
+			),
+			Self::AlreadyClaimed { document, sites } => write!(
+				formatter,
+				"`{document}` is already tracked ({sites}), and a second claim \
+				 would be a double claim. Use `track --from` to move it",
+				document = context.document(document),
+				sites = list(sites.iter().map(|site| context.location(site))),
+			),
+			Self::NotADocument { path } => write!(
+				formatter,
+				"`{path}` is one of Source Sentry's own files (a file under \
+				 `.source-sentry/`, a lockfile or a directory config), never a \
+				 document",
+				path = context.path(path),
+			),
+			Self::DocumentNotFound { path } => write!(
+				formatter,
+				"`{path}` is not tracked in this snapshot; add it to git first",
+				path = context.path(path),
+			),
+			Self::NotDeclarationCapable { document, adapter } => write!(
+				formatter,
+				"`{document}` is read as {adapter}, which cannot carry an \
+				 on-file declaration; track it in a lockfile instead",
+				document = context.document(document),
+				adapter = adapter.map_or("no adapter", Adapter::name),
+			),
+			Self::UsedAsSource {
+				document,
+				dependents,
+			} => write!(
+				formatter,
+				"`{document}` is a source of {dependents}, so it must be tracked \
+				 through a lockfile: attesting an on-file document rewrites it, \
+				 which would make every document that depends on it stale",
+				document = context.document(document),
+				dependents = quoted(
+					dependents
+						.iter()
+						.map(|dependent| context.document(dependent))
+				),
+			),
+			Self::TargetMismatch { document, target } => write!(
+				formatter,
+				"`{document}` cannot be tracked {target}: local documents are \
+				 tracked on-file or in a local lockfile, and remote documents in \
+				 an owner lockfile",
+				document = context.document(document),
+				target = target.display(context),
+			),
+			Self::InvalidSource {
+				document,
+				declared,
+				error,
+			} => write!(
+				formatter,
+				"the source `{declared}` of `{document}` is invalid: {error}",
+				document = context.document(document),
+			),
+			Self::DuplicateSource {
+				document,
+				first,
+				declared,
+				pattern,
+			} => write!(
+				formatter,
+				"the sources `{first}` and `{declared}` of `{document}` name the \
+				 same {kind}; declare it once",
+				document = context.document(document),
+				kind = if *pattern { "pattern" } else { "file" },
+			),
+			Self::SelfDependency { document, declared } => write!(
+				formatter,
+				"the source `{declared}` is `{document}` itself, and a document \
+				 cannot be its own source",
+				document = context.document(document),
+			),
+			Self::UndeclaredClass { class } => write!(
+				formatter,
+				"class `{class}` is not declared. Declare it under \
+				 `define.classes` in {config}",
+				config = context
+					.file_in(&context.project(), &format!("{DIR_NAME}/{CONFIG_NAME}")),
+			),
+			Self::EmptyOwner => {
+				formatter.write_str("owner identifiers cannot be empty")
+			}
+			Self::InvalidOwnerName { owner } => write!(
+				formatter,
+				"`{owner}` cannot name an owner lockfile; use ASCII letters, \
+				 digits, `-`, `_` and `.`, not starting with `.`"
+			),
+			Self::InvalidReviewer { reviewer, reason } => write!(
+				formatter,
+				"the reviewer `{reviewer}` cannot be written: {reason}"
+			),
+			Self::InvalidSchedule(error) => {
+				write!(formatter, "the schedule is invalid: {error}")
+			}
+			Self::UrlNotRemote { document } => write!(
+				formatter,
+				"`{document}` is a local document; only remote documents carry \
+				 a `url`",
+				document = context.document(document),
+			),
+			Self::NotAnAncestor {
+				document,
+				directory,
+			} => write!(
+				formatter,
+				"`{directory}` does not contain `{document}`, and a lockfile \
+				 lists only documents inside its directory",
+				document = context.path(document),
+				directory = context.path(directory),
+			),
+			Self::NearerLockfile {
+				document,
+				directory,
+				nearest,
+			} => write!(
+				formatter,
+				"{nearest} is nearer to `{document}` than `{directory}`, and \
+				 only the nearest lockfile may list a document. Use that \
+				 lockfile, or a directory below it",
+				document = context.path(document),
+				directory = context.path(directory),
+				nearest = context.path(nearest),
+			),
+			Self::StrandedEntries {
+				lockfile,
+				directory,
+				documents,
+			} => write!(
+				formatter,
+				"the lockfile with authority below `{directory}` changes, and \
+				 {lockfile} would keep entries there: {documents}. Move them in \
+				 the same `track --from`",
+				lockfile = context.path(lockfile),
+				directory = context.path(directory),
+				documents =
+					quoted(documents.iter().map(|document| context.document(document))),
+			),
+			Self::InvalidLockfile { path, error } => write!(
+				formatter,
+				"{path} cannot be used: {error}. Correct it first",
+				path = context.path(path),
+				error = error.display(context),
+			),
+			Self::InvalidFrontmatter { document, error } => write!(
+				formatter,
+				"the frontmatter of `{document}` cannot be rewritten: {error}",
+				document = context.path(document),
+			),
+			Self::RoundTrip { path } => write!(
+				formatter,
+				"{path} would not read back as planned, so nothing was planned; \
+				 this is a bug in Source Sentry",
+				path = context.path(path),
+			),
+			Self::WrongOrigin {
+				document,
+				expected,
+				actual,
+			} => write!(
+				formatter,
+				"`{document}` is tracked {actual}, not {expected}",
+				document = context.document(document),
+				actual = actual.display(context),
+				expected = expected.display(context),
+			),
+			Self::SamePlacement {
+				document,
+				placement,
+			} => write!(
+				formatter,
+				"`{document}` is already tracked {placement}",
+				document = context.document(document),
+				placement = placement.display(context),
+			),
+			Self::NothingToMove => {
+				formatter.write_str("name at least one document to move")
+			}
+			Self::RepeatedDocument { document } => write!(
+				formatter,
+				"`{document}` is named more than once",
+				document = context.document(document),
+			),
+			Self::TombstoneConflict { document, from, to } => write!(
+				formatter,
+				"`{document}` has tombstones in both {from} and {to}; resolve \
+				 one of them in review first",
+				document = context.document(document),
+				from = context.path(from),
+				to = context.path(to),
+			),
+			Self::WouldIntroduce { diagnostics } => write!(
+				formatter,
+				"the change would introduce these errors, so nothing was \
+				 planned:\n{diagnostics}",
+				diagnostics = lines(
+					diagnostics
+						.iter()
+						.map(|diagnostic| context.diagnostic(diagnostic))
+				),
+			),
+			Self::InvalidConfigs { errors } => write!(
+				formatter,
+				"the configs would no longer load after the change, so nothing \
+				 was planned:\n{errors}",
+				errors = lines(errors.iter().map(|error| error.display(context))),
+			),
+			Self::NotACandidate { path } => write!(
+				formatter,
+				"`{path}` is not an unclaimed candidate; `init` registers only \
+				 files that a root's scan finds and nothing claims",
+				path = context.path(path),
+			),
+			Self::UnreadableSchema { path, reason } => write!(
+				formatter,
+				"{path} has no readable schema: {reason}. Correct it first",
+				path = context.path(path),
+			),
+			Self::UnknownSchema {
+				path,
+				found,
+				current,
+			} => write!(
+				formatter,
+				"{path} uses lockfile schema {found}, which this version of \
+				 Source Sentry does not know; it reads schema {current}. Use a \
+				 version of Source Sentry that supports it",
+				path = context.path(path),
+			),
+		}
+	}
+}
+
+/// Writes the refusal with the paths the repository records.
+impl fmt::Display for MutateError {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		self.write(&RecordedPaths, formatter)
+	}
+}
+
+/// A re-expression or schedule error is the source of the refusal that
+/// wraps it. A backend error stands in for the refusal, so its source is
+/// the backend error's own.
+impl Error for MutateError {
+	fn source(&self) -> Option<&(dyn Error + 'static)> {
+		match self {
+			Self::CannotRenameSource { error, .. }
+			| Self::CannotInherit { error, .. } => Some(error),
+			Self::Backend(error) => error.source(),
+			Self::InvalidSchedule(error) => Some(error),
+			_ => None,
+		}
+	}
+}
+
+/// Converts a backend failure into the refusal that stands for it.
+impl From<BackendError> for MutateError {
+	fn from(error: BackendError) -> Self {
+		Self::Backend(error)
+	}
+}
+
+/// Converts a schedule that evaluation would reject into a refusal.
+impl From<ScheduleError> for MutateError {
+	fn from(error: ScheduleError) -> Self {
+		Self::InvalidSchedule(error)
+	}
+}
+
+/// Converts project configuration failures into ordinary mutation refusals.
+impl From<LoadError> for MutateError {
+	fn from(error: LoadError) -> Self {
+		match error {
+			LoadError::Backend(error) => Self::Backend(error),
+			LoadError::Invalid(errors) => Self::InvalidConfigs { errors },
+		}
+	}
 }
 
 /// One difference between the expectations and the snapshot.
@@ -651,43 +1009,57 @@ pub enum Mismatch {
 	Repeated(RepoPath),
 }
 
-impl fmt::Display for Mismatch {
-	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
+impl Mismatch {
+	/// This difference with its paths shown by `paths`.
+	pub fn display<'a, P: PathDisplay + ?Sized>(
+		&'a self,
+		paths: &'a P,
+	) -> impl fmt::Display + 'a {
+		fmt::from_fn(move |formatter| match self {
 			Self::Unexpected(actual) => write!(
 				formatter,
-				"`{actual}` is in the snapshot, but no expectation names it"
+				"`{}` is in the snapshot, but no expectation names it",
+				actual.display(paths)
 			),
 			Self::Differs {
 				expected,
 				actual: Some(actual),
-			} => write!(formatter, "expected `{expected}`, found `{actual}`"),
+			} => write!(
+				formatter,
+				"expected `{}`, found `{}`",
+				expected.display(paths),
+				actual.display(paths)
+			),
 			Self::Differs {
 				expected,
 				actual: None,
 			} => write!(
 				formatter,
-				"expected `{expected}`, but `{}` is not part of the selection",
-				expected.path()
+				"expected `{}`, but `{}` is not part of the selection",
+				expected.display(paths),
+				paths.path(expected.path())
 			),
 			Self::Repeated(path) => {
-				write!(formatter, "`{path}` is named more than once")
+				write!(formatter, "`{}` is named more than once", paths.path(path))
 			}
-		}
+		})
 	}
 }
 
-/// The advice for an untracked document.
-fn not_tracked(retired: bool) -> &'static str {
-	if retired {
-		"It was retired; `track` registers a new document under the same name"
-	} else {
-		"Register it with `track` first"
+/// Writes the difference with the paths the repository records.
+impl fmt::Display for Mismatch {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		self.display(&RecordedPaths).fmt(formatter)
 	}
 }
 
-/// What a non-oid canonical value means, and how to fix it.
-fn canonical_problem(canonical: &Canonical) -> String {
+/// What a non-oid canonical value of `path` means, and how to fix it, with
+/// the command shown by `context`.
+pub fn canonical_problem<C: RenderContext + ?Sized>(
+	context: &C,
+	path: &RepoPath,
+	canonical: &Canonical,
+) -> String {
 	match canonical {
 		Canonical::Oid(oid) => format!("it has the oid {oid}"),
 		Canonical::UnsupportedFilter {
@@ -700,59 +1072,40 @@ fn canonical_problem(canonical: &Canonical) -> String {
 		Canonical::UnsupportedLfsExtension => {
 			"its Git LFS pointer uses extensions, which are not supported".to_owned()
 		}
-		Canonical::CrlfInIndex => "the index holds it with CRLF line endings \
-		                           although its attributes ask git to normalize \
-		                           it. Run `git add --renormalize .`"
-			.to_owned(),
-		Canonical::Submodule => "it is a submodule, and submodules are not \
-		                         supported"
-			.to_owned(),
+		Canonical::CrlfInIndex => format!(
+			"the index holds it with CRLF line endings although its attributes \
+			 ask git to normalize it. Run `{}`",
+			context.command(&Suggestion::Renormalize(path))
+		),
+		Canonical::Submodule => {
+			"it is a submodule, and submodules are not supported".to_owned()
+		}
 	}
 }
 
-/// Where a series is defined.
-fn defined_in(config: Option<&RepoPath>) -> String {
-	config.map_or_else(|| "the built-in defaults".to_owned(), ToString::to_string)
-}
-
-/// An adapter's name, or what it means to have none.
-fn adapter_name(adapter: Option<Adapter>) -> &'static str {
-	adapter.map_or("no adapter", Adapter::name)
-}
-
 /// Items in backticks, separated by commas.
-fn quoted<T: fmt::Display>(items: &[T]) -> String {
+fn quoted<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 	items
-		.iter()
+		.into_iter()
 		.map(|item| format!("`{item}`"))
 		.collect::<Vec<_>>()
 		.join(", ")
 }
 
 /// Items separated by commas.
-fn list<T: fmt::Display>(items: &[T]) -> String {
+fn list<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 	items
-		.iter()
-		.map(ToString::to_string)
+		.into_iter()
+		.map(|item| item.to_string())
 		.collect::<Vec<_>>()
 		.join(", ")
 }
 
 /// Items on lines of their own, each indented and bulleted.
-fn lines<T: fmt::Display>(items: &[T]) -> String {
+fn lines<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 	items
-		.iter()
+		.into_iter()
 		.map(|item| format!("  - {item}"))
 		.collect::<Vec<_>>()
 		.join("\n")
-}
-
-/// Converts project configuration failures into ordinary mutation refusals.
-impl From<LoadError> for MutateError {
-	fn from(error: LoadError) -> Self {
-		match error {
-			LoadError::Backend(error) => Self::Backend(error),
-			LoadError::Invalid(errors) => Self::InvalidConfigs { errors },
-		}
-	}
 }
