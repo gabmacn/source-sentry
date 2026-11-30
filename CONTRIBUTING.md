@@ -38,6 +38,9 @@ import them as well.
 
 ## Before you open a pull request
 
+- **Understand the architecture:** [`docs/architecture/`](docs/architecture/README.md)
+  documents the workspace layout, crate boundaries, internal invariants, and
+  design rationale for each subsystem.
 - **Build and test:** run the commands in the README's "Building and testing"
   section. Every one of them must pass.
 - **Keep changes focused:** one topic per pull request makes review faster.

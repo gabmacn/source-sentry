@@ -2,7 +2,8 @@
 
 This document explains what Source Sentry is, the model behind it, and why
 its rules are what they are. Each section states a rule and then the reason
-for it. For the commands, see [`cli.md`](cli.md); for the file formats,
+for it. For the commands, see [`cli.md`](cli.md); for the internal codebase
+architecture, [`architecture/`](architecture/README.md); for the file formats,
 [`../structure/`](../structure/README.md); for CI,
 [`../recipes/`](../recipes/README.md); for coding agents,
 [`../skills/source-sentry/`](../skills/source-sentry/SKILL.md).

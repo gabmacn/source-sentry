@@ -1,0 +1,176 @@
+# CLI and Interactive Review
+
+`source-sentry` (`crates/cli/`) is the command-line executable. It parses arguments, resolves `-C` and repository-relative paths, binds `source-sentry-core` to `source-sentry-git`, maps results to exit codes, formats human and JSON output, confirms mutations, and drives both the line-mode and full-screen interactive `review` sessions.
+
+For user-facing command documentation, see [`../cli.md`](../cli.md). For workspace architecture and crate boundaries, see [`README.md`](README.md).
+
+## Module map
+
+### Top-level infrastructure
+
+| File | Responsibility |
+|---|---|
+| `crates/cli/src/main.rs` | Process entrypoint, `clap` parsing (injecting the terminal emblem on TTY top-level help), color initialization, command dispatch, error rendering, and stdout flush verification (`output::finish`). |
+| `crates/cli/src/cli.rs` | `clap` argument definitions (`Cli`, `Command`, shared flag groups) and order-preserving `--source` / `--pattern` extraction (`Cli::from_matches`, `ordered_sources`). |
+| `crates/cli/src/commands.rs` | Central command dispatch (`run`), project scope adjustment for document-targeted commands, second-truncated timestamps (`now`), and reviewer name fallback (`person`). |
+| `crates/cli/src/workspace.rs` | `Workspace` wrapper managing `-C`, canonical vs. display roots (`root` / `root_shown`), effective working directory (`current`), project discovery (`projects`), lexical path normalization, display formatting, and `CommandStyle` installation. |
+| `crates/cli/src/workspace/sources.rs` | Source specifier rebasing (`source_spec`), typed source selection (`selection`, `selection_from`), pattern spelling helpers, removals, and `--expect` parsing/display. |
+| `crates/cli/src/output.rs` | Global color state (`set_color`, `full_colour`), `Printer`, `--quiet`-immune data output (`data`), `stderr` errors (`error`), styling helpers, and the `FAILED_WRITE` exit-code latch. |
+| `crates/cli/src/mark.rs` | Half-block terminal emblem (`MARK`, `SMALL`) and 24-bit RGB gradient shading (`Gradient`, `dressed`, `shaded`). |
+| `crates/cli/src/describe.rs` | Shared human phrasing for subjects, facts, deadlines, source changes, deciding rules, config origins, and hints across `check`, `explain`, and `review`. |
+| `crates/cli/src/exit.rs` | Exit code constants (`0`, `1`, `2`, `3`, `4`, `64`), `Failure`, `refusal_code`, error chaining, and `ApplyError` formatting. |
+| `crates/cli/src/exit/render.rs` | Workspace-relative rendering of `ConfigError`, `Diagnostic`, and `Canonical` problems. |
+| `crates/cli/src/exit/render/mutation.rs` | Exhaustive, workspace-relative rendering of every `MutateError` variant. |
+
+### Command handlers (`crates/cli/src/commands/`)
+
+| File | Responsibility |
+|---|---|
+| `apply.rs` | Shared mutation plan preview, `--dry-run` / `--yes` / `--quiet` precedence, interactive confirmation (`ask`), `GitRepository::apply`, and intent-to-add follow-up hints. |
+| `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), untracked-file notes, nested-project notices, and diagnostic deduplication. |
+| `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
+| `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), and partial-failure reporting. |
+| `diff.rs` | Unified diff rendering via `similar`, round-trip selector disambiguation (`command_selector`), copy-pasteable `attest` command generation, and cross-shell quoting (`shell_word`). |
+| `attest.rs` | Plans and applies `AttestRequest` (`--source`, `--expect`, `--reviewer`, `--reread`). |
+| `records.rs` | `seal` and `retire` commands (`SealRequest`, `RetireRequest`). |
+| `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), schedule parsing, and settings preview. |
+| `untrack.rs` | Selective source/pattern removal (`UntrackRequest`). |
+| `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`exists_exactly`). |
+| `init.rs` | Adoption preview and candidate registration (`init`). |
+| `migrate.rs` | Schema validation and lockfile migration (`migrate`). |
+| `completions.rs` | Buffered shell completion generation via `clap_complete` (requires no repository). |
+
+### Interactive review (`crates/cli/src/commands/review/`)
+
+| File | Responsibility |
+|---|---|
+| `mod.rs` | Entrypoint (`require_terminal`, `run`), shared review data types (`Answer`, `View`, `Batch`, `BulkReread`, `Bulk`), and the `Interface` trait decoupling session logic from terminal I/O. |
+| `state.rs` | Multi-project evaluation state (`State`, `Key`, `Stamp`, `Document`, `Reread`, `Checkpoint`), fatal diagnostic gating, and topological dependency ordering within outcome tiers (`State::queue`). |
+| `session.rs` | Stateful review engine (`Session`): expectation-bound immediate writes, cascade re-evaluation (`reload`), checkpoint suppression, bulk batch assembly, session undo (`Step`, `undo`), and line-mode loop. |
+| `terminal.rs` | Line-mode `Interface` implementation built on `inquire`, respecting `--color` and mapping Ctrl-C / Esc / EOF to clean exit. |
+| `render.rs` | Line-mode document and diff formatting (`PREVIEW_LINES = 40`, `Paint::{Styled, Plain}`). |
+| `changes.rs` | Shared diff row model (`Entry`, `Row`) and grapheme-cell-aware tab expansion (`TAB_STOP = 4`). |
+| `banner.rs`, `opening.rs`, `closing.rs` | Emblem banner, opening summary, and two-part closing summary (`Part::Known` followed by in-place `Remaining` update after final evaluation). |
+| `external.rs` | Editor (`VISUAL`, `EDITOR`, `core.editor`) and pager (`GIT_PAGER`, `PAGER`, `core.pager`) resolution and safe cross-platform command execution. |
+| `screen.rs` | Full-screen `ratatui` + `crossterm` event loop, terminal setup/teardown (`take_over`, `hand_back`), panic mouse release, idle prefetching, and editor hand-off. |
+| `screen/app.rs` | Pure, terminal-free TUI state machine (`App`): multi-select picking, two-step armed answers, diff caching, source commit history, undo log, and modal overlays. |
+| `screen/draw.rs` | Cell-grid renderer (`MINIMUM = (80, 20)`, `SIDEBAR = 30`, `WIDE = 200` side-by-side layout), hit-target recording, grapheme-aware wrapping, hover states, and modal dialogs. |
+
+## Standard command lifecycle
+
+```text
+argv ─► main::parse (clap) ─► output::set_color & Printer
+                                    │
+         ┌──────────────────────────┴───────────────────────────┐
+         ▼ (no repo needed)                                     ▼
+   completions                                          Workspace::open(-C)
+                                                                │
+                                                  set scope (project / document)
+                                                                │
+                                                  load configs + snapshot + core
+                                                                │
+                                     ┌──────────────────────────┴──────────────────────┐
+                                     ▼ (read-only)                                     ▼ (mutation)
+                          check / diff / explain / impact                      apply::confirm_and_apply
+                                                                                       │
+                                                                      dry-run? ─► yes? ─► TTY confirm?
+                                                                                       │
+                                                                               GitRepository::apply
+                                                                                       │
+                                                                          output::finish(exit_code)
+```
+
+### Workspace path resolution
+
+`Workspace` separates canonical containment from user-facing display:
+
+- `root` is canonicalized (`\\?\` on Windows) so repository-containment checks work reliably across symlinks and mount points; `root_shown` keeps git's un-prefixed path for diagnostics and external editors.
+- `repo_path` joins relative arguments against `current` (honouring `-C`), lexically normalizes `.` and `..`, and strips the canonical root prefix via `repository_relative`. Only ancestors up to `root` are canonicalized; components *inside* the repository remain strictly lexical so symlinks and case-only renames retain their exact git spelling.
+- `source_path` resolves leading `/` against the document's project root and `:/` against the repository root, refusing `//`.
+- `parse_document` treats only the four recognized remote prefixes (`abstract:`, `google-drive:`, `canva:`, `miro:`) as `DocumentArg::Remote`, keeping Windows drive letters (`C:\...`) and colon-containing filenames as paths. A leading `./` forces a local path; `Workspace::document_argument` automatically prepends `./` when printing a path that starts with `-` or looks like a remote identity.
+
+### Exit codes and output safety
+
+| Code | Constant | `check` | Mutation commands | `impact` / `explain` / `diff` / `review` |
+|---|---|---|---|---|
+| `0` | `SUCCESS` | Below `--fail-on` | Applied, no-op, or `--dry-run` | Completed (or quit in `review`) |
+| `1` | `NOT_CONFIRMED` | `warn` outcome (at `--fail-on warn`) | Declined or non-TTY without `--yes` | Non-TTY in `review` |
+| `2` | `REFUSED` | `fail` outcome | Domain refusal (`MutateError`) | Unmatched target (`explain`) or startup refusal (`review`) |
+| `3` | `CONFIGURATION` | Config or integrity error | Config or integrity error | Config/integrity error (`impact` still prints partial results) |
+| `4` | `OPERATIONAL` | Operational or write failure | Operational, `ApplyError`, or write failure | Operational or write failure |
+| `64` | `USAGE` | Invalid CLI usage | Invalid CLI usage | Invalid CLI usage |
+
+> **Why usage errors exit `64` rather than `clap`'s default `2`.** Exit `2` denotes policy failure in `check` and domain refusal in mutation commands. Reusing `2` for flag typos would cause CI scripts to misclassify invocation mistakes as failing checks.
+
+> **Why stdout write failures override the exit code with `4`.** If a pipe breaks or a disk fills while writing a JSON report, returning exit `0` would silently mask truncated output. `output::FAILED_WRITE` latches the first write error and `output::finish` flushes `stdout` before exiting, forcing exit `4` whenever output was lost.
+
+### Confirmation and `--quiet` precedence
+
+`apply::confirm_and_apply` enforces a strict decision order:
+
+1. Empty plan: exit `0`.
+2. `--dry-run`: print the plan and exit `0` (takes precedence over `--yes`).
+3. `--yes`: print the plan unless `--quiet`, then apply.
+4. Interactive confirmation: require `stdin.is_terminal()` (otherwise exit `1`), print the plan (routing it to `stderr` under `--quiet` so a user is never asked to confirm blind), prompt `Apply these changes? [y/N]` on `stderr`, and apply only on `y` or `yes`.
+
+`output::data` ignores `--quiet` so structured outputs (such as `--format json`) remain intact; `output::error` always writes to `stderr`.
+
+### Round-trip `diff` to `attest` binding
+
+`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). `commands::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths.
+
+## Interactive review architecture
+
+`source-sentry review` shares one stateful engine (`Session` + `State`) across two user interfaces:
+
+- **Full-screen TUI (`screen.rs`, `screen/app.rs`, `screen/draw.rs`)**: Used by default when 24-bit color is available (`output::full_colour()` — disabled by `--color=never` or `NO_COLOR`), `--plain` is not set, and the terminal is at least `80×20`.
+- **Line mode (`terminal.rs`, `render.rs`)**: Fallback using `inquire` prompts when `--plain` is passed, color is restricted, or the terminal is below `80×20`.
+
+> **Why `Session`, `State`, and `App` perform no terminal I/O.** Separating session state (`session.rs`, `state.rs`) and full-screen UI state (`screen/app.rs`) behind the `Interface` trait and pure `App` methods lets automated tests exercise cascades, undo, batch confirmation, resize guards, mouse hits, and concurrent-edit races deterministically without PTYs.
+
+### Multi-project queue and cascade re-evaluation
+
+- `State::load_with` evaluates the starting project and every nested project, returning both `State` and the `WorkingTreeSnapshot` used to produce it. Any fatal diagnostic across those projects stops `review` before entering the session.
+- `State::queue` orders pending documents by worst `Outcome` first, then topologically upstream-before-downstream within equal outcomes (handling cycles safely), and finally by path. Line mode queues due documents by default (`--all` includes pending non-due ones); full-screen displays all pending documents and labels non-due items `not due`.
+- Every review action (`y` or `r`) calls `mutate::attest` with `expectations: Some(compared.expectations)` and writes immediately through `GitRepository::apply`.
+
+> **Why `review` writes immediately and exits `0` on completion or quit.** Interactive review is a human workflow rather than a CI gate. Persisting each confirmed answer immediately ensures Ctrl-C, quitting, or a crash never loses completed reviews, while the in-session undo log provides safe local reversal.
+
+- If a source changed between rendering and confirmation (`ExpectationMismatch`), the write is refused (`Written::Changed`), state reloads, and the updated diff is presented.
+- After every write or external editor session (`e`), `Session::reload` re-evaluates all traversed projects so downstream cascades appear immediately with explanatory `reasons`.
+
+### Checkpoints, seen tracking, and reread protection
+
+- **Checkpoints:** Line-mode skip (`n`) records `Checkpoint::Skipped(stamp)`, suppressing the document until a direct source changes. A whole-document review that remains pending (for example, while waiting on an upstream document) records `Checkpoint::Reviewed(stamp)` pinned to the bound expectation OIDs—never freshly re-read OIDs—so a concurrent edit between write and reload still re-queues the document.
+- **Seen tracking:** `Seen { expectations, baselines }` records what the reviewer actually viewed. Background prefetching and sidebar wheel-scrolling do not mark documents seen; partial reviews or source edits invalidate seen status so bulk approval (`a`) accurately reports unseen counts.
+- **Reread isolation:** Bulk `Batch` partitions documents that can only be cleared by `--reread` (`RereadWhy::{Due, NoSources}`) so rereads are never silently recorded alongside source attestations without explicit confirmation.
+
+### Session undo
+
+Each applied write records pre- and post-write file bytes in a `Step`. Batch actions merge steps via `Session::join`, flagging any path modified externally between writes in `Step::interleaved`. Pressing `u` in the log overlay builds a verified rollback `WritePlan` that checks current disk bytes against `after` and refuses to undo if a file was edited externally or interleaved.
+
+### Full-screen responsiveness and terminal safety
+
+- **Caching and idle prefetching:** `App` compares documents against the current evaluation's `WorkingTreeSnapshot`, caches `Rc<Shown>` entries across reloads whenever stamp, outcome, facts, record, and file text are unchanged, and prefetches upcoming documents inside `events()` whenever `event::poll(Duration::ZERO)` reports idle. Writes always open a fresh snapshot and enforce expectations.
+- **Undersized terminal guard:** When the terminal shrinks below `80×20`, `App::fits` blocks all input except `q` and `Ctrl-C` while preserving armed answers and modal overlays. Any unrecognized key (`Key::Other`) withdraws an armed answer without acting.
+- **Terminal teardown guarantees:** `take_over`, `hand_back` (used around external editor launches), and `release_mouse_on_panic` guarantee raw mode, alternate screen, and mouse capture are restored on normal exit, errors, editor hand-off, and panics.
+- **Two-part closing (`closing.rs`):** Immediately after leaving the alternate screen, `review` prints `Part::Known` (emblem, recorded counts, and `checking…`), then runs a final `Session::refresh()` so external edits and cascades are reported truthfully. When terminal width permits, it moves the cursor up to overwrite the `Remaining` line in place before printing `Part::Evaluated`.
+
+## Notable design choices
+
+- **Exhaustive `MutateError` rendering (`exit/render/mutation.rs`).** Core mutation errors carry repository-root-relative `RepoPath`s, whereas CLI users expect paths relative to their working directory (and `-C`). Matching every `MutateError` variant without a wildcard guarantees that adding a core error variant fails to compile until its workspace-relative rendering and exit code are deliberately chosen.
+- **Case-exact disk check in `rename` (`exists_exactly`).** On case-insensitive filesystems (Windows and macOS), `Path::exists()` reports true for both the old and new spelling during a case-only `git mv`. Walking `fs::read_dir` and comparing exact `OsStr` component names distinguishes genuine renames from unmoved files.
+- **PowerShell pipe guard in `impact -z`.** Windows PowerShell 5.1 converts piped native-command stdout into text lines and appends `\r\n`. `parse_paths` rejects a trailing line ending after the final NUL byte with a specific diagnostic rather than silently corrupting filenames.
+- **Safe external editor/pager invocation (`external.rs`).** File paths are never interpolated into shell command strings: Unix passes the path as `$1` to `sh -c`, and Windows passes it via `SOURCE_SENTRY_REVIEW_FILE` to `cmd /D /V:OFF /S /C`. Temporary pager files close their handles (`into_temp_path()`) before launching so Windows file locks do not block the viewer.
+
+## Modifying this subsystem
+
+- **Adding a CLI command:** Define `*Args` and the `Command` variant in `cli.rs` (the `clap` `debug_assert()` test catches conflicting flags), route scoping and dispatch in `commands.rs`, implement the handler under `crates/cli/src/commands/`, and use `apply::confirm_and_apply` for any file mutation.
+- **Adding a `MutateError` variant:** Update both `exit::refusal_code` (exit `2`, `3`, or `4`) and the exhaustive match in `exit/render/mutation.rs`.
+- **Adding order-sensitive paired flags:** `clap` derive does not preserve relative interleaving between two distinct repeated flags; follow the `Cli::from_matches` + `ordered_sources` pattern used for `--source` and `--pattern`.
+- **Extending full-screen `review`:**
+  - Keep `screen/app.rs` and `session.rs` completely free of terminal/crossterm/inquire calls.
+  - Translate keys in `screen::translate` (preserving Windows `KeyEventKind::Release` filtering and `AltGr` = `Ctrl+Alt` handling), respect `App::fits`, register hit regions (`Target`) in `screen/draw.rs`, and update `keys_box` and `Overlay::scrolls` for any scrollable overlay.
+  - Measure and wrap text using grapheme cell widths (`changes::expand_tabs`, `draw::graphemes`), never byte lengths or `.chars().count()`.
+  - Gate 24-bit ANSI styling behind `output::full_colour()`.
+- **Printing paths and commands:** Always format user-facing paths with `Workspace::display_path` and `root_shown` (never canonicalized `root`), and quote shell arguments with `commands::shell_word`.

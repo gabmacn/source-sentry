@@ -221,10 +221,11 @@ compared, and is reported as an error. Repositories with SHA-1 and SHA-256
 object names are both supported.
 
 [`docs/how-it-works.md`](docs/how-it-works.md) explains what Source Sentry
-does and why. [`docs/cli.md`](docs/cli.md) describes every command, and
-[`structure/`](structure/README.md) shows every file format with examples.
-[`recipes/`](recipes/README.md) holds CI recipes for GitHub Actions, GitLab
-CI, Forgejo Actions and Woodpecker.
+does and why. [`docs/cli.md`](docs/cli.md) describes every command,
+[`docs/architecture/`](docs/architecture/README.md) documents the internal
+architecture for contributors, and [`structure/`](structure/README.md) shows
+every file format with examples. [`recipes/`](recipes/README.md) holds CI
+recipes for GitHub Actions, GitLab CI, Forgejo Actions and Woodpecker.
 
 [`skills/source-sentry/`](skills/source-sentry/SKILL.md) is an
 [Agent Skill](https://agentskills.io) that teaches coding agents to keep

@@ -1,0 +1,220 @@
+{
+  "documents": {
+    "README.md": {
+      "sources": [
+        {
+          "path": "/Cargo.toml"
+        },
+        {
+          "path": "/crates/cli/src/main.rs"
+        },
+        {
+          "path": "/crates/core/src/lib.rs"
+        },
+        {
+          "path": "/crates/core/src/ports.rs"
+        },
+        {
+          "path": "/crates/core/src/testing.rs"
+        },
+        {
+          "path": "/crates/git/src/lib.rs"
+        }
+      ]
+    },
+    "adapters.md": {
+      "sources": [
+        {
+          "path": "/crates/core/src/adapters/declaration.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/frontmatter/emit.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/frontmatter/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/frontmatter/scan.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/frontmatter/whole.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/lockfile/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/lockfile/shape.rs"
+        },
+        {
+          "path": "/crates/core/src/adapters/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/yaml.rs"
+        }
+      ]
+    },
+    "claims-and-series.md": {
+      "sources": [
+        {
+          "pattern": "/crates/core/src/claims/*.rs"
+        }
+      ]
+    },
+    "cli-and-review.md": {
+      "sources": [
+        {
+          "pattern": "/crates/cli/src/*.rs"
+        },
+        {
+          "pattern": "/crates/cli/src/commands/*.rs"
+        },
+        {
+          "pattern": "/crates/cli/src/commands/review/*.rs"
+        },
+        {
+          "path": "/crates/cli/src/commands/review/screen/app.rs"
+        },
+        {
+          "path": "/crates/cli/src/commands/review/screen/draw.rs"
+        },
+        {
+          "pattern": "/crates/cli/src/exit/*.rs"
+        },
+        {
+          "pattern": "/crates/cli/src/exit/render/*.rs"
+        },
+        {
+          "pattern": "/crates/cli/src/workspace/*.rs"
+        }
+      ]
+    },
+    "config-and-projects.md": {
+      "sources": [
+        {
+          "pattern": "/crates/core/src/config/*.rs"
+        },
+        {
+          "pattern": "/crates/core/src/config/load/*.rs"
+        }
+      ]
+    },
+    "evaluation.md": {
+      "sources": [
+        {
+          "pattern": "/crates/core/src/evaluate/*.rs"
+        },
+        {
+          "pattern": "/crates/core/src/evaluate/run/*.rs"
+        },
+        {
+          "pattern": "/crates/core/src/evaluate/run/history/*.rs"
+        },
+        {
+          "path": "/crates/core/src/evaluate/schedule/recurrence.rs"
+        },
+        {
+          "path": "/crates/core/src/evaluate/schedule/zone.rs"
+        }
+      ]
+    },
+    "git-backend.md": {
+      "sources": [
+        {
+          "pattern": "/crates/git/src/**/*.rs"
+        }
+      ]
+    },
+    "model-and-paths.md": {
+      "sources": [
+        {
+          "path": "/crates/core/src/model/declaration.rs"
+        },
+        {
+          "path": "/crates/core/src/model/identity.rs"
+        },
+        {
+          "path": "/crates/core/src/model/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/model/oid.rs"
+        },
+        {
+          "path": "/crates/core/src/model/path.rs"
+        },
+        {
+          "path": "/crates/core/src/model/rebase.rs"
+        },
+        {
+          "path": "/crates/core/src/model/rules.rs"
+        },
+        {
+          "path": "/crates/core/src/model/series.rs"
+        }
+      ]
+    },
+    "mutations.md": {
+      "sources": [
+        {
+          "pattern": "/crates/core/src/mutate/*.rs"
+        },
+        {
+          "pattern": "/crates/core/src/mutate/rename/*.rs"
+        },
+        {
+          "pattern": "/crates/core/src/mutate/settings/*.rs"
+        }
+      ]
+    },
+    "policy-and-reporting.md": {
+      "sources": [
+        {
+          "path": "/crates/core/defaults/context-v1.yaml"
+        },
+        {
+          "path": "/crates/core/src/impact.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/defaults.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/error.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/gate.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/judge.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/select.rs"
+        },
+        {
+          "path": "/crates/core/src/policy/validate.rs"
+        },
+        {
+          "path": "/crates/core/src/report/check.rs"
+        },
+        {
+          "path": "/crates/core/src/report/common.rs"
+        },
+        {
+          "path": "/crates/core/src/report/diff.rs"
+        },
+        {
+          "path": "/crates/core/src/report/impact.rs"
+        },
+        {
+          "path": "/crates/core/src/report/mod.rs"
+        },
+        {
+          "path": "/crates/core/src/report/projects.rs"
+        }
+      ]
+    }
+  },
+  "retired": {},
+  "schema": 1
+}

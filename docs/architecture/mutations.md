@@ -1,0 +1,134 @@
+# Mutations and Write Plans
+
+`crates/core/src/mutate/` implements every state-changing operation (`attest`, `seal`, `retire`, `track`, `track --from`, `untrack`, `rename`, `init`, `migrate`) plus the read-only `diff` helper that shares source selection with `attest`.
+
+Every mutation function in `crates/core` is a **pure planner**: it reads a `Snapshot` (plus `History` for `diff` and `rename`) and an `Inventory`, validates preconditions, computes any target file bytes in memory, verifies planned writes, and returns `Planned<Summary> { plan: WritePlan, summary }`. Nothing touches disk until `GitRepository::apply` executes the plan.
+
+For user-facing mutation rules and confirmation semantics, see [`../how-it-works.md`](../how-it-works.md#what-changes-files). For how `WritePlan`s are executed atomically on disk, see [`git-backend.md`](git-backend.md#atomic-writeplan-execution).
+
+## Module map
+
+| File | Responsibility |
+|---|---|
+| `crates/core/src/mutate/mod.rs` | Public facade, `Planned<T>`, and write-plan contract documentation. |
+| `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers. |
+| `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches `expected` OIDs and `BytesHash`es, and emits `WritePlan`. |
+| `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
+| `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`. |
+| `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `describe`, `compare`). |
+| `crates/core/src/mutate/select.rs` | Shared source selection and observation (`Selection`, `Observed`, `SourceState`, `select`, `observe`) used by both `diff` and `attest`. |
+| `crates/core/src/mutate/diff.rs` | Read-only comparison of selected sources against attested baselines (`DocumentDiff`, `SourceDiff`, `EntryDiff`, `Baseline`, `Current`, `diff`). |
+| `crates/core/src/mutate/attest.rs` | Records per-source reviews, explicit `--reread` claims, and one-time living-series completion (`attest`, `AttestRequest`, `AttestSummary`). |
+| `crates/core/src/mutate/seal.rs` | Explicitly seals a local lockfile document into an immutable record (`seal`, `SealRequest`, `SealSummary`). |
+| `crates/core/src/mutate/retire.rs` | Removes a local or remote lockfile entry and appends a sorted tombstone (`retire`, `RetireRequest`, `RetireSummary`). |
+| `crates/core/src/mutate/track.rs` | Registers unattested documents, extends existing claims in place, enforces lockfile split/merge rules, and carries tombstones (`track`, `TrackRequest`, `SourceSpec`, `Target`). |
+| `crates/core/src/mutate/succession.rs` | Inherits explicit settings and rebased sources from an earlier series member during registration (`inherit`, `Inherited`). |
+| `crates/core/src/mutate/untrack.rs` | Selectively removes declared sources or patterns in place (`untrack`, `UntrackRequest`, `UntrackSummary`). |
+| `crates/core/src/mutate/relocate.rs` | Moves claims across tracking modes, lockfiles, and remote owners (`track_from`), computing `SettingsPreview` and configuration changes. |
+| `crates/core/src/mutate/rename.rs` | Updates declarations, provenance, and cross-project dependents after `git mv` (`rename`, `RenameRequest`, `RenameSummary`). |
+| `crates/core/src/mutate/rename/sources.rs` | Rebases moved document sources/members/provenance and rewrites dependent claims across all projects (`rebase`, `update`). |
+| `crates/core/src/mutate/rename/validate.rs` | Pre-rename path checks (`paths`) and post-verification seal and living-series head integrity checks (`integrity`). |
+| `crates/core/src/mutate/settings.rs` | Effective settings comparison (`preview`) and destination project class validation (`validate_classes`). |
+| `crates/core/src/mutate/settings/configuration.rs` | Normalized value comparison of project, directory, and remote configuration across relocations and renames (`ConfigurationChange`). |
+| `crates/core/src/mutate/init.rs` | Adoption preview (`init_preview`) and atomic batch registration (`init`). |
+| `crates/core/src/mutate/migrate.rs` | Raw-JSON schema detection (`schema_of`), validation, and migration entrypoint (`migrate`). |
+
+## Common planning pipeline
+
+Mutating commands that edit files follow a common six-stage pattern with command-specific steps:
+
+```text
+1. Repo::new (+ checked_reviewer for actor-recording commands: attest, seal, retire, rename)
+        │
+2. Preconditions & narrow TOLERATED fatal-diagnostic gate
+        │
+3. Domain edits in memory (Edits)
+        │
+4. Edits::finish ─► serialize ─► round-trip parse ─► drop no-ops ─► batch canonical_oids + BytesHash ─► WritePlan
+        │
+5. verify::verify ─► Overlay<'a, S> ─► reload ConfigSet + discover starting & touched projects ─► refuse higher fatal counts
+        │
+6. Command-specific post-checks (rediscovered placement, non-empty new patterns, rename integrity)
+        │
+        ▼
+   Planned<Summary>
+```
+
+Not every command runs every step:
+
+- Commands that record no actor (`track`, `untrack`, `track_from`, `init`) skip `checked_reviewer` while still using `Edits` and `verify::verify`.
+- `migrate` currently validates schema 1 lockfiles directly through the adapters and returns an empty `WritePlan` without invoking `Edits` or `verify::verify`.
+
+### Narrow `TOLERATED` diagnostic gating
+
+Commands refuse to mutate a document that carries fatal diagnostics (`repo.refuse_errors(doc, TOLERATED)`), tolerating only the narrow set of diagnostics that the command itself is designed to resolve or carry:
+
+- `attest` / `diff`: `MissingSource` (still refused if that missing source is selected).
+- `seal` / `track` (new & extend): none.
+- `untrack`: `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`.
+- `retire`: `MissingDocument`, `MissingRecord`, `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
+- `relocate` (`track_from`): `OutsideAuthority`, `OnFileSource`, `MissingSource`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
+- `rename`: `MissingDocument`, `MissingRecord`, plus `DuplicateVersion` strictly when the duplicate consists solely of the `(old, new)` pair.
+
+### Round-trip and overlay verification (`edits.rs`, `verify.rs`)
+
+- **Round-trip parsing (`Edits::finish`):** Every serialized lockfile is immediately re-parsed with `lockfile::parse_in_project` (verifying identical document and tombstone key sets), and every rewritten frontmatter file is immediately re-parsed with `frontmatter::read_in_project` (verifying exact `Declaration` equality). Any discrepancy aborts with `MutateError::RoundTrip`.
+- **Automatic lockfile deletion:** An existing lockfile transitioned to empty (`documents.is_empty() && retired.is_empty()`) becomes a `PlannedDelete`. A pre-existing empty lockfile (`original == current`) is left untouched (`Fate::Keep`), and a newly created empty lockfile is never emitted.
+- **Dual optimistic locks:** Existing targets attach both their canonical git `ObjectId` (failing with `MutateError::NotCanonical` if non-canonical) and raw `BytesHash`.
+- **Overlay re-discovery (`verify::verify`):** Wraps `repo.snapshot` in `Overlay<'a, S>` (applying planned writes and hiding planned deletes), reloads `ConfigSet::load_project`, and re-runs `claims::discover` on the starting project plus every other project touched by `plan.writes` or `plan.deletes`. To detect regressions, `introduced(before, after)` counts fatal discovery diagnostics per key `(DiagnosticKind, Option<DocumentId>, Option<RepoPath>)`—ignoring file location for document-scoped diagnostics (so declaration moves do not false-positive) and comparing counts per key rather than full diagnostic contents—and refuses any excess in `after` with `MutateError::WouldIntroduce`.
+
+> **Scope of overlay re-discovery.** Re-running `ConfigSet::load_project` and `claims::discover` catches config load failures and newly observed fatal discovery diagnostics (such as double claims, dependency cycles, or authority errors) in the starting and touched projects without duplicating discovery rules inside every command. Because it compares fatal discovery counts only in those projects, evaluation-only invariants—such as broken seals or living-series heads after an on-file rename—must still be enforced by command-specific post-checks (such as `rename::validate::integrity`).
+
+## Command-specific mechanics and invariants
+
+### `diff` and `attest` (shared selection and expectations)
+
+- Both `diff` and `attest` share `select::observe`, ensuring identical `--source` selection semantics and identical expectation lists.
+- Expectations format as `<path>@<oid>` (`Expectation::Present`) or `<path>@absent` (`Expectation::Absent`) and parse via `rsplit_once('@')` so paths containing `@` remain valid. When a file disappears from one pattern yet remains present in another selected source, `expectation::describe` emits `Present`.
+- `attest` checks supplied expectations strictly (`Mismatch::{Unexpected, Differs, Repeated}`). Without `--expect`, it binds the current working-tree selection and reports the bound expectations in `AttestSummary`.
+- Pattern sources carry their own `reviewed` timestamp alongside per-member reviews so removing a pattern's last file can be acknowledged without falsely setting whole-document `declaration.reviewed` (which only `--reread` updates). Unrecorded empty patterns are refused (`EmptyPattern`).
+- **Living-series completion (`attest::completes`):** Set once (`declaration.completed = Some(review)`) and never recomputed when a local member of a `Lifecycle::Living` series has all sources resolved and every unselected source is fresh.
+
+### `seal` and `retire`
+
+- `seal` requires a local lockfile entry (refusing remotes, on-file declarations, already-sealed records, any fatal diagnostic, and the living head of a `Living` series) and stores `Seal { at, by, oid }` with the document's canonical OID. Once sealed, `attest`, `diff`, `track` (extend), and `untrack` all refuse with `MutateError::Sealed`.
+- `retire` moves a local or remote lockfile entry into `retired[key]` as `Retired { retired, seal, completed }` (refusing on-file declarations and living heads), preserving seals and living-series completions. `insert_tombstone` maintains non-decreasing `retired.at` order via `partition_point` so repeated path reuse stays ordered even if system clocks move backwards. The document file itself is never deleted.
+
+### `track`, `succession`, `init`, and `relocate` (`track --from`)
+
+- **Extend vs. register (`track`):** Extends an existing single claim in place when adding sources/classes/owners/schedule/url at the same (or omitted) placement; otherwise refuses with `AlreadyClaimed`.
+- **Lockfile splits and merges (`prepare_lockfile`):** Creating a nested lockfile refuses with `StrandedEntries` unless every parent-lockfile entry beneath that directory is moved together, and automatically carries descendant tombstones (`carry_tombstones`, refusing `TombstoneConflict`). Merging a nested lockfile upward requires moving all its entries together, carries its tombstones upward, and deletes the emptied nested lockfile.
+- **Series succession (`succession::inherit`):** Registering a new member of a series with an earlier declared predecessor (including a sealed record) copies explicit `classes`, `owners`, `schedule`, and rebased `sources` while stripping all reviews, seals, and completion markers, then layers explicit CLI options on top.
+- **Batch adoption (`init`):** Feeds all candidates from `init_preview` through `track::register` into a single `Edits` and single `verify` pass; any single refused candidate aborts the entire plan.
+- **Relocation (`track_from`):** Atomically moves one or more claims between modes, lockfiles, and remote owners (across projects for remotes). Validates destination classes (`DestinationClass`), rebases sources/provenance across projects, computes both `SettingsPreview` and normalized `ConfigurationChange`s, carries own and split/merge tombstones, and refuses moving a record on-file (`RecordToOnFile`).
+
+### `rename` (`rename.rs`, `rename/sources.rs`, `rename/validate.rs`)
+
+- Runs strictly **after** `git mv` (`old` absent from snapshot, `new` tracked and present). Loads **all** repository projects (`all_projects`) so cross-project dependents are updated in the same atomic plan.
+- **Explicit `HEAD` provenance for on-file declarations:** Because the file already moved before `rename` runs, `origin` reads `old`'s committed frontmatter at `HEAD` via `history.blobs_at` + `history.blob` and requires the arrived frontmatter at `new` to match it identically (with no committed frontmatter at `new` in `HEAD`). No content-similarity heuristic is ever used.
+- Appends `Rename { at, by, from }`, rebases the moved document's own sources/members/provenance, and updates every dependent across all projects:
+  - Matching path sources are rewritten preserving `:/`, `/`, or relative spelling style.
+  - Matching reviewed pattern members are rewritten if the pattern still matches `new` (refusing `RenameMemberConflict` if `new` is already reviewed in that pattern); otherwise left untouched and reported as `RenameSourceKind::UnmatchedPattern` so the next `check` surfaces the change.
+- Lockfile tombstones at `old` remain at `old`.
+- **Post-verify integrity (`validate::integrity`):** Verifies sealed records still match `new`'s canonical OID (`BrokenSeal`) and ensures no `Living` series is left headless, with a missing head, or with a sealed head (`MissingHead` / `SealedHead`).
+
+### `migrate`
+
+Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future unknown schemas produce `UnknownSchema` rather than parse errors; validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`.
+
+## Design rationale
+
+- **Why pure planners + `WritePlan`:** Keeps `crates/core` deterministic and I/O-free (timestamps and actor names are explicit arguments), allows dry-run and interactive confirmation before touching disk, and ensures partial edits never occur on refusal.
+- **Why `HEAD`-backed provenance instead of heuristic rename detection:** Git similarity detection can misattribute declarations across hand edits or empty files; verifying that an arrived on-file declaration matches `HEAD` at `old` proves exact lineage.
+- **Why actor names reject `@`:** Lockfiles and frontmatter are permanent and may be published; excluding email addresses prevents personal addresses from leaking into history while still recording a reviewer distinct from the git commit author.
+- **Why `rename` validates seal and series-head integrity separately after `verify`:** Discovery (`verify`) never hashes files against seals and cannot always tell if an on-file living head moved out of its series before discovery ran; `validate::integrity` closes both gaps.
+
+## Modifying this subsystem
+
+- **Keep planned edits behind `Edits::finish` and `verify::verify`.** Every command that writes or deletes files must go through round-trip parsing and overlay re-discovery before returning `Planned` (only read-only validators such as schema-1 `migrate` return an empty `WritePlan` directly).
+- **Never read wall-clock time or git config inside `mutate`.** Pass `Timestamp` (truncated via `Review::new` / `whole_second`) and `Option<String>` actors explicitly and validate every actor through `checked_reviewer`.
+- **Keep `diff` and `attest` sharing `select::observe`** so expectation generation and verification never diverge.
+- **Audit `TOLERATED` lists when adding a `DiagnosticKind`:** Check `attest.rs`, `diff.rs`, `retire.rs`, `untrack.rs`, `relocate.rs`, `rename.rs`, and `verify::key`.
+- **Update `settings.rs` and `settings/configuration.rs` when adding a project/directory setting** so `track --from` and `rename` previews report configuration deltas accurately.
+- **Keep `rename::sources::rebase` for cross-project moves:** Never manually rewrite source strings without preserving `:/`, `/`, and relative conventions.
+- **Remember `Overlay::canonical_oids` intentionally errors on planned files:** Planned bytes have no git canonical OID until written by the backend; compute any required OIDs from `repo.snapshot` before overlaying.
