@@ -171,4 +171,4 @@ On platforms or repositories with `core.symlinks=false`, symlinks are checked ou
   - Never assume `core.symlinks=true`; normalize symlink target backslashes to `/` on Windows.
   - Never copy Windows read-only attributes onto temporary staging files; keep temp filename lengths bounded (`STAGED_NAME_BYTES = 64`).
 - **Keep conflict stages straight:** Any index-content lookup for a potentially unmerged path must consult `IndexRecord.consulted` (stage 2) rather than `IndexRecord.oid` (first stage).
-- **Adding a `Canonical` variant:** Update `canonical.rs`, `write.rs` (`describe_reason`), and `crates/cli/src/exit/render/mutation.rs` (`canonical_problem`) together.
+- **Adding a `Canonical` variant:** Update `canonical.rs`, `write.rs` (`describe_reason`), and the core's `mutate::canonical_problem` together.

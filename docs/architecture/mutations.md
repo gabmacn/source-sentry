@@ -12,9 +12,9 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 |---|---|
 | `crates/core/src/mutate/mod.rs` | Public facade, `Planned<T>`, and write-plan contract documentation. |
 | `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `checked_reviewer` (rejecting blank names, control chars, and `@`), and lockfile path helpers, which check owner names with `model::is_owner_name`. |
-| `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches `expected` OIDs and `BytesHash`es, and emits `WritePlan`. |
+| `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches each write's `Precondition` (absent, or present with its expected OID and `BytesHash`), and emits `WritePlan`. |
 | `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
-| `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`. |
+| `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`, each message written once against a `RenderContext` (`error/context.rs`) that decides how paths and suggested commands are shown. |
 | `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `describe`, `compare`). |
 | `crates/core/src/mutate/select.rs` | Shared source selection and observation (`Selection`, `Observed`, `SourceState`, `select`, `observe`) used by both `diff` and `attest`. |
 | `crates/core/src/mutate/diff.rs` | Read-only comparison of selected sources against attested baselines (`DocumentDiff`, `SourceDiff`, `EntryDiff`, `Baseline`, `Current`, `diff`). |

@@ -20,7 +20,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `crates/cli/src/describe.rs` | Shared human phrasing for subjects, facts, deadlines, source changes, deciding rules, config origins, and hints across `check`, `explain`, and `review`. |
 | `crates/cli/src/exit.rs` | Exit code constants (`0`, `1`, `2`, `3`, `4`, `64`), `Failure`, `refusal_code`, error chaining, and `ApplyError` formatting. |
 | `crates/cli/src/exit/render.rs` | Workspace-relative rendering of `ConfigError`, `Diagnostic`, and `Canonical` problems. |
-| `crates/cli/src/exit/render/mutation.rs` | Exhaustive, workspace-relative rendering of every `MutateError` variant. |
+| `crates/cli/src/exit/render/mutation.rs` | `WorkspaceContext`: the `RenderContext` that shows the core's mutation messages with workspace-relative paths and commands. |
 
 ### Command handlers (`crates/cli/src/commands/`)
 
@@ -158,7 +158,7 @@ Each applied write records pre- and post-write file bytes in a `Step`. Batch act
 
 ## Notable design choices
 
-- **Exhaustive `MutateError` rendering (`exit/render/mutation.rs`).** Core mutation errors carry repository-root-relative `RepoPath`s, whereas CLI users expect paths relative to their working directory (and `-C`). Matching every `MutateError` variant without a wildcard guarantees that adding a core error variant fails to compile until its workspace-relative rendering and exit code are deliberately chosen.
+- **One set of mutation messages (`exit/render/mutation.rs`).** Core mutation errors carry repository-root-relative `RepoPath`s, whereas CLI users expect paths relative to their working directory (and `-C`). The core writes each message once against a `RenderContext`; the CLI's `WorkspaceContext` supplies workspace-relative paths and commands, so a message cannot drift between the two. The core's match over `MutateError` has no wildcard, so a new variant fails to compile until its message is written.
 - **Case-exact disk check in `rename` (`exists_exactly`).** On case-insensitive filesystems (Windows and macOS), `Path::exists()` reports true for both the old and new spelling during a case-only `git mv`. Walking `fs::read_dir` and comparing exact `OsStr` component names distinguishes genuine renames from unmoved files.
 - **PowerShell pipe guard in `impact -z`.** Windows PowerShell 5.1 converts piped native-command stdout into text lines and appends `\r\n`. `parse_paths` rejects a trailing line ending after the final NUL byte with a specific diagnostic rather than silently corrupting filenames.
 - **Safe external editor/pager invocation (`external.rs`).** File paths are never interpolated into shell command strings: Unix passes the path as `$1` to `sh -c`, and Windows passes it via `SOURCE_SENTRY_REVIEW_FILE` to `cmd /D /V:OFF /S /C`. Temporary pager files close their handles (`into_temp_path()`) before launching so Windows file locks do not block the viewer.
@@ -166,7 +166,7 @@ Each applied write records pre- and post-write file bytes in a `Step`. Batch act
 ## Modifying this subsystem
 
 - **Adding a CLI command:** Define `*Args` and the `Command` variant in `cli.rs` (the `clap` `debug_assert()` test catches conflicting flags), route scoping and dispatch in `commands.rs`, implement the handler under `crates/cli/src/commands/`, and use `apply::confirm_and_apply` for any file mutation.
-- **Adding a `MutateError` variant:** Update both `exit::refusal_code` (exit `2`, `3`, or `4`) and the exhaustive match in `exit/render/mutation.rs`.
+- **Adding a `MutateError` variant:** Update both `exit::refusal_code` (exit `2`, `3`, or `4`) and the exhaustive match in `MutateError::display` (`crates/core/src/mutate/error.rs`).
 - **Adding order-sensitive paired flags:** `clap` derive does not preserve relative interleaving between two distinct repeated flags; follow the `Cli::from_matches` + `ordered_sources` pattern used for `--source` and `--pattern`.
 - **Extending full-screen `review`:**
   - Keep `screen/app.rs` and `session.rs` completely free of terminal/crossterm/inquire calls.

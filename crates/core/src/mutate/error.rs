@@ -797,8 +797,8 @@ impl MutateError {
 			}
 			Self::InvalidOwnerName { owner } => write!(
 				formatter,
-				"`{owner}` cannot name an owner lockfile; use ASCII letters, \
-				 digits, `-`, `_` and `.`, not starting with `.`"
+				"`{owner}` cannot name an owner lockfile; {}",
+				crate::model::OWNER_NAME_RULE
 			),
 			Self::InvalidReviewer { reviewer, reason } => write!(
 				formatter,

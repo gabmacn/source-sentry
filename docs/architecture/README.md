@@ -111,7 +111,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
 Mutations return a `WritePlan { writes: Vec<PlannedWrite>, deletes: Vec<PlannedDelete> }` with two key invariants:
 
 1. A path never appears in both `writes` and `deletes`.
-2. Every existing file targeted by a write or delete carries both its expected canonical `ObjectId` and its raw pre-conversion `BytesHash` (SHA-256 of the exact bytes read). Newly created files carry `expected: None, read_hash: None` and require the path to be absent at apply time.
+2. Every existing file targeted by a write or delete carries `Precondition::Present`, with both its expected canonical `ObjectId` and its raw pre-conversion `BytesHash` (SHA-256 of the exact bytes read). Newly created files carry `Precondition::Absent` and require the path to be absent at apply time.
 
 > **Why `WritePlan` verifies both canonical OID and raw `BytesHash`.** Checking canonical OID alone would allow a mutation to silently overwrite a concurrent edit whose bytes differ only in line endings or keyword expansion. Dual verification protects concurrent saves while keeping core completely free of filesystem locking.
 
