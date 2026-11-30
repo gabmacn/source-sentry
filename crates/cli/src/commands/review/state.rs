@@ -109,9 +109,11 @@ impl State {
 		let snapshot = workspace
 			.repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		let roots = project_roots(
-			&snapshot.paths().map_err(|error| Failure::backend(&error))?,
+			&snapshot
+				.paths()
+				.map_err(|error| Failure::backend_in(workspace, &error))?,
 		);
 		let start = project_of(&roots, &workspace.scope);
 		let mut state = Self {

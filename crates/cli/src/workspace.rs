@@ -396,8 +396,8 @@ pub(crate) fn load_project<S: Snapshot>(
 	let configs = ConfigSet::load_project(snapshot, project)
 		.map_err(|error| Failure::load(workspace, &error))?;
 	valid_contexts(workspace, &configs)?;
-	let inventory =
-		discover(snapshot, &configs).map_err(|error| Failure::backend(&error))?;
+	let inventory = discover(snapshot, &configs)
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	Ok((configs, inventory))
 }
 

@@ -60,12 +60,12 @@ pub(super) fn run(
 	if let Some(revision) = &args.rev {
 		let snapshot = repository
 			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		answer(workspace, &snapshot, args, printer)
 	} else {
 		let snapshot = repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		answer(workspace, &snapshot, args, printer)
 	}
 }
@@ -82,8 +82,9 @@ fn answer<S: Snapshot>(
 	args: &ImpactArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let tracked: Vec<RepoPath> =
-		snapshot.paths().map_err(|error| Failure::backend(&error))?;
+	let tracked: Vec<RepoPath> = snapshot
+		.paths()
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let roots = project_roots(&tracked);
 	let start = project_of(&roots, &workspace.scope);
 	let inputs = Inputs::gather(workspace, args, &tracked)?;
@@ -163,7 +164,7 @@ impl Inputs {
 			let changed = workspace
 				.repository
 				.changed_files(!args.changed)
-				.map_err(|error| Failure::backend(&error))?;
+				.map_err(|error| Failure::backend_in(workspace, &error))?;
 			inputs.all.extend(changed);
 		}
 		Ok(inputs)
@@ -338,7 +339,7 @@ impl Search {
 				Err(error) => return Err(Failure::load(workspace, &error)),
 			};
 			let inventory = discover(snapshot, &configs)
-				.map_err(|error| Failure::backend(&error))?;
+				.map_err(|error| Failure::backend_in(workspace, &error))?;
 			search.hiding.extend(
 				inventory
 					.diagnostics
@@ -757,7 +758,9 @@ pub(super) fn citations_in<S: Snapshot>(
 	origin: &RepoPath,
 	path: &RepoPath,
 ) -> Result<(Impact, Search), Failure> {
-	let tracked = snapshot.paths().map_err(|error| Failure::backend(&error))?;
+	let tracked = snapshot
+		.paths()
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let roots = project_roots(&tracked);
 	let start = project_of(&roots, origin);
 	let search = Search::run(workspace, snapshot, &start, &roots)?;

@@ -498,18 +498,18 @@ impl App<'_> {
 		} else {
 			repository
 				.path_commits(&entry.path, since, PAST)
-				.map_err(|error| Failure::backend(&error))?
+				.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 		};
 		// What the newest commit holds tells whether the working tree changes
 		// the source further.
 		let uncommitted = match repository
 			.head()
-			.map_err(|error| Failure::backend(&error))?
+			.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 		{
 			Some(tip) => {
 				let committed = repository
 					.blobs_at(&tip, std::slice::from_ref(&entry.path))
-					.map_err(|error| Failure::backend(&error))?
+					.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 					.pop()
 					.flatten();
 				let now = match &entry.current {
@@ -683,7 +683,7 @@ impl App<'_> {
 			repository.remember_reviewer((!name.is_empty()).then_some(name));
 		self.session.reviewer = if name.is_empty() {
 			crate::commands::default_reviewer(repository)
-				.map_err(|error| Failure::backend(&error))?
+				.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 		} else {
 			Some(name.to_owned())
 		};
@@ -697,7 +697,7 @@ impl App<'_> {
 			),
 			Err(error) => format!(
 				"Reviews are recorded as {recorded} in this session; the name could not be remembered: {}",
-				Failure::backend(&error).message
+				Failure::backend_in(self.workspace(), &error).message
 			),
 		});
 		Ok(())

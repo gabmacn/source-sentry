@@ -395,7 +395,7 @@ impl<'a> Session<'a> {
 			.workspace
 			.repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		let (_, inventory) = load_project(self.workspace, &snapshot, &id.project)?;
 		diff(
 			&snapshot,
@@ -434,7 +434,7 @@ impl<'a> Session<'a> {
 			.workspace
 			.repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		let (_, inventory) = load_project(self.workspace, &snapshot, &id.project)?;
 		let at = super::super::now();
 		let planned = match attest(
@@ -457,7 +457,7 @@ impl<'a> Session<'a> {
 			Err(error) => return Err(Failure::mutate(self.workspace, &error)),
 		};
 		let restore = Restore::capture(&snapshot, &planned.plan)
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		self
 			.workspace
 			.repository
@@ -524,7 +524,7 @@ impl<'a> Session<'a> {
 			.workspace
 			.repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		let changed =
 			|path: &RepoPath| Ok(Undone::Changed(self.workspace.display_path(path)));
 		let plan = match step.restore.plan(&snapshot) {

@@ -51,12 +51,12 @@ pub(super) fn run(
 	if let Some(revision) = &args.evaluation.rev {
 		let snapshot = repository
 			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		run_in(workspace, &snapshot, origin, args, printer)
 	} else {
 		let snapshot = repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		run_in(workspace, &snapshot, origin, args, printer)
 	}
 }
@@ -214,7 +214,9 @@ fn local_path<S: Snapshot>(
 		return Ok(None);
 	};
 
-	let tracked = snapshot.paths().map_err(|error| Failure::backend(&error))?;
+	let tracked = snapshot
+		.paths()
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let directory =
 		super::impact::is_directory(workspace, &tracked, &path, working_tree);
 	Ok((!directory).then_some(path))

@@ -25,7 +25,7 @@ pub(super) fn seal(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (_, inventory) = load(workspace, &snapshot)?;
 	let request = SealRequest {
 		document: workspace.document(&args.document)?,
@@ -56,7 +56,7 @@ pub(super) fn retire(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (_, inventory) = load(workspace, &snapshot)?;
 	let request = RetireRequest {
 		document: workspace.document(&args.document)?,

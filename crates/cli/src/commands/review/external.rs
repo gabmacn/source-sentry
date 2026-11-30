@@ -115,7 +115,7 @@ fn configured(
 	let value = workspace
 		.repository
 		.config_value(key)
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	Ok(
 		value
 			.filter(|value| !value.trim().is_empty())

@@ -63,7 +63,7 @@ pub(super) fn run(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (plan, summary) = if let (Some(from), Some(to)) = (&args.from, &args.to) {
 		let request = TrackFromRequest {
 			documents: args

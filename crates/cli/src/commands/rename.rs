@@ -29,7 +29,7 @@ pub(super) fn run(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (configs, inventory) = load(workspace, &snapshot)?;
 	let planned = rename(
 		&snapshot,

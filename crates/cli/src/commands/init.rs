@@ -28,7 +28,7 @@ pub(super) fn run(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (configs, inventory) = load(workspace, &snapshot)?;
 	if args.paths.is_empty() && !args.all {
 		printer.print(&preview(workspace, &init_preview(&configs, &inventory)));

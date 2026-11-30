@@ -100,16 +100,16 @@ fn explain_path(
 		workspace
 			.repository
 			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend(&error))?
+			.map_err(|error| Failure::backend_in(workspace, &error))?
 			.paths()
 	} else {
 		workspace
 			.repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?
+			.map_err(|error| Failure::backend_in(workspace, &error))?
 			.paths()
 	}
-	.map_err(|error| Failure::backend(&error))?;
+	.map_err(|error| Failure::backend_in(workspace, &error))?;
 	Ok(
 		(!paths
 			.iter()
@@ -152,7 +152,7 @@ fn person(
 	match given {
 		Some(name) => Ok(Some(name.to_owned())),
 		None => default_reviewer(&workspace.repository)
-			.map_err(|error| Failure::backend(&error)),
+			.map_err(|error| Failure::backend_in(workspace, &error)),
 	}
 }
 

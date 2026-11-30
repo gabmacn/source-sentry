@@ -67,7 +67,7 @@ pub(super) fn run(
 					let untracked = workspace
 						.repository
 						.untracked_files()
-						.map_err(|error| Failure::backend(&error))?;
+						.map_err(|error| Failure::backend_in(workspace, &error))?;
 					outside_the_index(&untracked, configs)
 				}
 				_ => Vec::new(),
@@ -138,7 +138,7 @@ fn evaluate_with_configs(
 	if let Some(revision) = &args.rev {
 		let snapshot = repository
 			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		evaluate_snapshot(
 			workspace,
 			&snapshot,
@@ -150,7 +150,7 @@ fn evaluate_with_configs(
 	} else {
 		let snapshot = repository
 			.working_tree_snapshot()
-			.map_err(|error| Failure::backend(&error))?;
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
 		evaluate_snapshot(
 			workspace,
 			&snapshot,
@@ -175,7 +175,9 @@ fn evaluate_snapshot<S: Snapshot>(
 		Err(LoadError::Invalid(errors)) if report_invalid => {
 			let mut evaluation = unloadable(snapshot.revision(), at, &errors);
 			evaluation.projects = source_sentry_core::config::project_roots(
-				&snapshot.paths().map_err(|error| Failure::backend(&error))?,
+				&snapshot
+					.paths()
+					.map_err(|error| Failure::backend_in(workspace, &error))?,
 			);
 			evaluation.project = source_sentry_core::config::project_of(
 				&evaluation.projects,
@@ -185,8 +187,8 @@ fn evaluate_snapshot<S: Snapshot>(
 		}
 		Err(error) => return Err(Failure::load(workspace, &error)),
 	};
-	let inventory =
-		discover(snapshot, &configs).map_err(|error| Failure::backend(&error))?;
+	let inventory = discover(snapshot, &configs)
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let mut evaluation = check(
 		snapshot,
 		repository,

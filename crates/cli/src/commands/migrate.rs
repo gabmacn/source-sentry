@@ -25,7 +25,7 @@ pub(super) fn run(
 	let snapshot = workspace
 		.repository
 		.working_tree_snapshot()
-		.map_err(|error| Failure::backend(&error))?;
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (_, inventory) = load(workspace, &snapshot)?;
 	let planned = migrate(&snapshot, &inventory)
 		.map_err(|error| Failure::mutate(workspace, &error))?;
