@@ -21,7 +21,10 @@ use super::{
 	State,
 	wildmatch::{Flags, wildmatch},
 };
-use crate::presence::native;
+use crate::{
+	presence::{is_absence, native},
+	quote::unquote,
+};
 
 /// Git ignores attribute lines this long or longer (`ATTR_MAX_LINE_LENGTH`).
 const MAX_LINE_LENGTH: usize = 2048;
@@ -96,7 +99,6 @@ pub(crate) fn resolve_filter(
 	};
 	let macros = collect_macros(&sources);
 	let mut filled = HashSet::new();
-	let mut truncated = false;
 	for source in &sources {
 		for line in source.lines.iter().rev() {
 			let Entry::Pattern { pattern, states } = &line.entry else {
@@ -105,17 +107,17 @@ pub(crate) fn resolve_filter(
 			if !pattern_matches(pattern, &source.base, path, context.ignore_case) {
 				continue;
 			}
-			let found = fill(states, &macros, &mut filled, 0, &mut truncated);
-			// A macro left unexpanded may have set `filter` before anything
-			// found after it.
-			if truncated {
-				return FilterLine::Inconclusive;
-			}
-			if let Some(state) = found {
-				return FilterLine::Line {
-					origin: format!("{}:{}", source.label, line.number),
-					state,
-				};
+			match fill(states, &macros, &mut filled, 0) {
+				Filled::Decided(state) => {
+					return FilterLine::Line {
+						origin: format!("{}:{}", source.label, line.number),
+						state,
+					};
+				}
+				Filled::Undecided => {}
+				// A macro left unexpanded may have set `filter` before anything
+				// found after it.
+				Filled::DepthLimit => return FilterLine::Inconclusive,
 			}
 		}
 	}
@@ -204,7 +206,8 @@ fn load_sources(
 
 /// The contents of `$GIT_DIR/info/attributes`, the global or the system
 /// attribute file, following a symbolic link as git does, or `None` when
-/// the file is absent.
+/// the file is absent, which git reads as an empty attribute file. After any
+/// other failure the contents are unknown.
 fn read_followed(path: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
 	match fs::read(path) {
 		Ok(bytes) => Ok(Some(bytes)),
@@ -223,16 +226,6 @@ fn read_in_tree(path: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
 		Err(error) if is_absence(&error) => Ok(None),
 		Ok(_) | Err(_) => Err(Unreadable),
 	}
-}
-
-/// Whether `error` says that the file does not exist, which git reads as
-/// an empty attribute file. After any other failure the contents are
-/// unknown.
-fn is_absence(error: &std::io::Error) -> bool {
-	matches!(
-		error.kind(),
-		std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-	)
 }
 
 /// A path below the working tree, written relative to it with `/`; any other
@@ -296,9 +289,10 @@ fn parse_line(raw: &[u8], macros_allowed: bool) -> Option<Entry> {
 			states: parse_states(&rest[end..])?,
 		});
 	}
-	let (pattern, rest) = match line.first() {
-		Some(b'"') => unquote(line).unwrap_or_else(|| split_token(line)),
-		_ => split_token(line),
+	// A quoted pattern whose quoting is malformed is read as written.
+	let (pattern, rest) = match unquote(line) {
+		Some((pattern, used)) => (pattern, &line[used..]),
+		None => split_token(line),
 	};
 	let states = parse_states(rest)?;
 	if pattern.first() == Some(&b'!') {
@@ -329,48 +323,6 @@ fn token_end(line: &[u8]) -> usize {
 fn split_token(line: &[u8]) -> (Vec<u8>, &[u8]) {
 	let end = token_end(line);
 	(line[..end].to_vec(), &line[end..])
-}
-
-/// `unquote_c_style`: decodes a quoted pattern and returns it with the text
-/// after the closing quote, or `None` when the quoting is malformed.
-fn unquote(line: &[u8]) -> Option<(Vec<u8>, &[u8])> {
-	let mut pattern = Vec::new();
-	let mut index = 1;
-	loop {
-		let byte = *line.get(index)?;
-		index += 1;
-		match byte {
-			b'"' => return Some((pattern, &line[index..])),
-			b'\\' => {
-				let escaped = *line.get(index)?;
-				index += 1;
-				let decoded = match escaped {
-					b'a' => 0x07,
-					b'b' => 0x08,
-					b'f' => 0x0c,
-					b'n' => b'\n',
-					b'r' => b'\r',
-					b't' => b'\t',
-					b'v' => 0x0b,
-					b'\\' | b'"' => escaped,
-					b'0'..=b'3' => {
-						let second = *line.get(index)?;
-						let third = *line.get(index + 1)?;
-						if !(b'0'..=b'7').contains(&second)
-							|| !(b'0'..=b'7').contains(&third)
-						{
-							return None;
-						}
-						index += 2;
-						((escaped - b'0') << 6) | ((second - b'0') << 3) | (third - b'0')
-					}
-					_ => return None,
-				};
-				pattern.push(decoded);
-			}
-			_ => pattern.push(byte),
-		}
-	}
 }
 
 /// `parse_attr`, for every token: `name`, `-name`, `!name` or `name=value`.
@@ -433,38 +385,47 @@ fn collect_macros(sources: &[Source]) -> HashMap<String, Vec<(String, State)>> {
 	macros
 }
 
+/// What one line, with the macros it expands, says about `filter`.
+enum Filled {
+	/// The line decides `filter`, giving it this state.
+	Decided(State),
+	/// The line leaves `filter` to lines of lower precedence.
+	Undecided,
+	/// A macro lies beyond [`MAX_MACRO_DEPTH`], so the line may have set
+	/// `filter` without this reading seeing it.
+	DepthLimit,
+}
+
 /// `fill_one`: assigns a line's states, last first, to attributes that no
-/// higher-precedence line has assigned, expanding macros that are set.
-/// Returns the state the line gives `filter`, if it is the line that decides
-/// it. Sets `truncated`, and stops, at a macro beyond [`MAX_MACRO_DEPTH`].
+/// higher-precedence line has assigned, expanding macros that are set, and
+/// says whether the line decides `filter`. It stops at a macro beyond
+/// [`MAX_MACRO_DEPTH`].
 fn fill(
 	states: &[(String, State)],
 	macros: &HashMap<String, Vec<(String, State)>>,
 	filled: &mut HashSet<String>,
 	depth: usize,
-	truncated: &mut bool,
-) -> Option<State> {
+) -> Filled {
 	for (name, state) in states.iter().rev() {
 		if !filled.insert(name.clone()) {
 			continue;
 		}
 		if name == "filter" {
-			return Some(state.clone());
+			return Filled::Decided(state.clone());
 		}
 		if *state == State::Set
 			&& let Some(definition) = macros.get(name)
 		{
 			if depth >= MAX_MACRO_DEPTH {
-				*truncated = true;
-				return None;
+				return Filled::DepthLimit;
 			}
-			let found = fill(definition, macros, filled, depth + 1, truncated);
-			if found.is_some() || *truncated {
-				return found;
+			match fill(definition, macros, filled, depth + 1) {
+				Filled::Undecided => {}
+				found => return found,
 			}
 		}
 	}
-	None
+	Filled::Undecided
 }
 
 /// `path_matches` for a file: a pattern without a slash matches the base

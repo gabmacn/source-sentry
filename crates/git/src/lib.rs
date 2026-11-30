@@ -50,6 +50,7 @@ mod intent;
 mod lfs;
 mod log;
 mod presence;
+mod quote;
 mod repository;
 mod snapshot;
 mod write;

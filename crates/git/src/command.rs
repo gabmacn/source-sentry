@@ -65,12 +65,8 @@ pub(crate) struct Finished {
 /// Every command gets `GIT_DIR` and, for a non-bare repository,
 /// `GIT_WORK_TREE`, so that it reads exactly the repository `git2` opened,
 /// and the index that `GIT_INDEX_FILE` named, resolved, when the repository
-/// was opened from git's environment. It
-/// also sets `GIT_NO_LAZY_FETCH`, because a partial clone must never fetch
-/// during `check`; `GIT_OPTIONAL_LOCKS=0`, so that no command refreshes the
-/// index; and `GIT_NO_REPLACE_OBJECTS`, so that git reads objects as stored,
-/// as `git2` does, and ignores replacement refs. The global pathspec
-/// settings are removed.
+/// was opened from git's environment. Every other redirecting variable is
+/// removed. Commands also get the safety settings of [`safe_command`].
 #[derive(Clone, Debug)]
 pub(crate) struct Git {
 	/// The git directory.
@@ -110,14 +106,8 @@ impl Git {
 		args: &[&str],
 		input: Option<&[u8]>,
 	) -> Result<Finished, BackendError> {
-		let mut command = Command::new("git");
+		let mut command = self.command(args);
 		command
-			.args(args)
-			.env("GIT_DIR", &self.directory)
-			.env("GIT_NO_LAZY_FETCH", "1")
-			.env("GIT_NO_REPLACE_OBJECTS", "1")
-			.env("GIT_OPTIONAL_LOCKS", "0")
-			.env("GIT_TERMINAL_PROMPT", "0")
 			.stdin(if input.is_some() {
 				Stdio::piped()
 			} else {
@@ -125,23 +115,6 @@ impl Git {
 			})
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped());
-		for variable in REDIRECTING_VARIABLES.into_iter().chain(PATHSPEC_VARIABLES)
-		{
-			command.env_remove(variable);
-		}
-		for (variable, value) in &self.redirects {
-			command.env(variable, value);
-		}
-		match &self.work_dir {
-			Some(work_dir) => {
-				command.env("GIT_WORK_TREE", work_dir).current_dir(work_dir);
-			}
-			None => {
-				command
-					.env_remove("GIT_WORK_TREE")
-					.current_dir(&self.directory);
-			}
-		}
 
 		let mut child = command
 			.spawn()
@@ -189,6 +162,31 @@ impl Git {
 		})
 	}
 
+	/// A `git` command with `args`, bound to the repository, with the safety
+	/// settings and without its standard streams set.
+	fn command(&self, args: &[&str]) -> Command {
+		let mut command = safe_command();
+		command.args(args).env("GIT_DIR", &self.directory);
+		for variable in REDIRECTING_VARIABLES {
+			command.env_remove(variable);
+		}
+		for (variable, value) in &self.redirects {
+			command.env(variable, value);
+		}
+
+		match &self.work_dir {
+			Some(work_dir) => {
+				command.env("GIT_WORK_TREE", work_dir).current_dir(work_dir);
+			}
+			None => {
+				command
+					.env_remove("GIT_WORK_TREE")
+					.current_dir(&self.directory);
+			}
+		}
+		command
+	}
+
 	/// Runs `git` like [`Git::run`] and returns its standard output.
 	///
 	/// # Errors
@@ -210,7 +208,13 @@ impl Git {
 
 /// Runs `git -C <start>` with `args`, before any repository is bound: git
 /// finds the repository itself, from `start` and the process's environment.
-/// It gets the same safety settings as bound commands, and no input.
+/// It gets the safety settings of every command, and no input.
+///
+/// It leaves out what binds a command to a repository, because that is
+/// what git is asked to find: it sets neither `GIT_DIR` nor `GIT_WORK_TREE`,
+/// keeps `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` and
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` from the environment, and starts in
+/// `start` through `-C` rather than in the working tree.
 ///
 /// # Errors
 ///
@@ -220,19 +224,7 @@ pub(crate) fn unbound(
 	start: &Path,
 	args: &[&str],
 ) -> Result<Finished, BackendError> {
-	let mut command = Command::new("git");
-	command
-		.arg("-C")
-		.arg(start)
-		.args(args)
-		.env("GIT_NO_LAZY_FETCH", "1")
-		.env("GIT_OPTIONAL_LOCKS", "0")
-		.env("GIT_TERMINAL_PROMPT", "0")
-		.stdin(Stdio::null());
-	for variable in PATHSPEC_VARIABLES {
-		command.env_remove(variable);
-	}
-	let output = command
+	let output = unbound_command(start, args)
 		.output()
 		.map_err(|error| spawn_failure(args, error))?;
 	Ok(Finished {
@@ -240,6 +232,32 @@ pub(crate) fn unbound(
 		stdout: output.stdout,
 		stderr: output.stderr,
 	})
+}
+
+/// The command [`unbound`] runs.
+fn unbound_command(start: &Path, args: &[&str]) -> Command {
+	let mut command = safe_command();
+	command.arg("-C").arg(start).args(args).stdin(Stdio::null());
+	command
+}
+
+/// A `git` command with the settings every command gets, bound or not:
+/// `GIT_NO_LAZY_FETCH`, because a partial clone must never fetch during
+/// `check`; `GIT_NO_REPLACE_OBJECTS`, so that git reads objects as stored,
+/// as `git2` does, and ignores replacement refs; `GIT_OPTIONAL_LOCKS=0`, so
+/// that no command refreshes the index; `GIT_TERMINAL_PROMPT=0`, so that git
+/// never waits for an answer; and none of the global pathspec settings.
+fn safe_command() -> Command {
+	let mut command = Command::new("git");
+	command
+		.env("GIT_NO_LAZY_FETCH", "1")
+		.env("GIT_NO_REPLACE_OBJECTS", "1")
+		.env("GIT_OPTIONAL_LOCKS", "0")
+		.env("GIT_TERMINAL_PROMPT", "0");
+	for variable in PATHSPEC_VARIABLES {
+		command.env_remove(variable);
+	}
+	command
 }
 
 /// Describes a `git` command that exited unsuccessfully.
@@ -277,4 +295,74 @@ fn spawn_failure(args: &[&str], error: io::Error) -> BackendError {
 		format!("cannot start `git {}`", args.join(" "))
 	};
 	caused(BackendErrorKind::GitExecutable, message, error)
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::HashMap;
+
+	use super::*;
+
+	/// The variables `command` sets, as `Some`, or removes, as `None`.
+	fn environment(command: &Command) -> HashMap<String, Option<String>> {
+		command
+			.get_envs()
+			.map(|(name, value)| {
+				let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+				(text(name), value.map(text))
+			})
+			.collect()
+	}
+
+	/// Checks the settings every command gets, bound or not.
+	fn assert_safe(environment: &HashMap<String, Option<String>>) {
+		for (name, value) in [
+			("GIT_NO_LAZY_FETCH", "1"),
+			("GIT_NO_REPLACE_OBJECTS", "1"),
+			("GIT_OPTIONAL_LOCKS", "0"),
+			("GIT_TERMINAL_PROMPT", "0"),
+		] {
+			assert_eq!(
+				environment.get(name),
+				Some(&Some(value.to_owned())),
+				"{name}"
+			);
+		}
+		for name in PATHSPEC_VARIABLES {
+			assert_eq!(environment.get(name), Some(&None), "{name}");
+		}
+	}
+
+	#[test]
+	fn unbound_commands_let_git_find_the_repository_safely() {
+		let environment =
+			environment(&unbound_command(Path::new("start"), &["rev-parse"]));
+
+		assert_safe(&environment);
+		for name in REDIRECTING_VARIABLES
+			.into_iter()
+			.chain(["GIT_DIR", "GIT_WORK_TREE"])
+		{
+			assert!(!environment.contains_key(name), "{name}");
+		}
+	}
+
+	#[test]
+	fn bound_commands_read_only_the_bound_repository() {
+		let mut git = Git::new(Path::new("repo/.git"), Some(Path::new("repo")));
+		git.redirect("GIT_INDEX_FILE", OsString::from("other-index"));
+		let environment = environment(&git.command(&["status"]));
+
+		assert_safe(&environment);
+		let set = |value: &str| Some(Some(value.to_owned()));
+		assert_eq!(environment.get("GIT_DIR").cloned(), set("repo/.git"));
+		assert_eq!(environment.get("GIT_WORK_TREE").cloned(), set("repo"));
+		assert_eq!(
+			environment.get("GIT_INDEX_FILE").cloned(),
+			set("other-index")
+		);
+		for name in REDIRECTING_VARIABLES.into_iter().skip(1) {
+			assert_eq!(environment.get(name), Some(&None), "{name}");
+		}
+	}
 }

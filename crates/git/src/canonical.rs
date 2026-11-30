@@ -33,9 +33,10 @@
 //! because `assume-unchanged` and attribute changes can hide a difference.
 
 use std::{
+	cell::OnceCell,
 	collections::{BTreeMap, HashSet},
 	fs,
-	path::Path,
+	path::{Path, PathBuf},
 };
 
 use source_sentry_core::ports::{
@@ -74,6 +75,9 @@ pub(crate) struct Canonicalizer<'a> {
 	index: &'a BTreeMap<RepoPath, IndexRecord>,
 	/// The files that are edited placeholders of symbolic links.
 	placeholders: HashSet<&'a RepoPath>,
+	/// Where the attribute files are, read when the first diagnostic needs
+	/// them, or `None` when git cannot say.
+	attribute_settings: OnceCell<Option<AttributeSettings>>,
 }
 
 impl<'a> Canonicalizer<'a> {
@@ -87,6 +91,7 @@ impl<'a> Canonicalizer<'a> {
 			repository,
 			index,
 			placeholders: HashSet::new(),
+			attribute_settings: OnceCell::new(),
 		}
 	}
 
@@ -531,8 +536,6 @@ impl<'a> Canonicalizer<'a> {
 		}
 	}
 
-	/// Whether git config defines LFS extensions (`lfs.extension.*`), which the
-	/// clean filter would record in every new pointer.
 	/// The filter of a path whose `filter` git prints as `set`, `unset` or
 	/// `unspecified`. Git prints the same word for a driver literally named
 	/// so (`filter=set`), and runs that driver when git config defines a
@@ -614,6 +617,8 @@ impl<'a> Canonicalizer<'a> {
 		}
 	}
 
+	/// Whether git config defines LFS extensions (`lfs.extension.*`), which the
+	/// clean filter would record in every new pointer.
 	fn lfs_extensions_configured(&self) -> Result<bool, BackendError> {
 		let args = ["config", "--get-regexp", r"^lfs\.extension\."];
 		let finished = self.repository.git().run(&args, None)?;
@@ -648,8 +653,11 @@ impl<'a> Canonicalizer<'a> {
 		read: impl FnOnce(&OriginContext<'_>) -> T,
 	) -> Option<T> {
 		let work_dir = self.repository.require_work_dir().ok()?;
-		let global = self.repository.git_var("GIT_ATTR_GLOBAL").ok()?;
-		let system = self.repository.git_var("GIT_ATTR_SYSTEM").ok()?;
+		let settings = self
+			.attribute_settings
+			.get_or_init(|| self.read_attribute_settings())
+			.as_ref()?;
+
 		// The blob git reads attributes from: for a `.gitattributes` in a
 		// merge conflict, stage 2's, or none without a stage 2.
 		let index_blob = |file: &RepoPath| {
@@ -661,13 +669,37 @@ impl<'a> Canonicalizer<'a> {
 		let context = OriginContext {
 			work_dir,
 			common_dir: self.repository.common_dir(),
-			ignore_case: self.repository.config_flag("core.ignorecase"),
-			global,
-			system,
+			ignore_case: settings.ignore_case,
+			global: settings.global.clone(),
+			system: settings.system.clone(),
 			index_blob: &index_blob,
 		};
 		Some(read(&context))
 	}
+
+	/// Asks git where its global and system attribute files are, and whether
+	/// patterns ignore case, or returns `None` when git cannot say where an
+	/// attribute file is.
+	fn read_attribute_settings(&self) -> Option<AttributeSettings> {
+		let global = self.repository.git_var("GIT_ATTR_GLOBAL").ok()?;
+		let system = self.repository.git_var("GIT_ATTR_SYSTEM").ok()?;
+		Some(AttributeSettings {
+			global,
+			system,
+			ignore_case: self.repository.config_flag("core.ignorecase"),
+		})
+	}
+}
+
+/// What git says about the attribute files, which is the same for every
+/// path of one pass.
+struct AttributeSettings {
+	/// The global attributes file, if any.
+	global: Option<PathBuf>,
+	/// The system attributes file, if any.
+	system: Option<PathBuf>,
+	/// `core.ignorecase`.
+	ignore_case: bool,
 }
 
 /// A path as `git hash-object --stdin-paths` reads it. Git unquotes a line
