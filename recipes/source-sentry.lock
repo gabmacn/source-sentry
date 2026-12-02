@@ -64,35 +64,35 @@
           }
         },
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:37Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:33:06Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:37Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:33:06Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:37Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:33:06Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:4ff60fa49c26dc90a73967482b95b659052263dc",
+          "oid": "sha1:821b270020d7e794926693506a5b4a1efb331718",
           "path": "../crates/core/src/config/parse.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:37Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:33:06Z",
+            "by": "Sol (Codex)"
           }
         }
       ]
@@ -104,27 +104,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:31Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:33Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:31Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:33Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:31Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:33Z",
+            "by": "Sol (Codex)"
           }
         },
         {
@@ -144,27 +144,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:32Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:39Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:32Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:39Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:32Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:39Z",
+            "by": "Sol (Codex)"
           }
         },
         {
@@ -184,27 +184,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:33Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:43Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:33Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:43Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:33Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:43Z",
+            "by": "Sol (Codex)"
           }
         },
         {
@@ -224,27 +224,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:34Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:49Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:34Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:49Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:34Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:49Z",
+            "by": "Sol (Codex)"
           }
         },
         {
@@ -264,27 +264,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:35Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:55Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:35Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:55Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:35Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:31:55Z",
+            "by": "Sol (Codex)"
           }
         },
         {
@@ -304,27 +304,27 @@
       },
       "sources": [
         {
-          "oid": "sha1:d92787e63870b87f8e28e746f6e7bdbd79617227",
+          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:36Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:32:00Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:195d356868d87a512572f65636a81ce96d0d08da",
+          "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:36Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:32:00Z",
+            "by": "Sol (Codex)"
           }
         },
         {
-          "oid": "sha1:6313b9d7d6813ec0291296ae02f06b4a1b5c878d",
+          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
           "path": "../../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:36Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-02T20:32:00Z",
+            "by": "Sol (Codex)"
           }
         },
         {

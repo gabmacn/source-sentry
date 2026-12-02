@@ -31,7 +31,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), untracked-file notes, nested-project notices, and diagnostic deduplication. |
 | `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
 | `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), and partial-failure reporting. |
-| `diff.rs` | Unified diff rendering via `similar`, round-trip selector disambiguation (`command_selector`), and copy-pasteable `attest` command generation. |
+| `diff.rs` | Unified diff rendering via `similar`, shared diff inputs for `review` (`versions`), round-trip selector disambiguation (`command_selector`), and copy-pasteable `attest` command generation. |
 | `attest.rs` | Plans and applies `AttestRequest` (`--source`, `--expect`, `--reviewer`, `--reread`). |
 | `records.rs` | `seal` and `retire` commands (`SealRequest`, `RetireRequest`). |
 | `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), and schedule parsing. |
@@ -56,7 +56,9 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `external.rs` | Editor (`VISUAL`, `EDITOR`, `core.editor`) and pager (`GIT_PAGER`, `PAGER`, `core.pager`) resolution and safe cross-platform command execution. |
 | `screen.rs` | Full-screen `ratatui` + `crossterm` event loop, terminal setup/teardown (`take_over`, `hand_back`), panic mouse release, idle prefetching, and editor hand-off. |
 | `screen/app.rs` | Pure, terminal-free TUI state machine (`App`): multi-select picking, two-step armed answers, diff caching, source commit history, undo log, modal overlays, what it keeps of the screen as drawn (`Drawing`), and the rows the changes and the document scroll through (`pane_rows`). |
+| `screen/app/` | State and handlers for input, picks, the sidebar, the selected document and its sources, modal overlays, and recording and undoing answers. |
 | `screen/draw.rs` | Cell-grid renderer: hit-target recording, hover states, and modal dialogs. It reads the state, and the state never uses it. |
+| `screen/draw/` | Drawing routines for the header, sidebar, document and changes pane, confirmation questions, and modal overlays. |
 | `screen/geometry.rs` | The layout both the renderer and the state measure with: `MINIMUM = (80, 20)`, `SIDEBAR = 30`, `WIDE = 200` side-by-side layout, the pane's sides and margins, and the changes and the document wrapped into rows. |
 | `screen/text.rs` | Grapheme-aware text measuring in grid cells: widths, cutting to fit, and wrapping. |
 

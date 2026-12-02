@@ -610,7 +610,8 @@ the file was never reviewed, its latest commits are listed instead. At most
 
 A range adds to the rows already picked, so that several ranges can follow
 one another; going back within a range lets go of its rows alone. With the
-mouse, a drag picks a range. A click or a drag made with `Ctrl` or `Shift`
+mouse, a drag picks a range. Dragging in the other list starts a new range
+there. A click or a drag made with `Ctrl` or `Shift`
 held does nothing, so that it keeps the meaning a terminal gives it, such as
 opening a path or selecting text.
 
@@ -1002,7 +1003,8 @@ source-sentry migrate [--dry-run] [--yes]
   copied declaration. The plan shows each predecessor and what is copied.
 - **`migrate`** upgrades lockfiles to the current schema. Schema 1 is the
   only one so far, so it confirms that every lockfile is current, and refuses
-  a schema it does not know and a schema 1 lockfile that is invalid.
+  a schema it does not know and a schema 1 lockfile that is invalid. It
+  applies the same remote owner-name rule as `check`.
 
 ## Shell completions
 

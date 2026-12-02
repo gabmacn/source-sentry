@@ -12,6 +12,7 @@ For user-facing path spelling rules, see [`../how-it-works.md`](../how-it-works.
 | `crates/core/src/model/path.rs` | Canonical `RepoPath`, `PathError`, source resolution (`resolve_source`, `resolve_project_source`, `resolve_rooted`), and `directory`, which writes a directory as its path or `.` for the root. |
 | `crates/core/src/model/glob.rs` | Pattern sources (`SourceGlob`, `PatternProblem`): resolved, compiled and expanded over tracked paths. |
 | `crates/core/src/model/position.rs` | `Position`, a 1-based line and column, with two printed forms: `compact` (`L:C`, after a file name) and `in_words` (`line L, column C`). |
+| `crates/core/src/model/display.rs` | `PathDisplay` lets callers choose how a message renders paths and document identities. `RecordedPaths` uses the repository's spelling. |
 | `crates/core/src/model/owner.rs` | The remote owner-name rule (`is_owner_name`, `OWNER_NAME_RULE`): ASCII letters, digits, `-`, `_` and `.`, not starting with `.`. |
 | `crates/core/src/model/rebase.rs` | Re-expressing relative path and pattern spellings across directories (`rebase_path`, `rebase_pattern`, `RebaseError`). |
 | `crates/core/src/model/oid.rs` | Algorithm-tagged git IDs (`HashAlgorithm`, `ObjectId`, `CommitId`, `OidError`). |
@@ -77,7 +78,7 @@ When a document moves or is renamed, relative source spellings must be re-expres
 
 ### Declarations and lockfiles (`declaration.rs`)
 
-All declaration and lockfile structs derive `Serialize` and `Deserialize` with `#[serde(rename_all = "kebab-case", deny_unknown_fields)]`, and **every struct declares its fields in strict alphabetical order** so JSON lockfile serialization is canonical without post-processing.
+The declaration and lockfile wire types use kebab-case keys and reject unknown fields. Their fields are written in alphabetical order. `PathSource` uses `WrittenPathSource` to serialize its internal attestation as separate `oid` and `reviewed` keys.
 
 Key structural invariants:
 
@@ -87,7 +88,7 @@ Key structural invariants:
 - **Three-state `CadenceSetting`:** Distinguishes omitted (`#[default] Inherit`, skipped on serialize), explicit `null` (`Remove`, clearing an inherited cadence or reread schedule), and `Set(Cadence)`.
   > **Why a three-state enum instead of `Option<Cadence>`.** A plain `Option` cannot distinguish "not specified here, inherit from parent config" from "explicitly clear the inherited schedule with `null`".
 - **Strict date-only `dtstart` (`parse_date`):** Accepts strictly 10-byte `YYYY-MM-DD`, rejecting time-of-day, time zones, signs, compact `YYYYMMDD`, and >4-digit years so the file format never drifts with parser leniency.
-- **Untagged `SourceDecl`:** `Path(PathSource)` vs. `Pattern(PatternSource)` rely on disjoint required keys (`path` vs. `pattern`) combined with `deny_unknown_fields`. `PatternSource::reviewed` is tracked independently of `members` so removing the last matching file can still be attested without rewriting whole-document `Declaration::reviewed`.
+- **Untagged `SourceDecl`:** `Path(PathSource)` and `Pattern(PatternSource)` rely on disjoint required keys (`path` and `pattern`) combined with `deny_unknown_fields`. A `PathSource` carries an `Option<Attestation>` that holds the OID and review together. The file format writes those as sibling `oid` and `reviewed` keys. `PatternSource::reviewed` is tracked independently of `members` so removing the last matching file can still be attested without rewriting whole-document `Declaration::reviewed`.
 - **`Lockfile` raw keys:** `Lockfile { documents: BTreeMap<String, Declaration>, retired: BTreeMap<String, Vec<Retired>>, schema: u32 }` keeps keys as raw strings (lockfile-relative paths for local lockfiles, identity strings for remote lockfiles) for `adapters` to parse and validate in context. `Retired` tombstones preserve both `seal` and `completed` (retaining living-series cadence credit after retirement).
 
 ### Policy vocabulary and series (`rules.rs`, `series.rs`)
@@ -111,7 +112,7 @@ Key structural invariants:
 
 ## Modifying this subsystem
 
-- **Keep struct fields in alphabetical order in `declaration.rs`.** Adding a field out of order breaks canonical lockfile serialization and produces noisy diffs.
+- **Keep wire fields in alphabetical order in `declaration.rs`.** This preserves deterministic lockfile key order.
 - **Preserve `#[serde(rename_all = "kebab-case", deny_unknown_fields)]`** on all declaration, lockfile, and rule structs so typos always fail loudly.
 - **Preserve serde attributes on special fields:**
   - Every `CadenceSetting` field needs `#[serde(default, skip_serializing_if = "CadenceSetting::is_inherit")]`.

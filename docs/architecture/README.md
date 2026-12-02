@@ -112,7 +112,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
 Mutations return a `WritePlan { writes: Vec<PlannedWrite>, deletes: Vec<PlannedDelete> }` with two key invariants:
 
 1. A path never appears in both `writes` and `deletes`.
-2. Every existing file targeted by a write or delete carries `Precondition::Present`, with both its expected canonical `ObjectId` and its raw pre-conversion `BytesHash` (SHA-256 of the exact bytes read). Newly created files carry `Precondition::Absent` and require the path to be absent at apply time.
+2. Every existing target is bound to its expected canonical `ObjectId` and its raw pre-conversion `BytesHash` (SHA-256 of the exact bytes read). A `PlannedWrite` carries those values in `Precondition::Present`, and a `PlannedDelete` carries them directly. A write that creates a file uses `Precondition::Absent` and requires the path to be absent at apply time.
 
 > **Why `WritePlan` verifies both canonical OID and raw `BytesHash`.** Checking canonical OID alone would allow a mutation to silently overwrite a concurrent edit whose bytes differ only in line endings or keyword expansion. Dual verification protects concurrent saves while keeping core completely free of filesystem locking.
 
@@ -121,7 +121,7 @@ Mutations return a `WritePlan { writes: Vec<PlannedWrite>, deletes: Vec<PlannedD
 `FakeSnapshot` and `FakeHistory` (exposed to `crates/git` and `crates/cli` integration tests via the `source-sentry-core/testing` Cargo feature) model real git edge cases faithfully:
 
 - `fake_oid(bytes)` derives deterministic SHA-1-shaped OIDs from SHA-256 so `FakeSnapshot` and `FakeHistory` agree on unchanged content.
-- `FakeHistory` supports `shallow_at` (halting `first_parent_walk` with `FirstParent::Shallow` while still allowing `blobs_at` reads if present) and `forget_blob` (testing missing-object behaviour).
+- `FakeHistory::make_shallow_at` halts `first_parent_walk` with `FirstParent::Shallow` while leaving available blobs readable through `blobs_at`. `forget_blob` simulates a missing object.
 - `FakeSnapshot` supports `missing` blobs (still present in `paths()` and `canonical_oids()` while failing `read()` with `MissingObject`) and per-path `Canonical` overrides (simulating unsupported filters, submodules, and `CrlfInIndex`).
 
 ## Nested projects architecture

@@ -166,8 +166,9 @@ registration options and the behaviour of `track` and `init`.
 
 A remote lockfile tracks documents that live outside the repository. There is
 one per owner, beside an optional config of the same name that sets defaults
-for its documents. The format matches a local lockfile, with these
-differences:
+for its documents. The owner name in `<owner>.lock` and `<owner>.yaml` uses
+ASCII letters, digits, `-`, `_` and `.`, with a letter, digit, `-` or `_`
+first. The format matches a local lockfile, with these differences:
 
 - **Keys are identities rather than paths.** `google-drive:<file-id>`,
   `canva:<design-id>` and `miro:<board-id>` name a file on a supported

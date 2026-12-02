@@ -58,11 +58,11 @@ Every collection in `Inventory` is deterministically sorted so repeated discover
 
 - `lockfiles`: sorted by `path`, including unparsable lockfiles with `parsed: false` so mutations never overwrite corrupt files.
 - `claims`: sorted by `(document, declared_in, field)`. All claims of a double-claimed document are retained.
-- `tombstones`: sorted by `(document, lockfile)` (and `field` when merged via `Inventory::extend`).
+- `tombstones`: sorted by `(document, lockfile)` in both discovery and merged inventories. Entries sharing that key keep their stored order.
 - `elsewhere`: `BTreeMap<DocumentId, BTreeSet<Location>>` of remote identities claimed in other projects.
 - `dependencies`: sorted, deduplicated `(dependent, upstream)` pairs; sealed records emit no edges.
 - `unclaimed`: sorted by `path`, with `inherit_from` populated from the newest strictly earlier live (or sealed) series predecessor.
-- `series`: keyed by `(Scope, name)`, with members sorted by `(Version, RepoPath)`.
+- `series`: ordered by `(Scope, name)`, with the anchor breaking ties across projects. Members are sorted by `(Version, RepoPath)`.
 - `diagnostics`: sorted by `(&location, kind, &message, &document)` and deduplicated.
 
 `Inventory::extend` merges inventories across projects for cross-project operations, deduplicating stranded entries and removing merged claims from `elsewhere`.
