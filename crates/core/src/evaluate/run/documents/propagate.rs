@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::super::model::{
-	DocumentState, DocumentSubject, SourceState, Subject, SubjectKind,
+	DocumentState, DocumentSubject, Subject, SubjectKind,
 };
 use crate::claims::Inventory;
 use crate::model::{DocumentId, Fact};
@@ -97,6 +97,7 @@ pub(in crate::evaluate::run) fn propagate(
 				state: DocumentState::Live(live),
 				..
 			}) = &mut subject.kind
+				&& !live.has_unavailable_sources()
 			{
 				subject.facts.remove(&Fact::Fresh);
 				// A due upstream document is always a stale one too.
@@ -119,11 +120,7 @@ pub(in crate::evaluate::run) fn propagate(
 			live.stale_upstreams.dedup();
 			live.due_upstreams.sort();
 			live.due_upstreams.dedup();
-			let compared = live.sources.iter().all(|source| {
-				!matches!(source.state, SourceState::Missing | SourceState::Unhashable)
-			});
-
-			if subject.facts.is_empty() && compared {
+			if subject.facts.is_empty() && !live.has_unavailable_sources() {
 				subject.facts.insert(Fact::Fresh);
 			}
 		}

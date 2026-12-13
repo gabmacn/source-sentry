@@ -45,7 +45,7 @@ pub(crate) fn run(cli: &Cli, printer: Printer) -> Result<u8, Failure> {
 	if matches!(&cli.command, Command::Review(_)) {
 		review::require_terminal()?;
 	}
-	let mut workspace = Workspace::open(cli.repo.as_deref())?;
+	let mut workspace = Workspace::open_current(&cli.directory.paths)?;
 	let argument = match &cli.command {
 		Command::Diff(args) => Some(&args.document),
 		Command::Attest(args) => Some(&args.document),

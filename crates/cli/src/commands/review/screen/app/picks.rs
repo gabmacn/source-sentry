@@ -164,14 +164,14 @@ impl App<'_> {
 		let files = owners.iter().filter(|other| **other == owner).count();
 		Some(format!(
 			"`{}` is a pattern, reviewed as a whole: its {} go together.",
-			shown.diff()?.sources.get(owner)?.declared,
+			shown.comparison()?.diff.sources.get(owner)?.declared,
 			describe::count(files, "changed file", "changed files")
 		))
 	}
 
 	/// Picks the sources of every file from where the range started to
 	/// `file`, besides what was picked before that range, and selects that
-	/// file.
+	/// file. A held answer is withdrawn if the range changes its sources.
 	pub(super) fn pick_sources_to(&mut self, file: usize) {
 		let Some(shown) = &self.shown else {
 			return;
@@ -187,23 +187,30 @@ impl App<'_> {
 			}
 		};
 
-		let range: Vec<usize> = (from.min(file)..=from.max(file))
-			.filter_map(|index| shown.files().get(index).map(|file| file.owner))
-			.collect();
-		self.picks.sources.clone_from(&before);
-		self.picks.sources.extend(range);
+		let low = from.min(file);
+		let high = from.max(file);
+		let mut picked = before.clone();
+		picked.extend(
+			(low..=high)
+				.filter_map(|index| shown.files().get(index).map(|file| file.owner)),
+		);
+		if self.picks.sources != picked {
+			self.withdraw();
+			self.picks.sources = picked;
+		}
+
 		self.select_file(file);
 		self.picks.range = Some(Range::Sources { from, before });
-		self.notice = self.pattern_notice(from.min(file), from.max(file));
+		self.notice = self.pattern_notice(low, high);
 	}
 
 	/// The picked sources as a review's selection, and how many they are;
 	/// `None` when the review covers every source.
 	pub(super) fn selection(&self) -> Option<Selection> {
-		let compared = self.shown.as_ref()?.diff()?;
+		let compared = self.shown.as_ref()?.comparison()?;
 		if self.picks.sources.is_empty() {
 			return None;
 		}
-		Some(review::selection(compared, &self.picks.sources))
+		Some(review::selection(&compared.diff, &self.picks.sources))
 	}
 }

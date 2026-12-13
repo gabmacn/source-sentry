@@ -4,27 +4,22 @@
 use std::fmt::Write as _;
 
 use serde::de::DeserializeOwned;
+use serde::de::value::StrDeserializer;
 use serde_path_to_error::{Path, Segment};
 use serde_saphyr::{Error, MessageFormatter, UserMessageFormatter};
 
 use super::ConfigKind;
 use super::error::{ConfigError, ConfigErrorKind};
-use super::parse::{BOOLEAN, position_of};
-use crate::model::{Position, RepoPath};
-use crate::yaml::{WHOLE_NUMBER, quote, scalar_at, tagged_scalar};
+use super::parse::{BOOLEAN, ENUM_NAME, position_of};
+use crate::adapters::Adapter;
+use crate::model::{Fact, Lifecycle, Outcome, Position, RepoPath, VersionKind};
+use crate::yaml::{
+	INVALID_NULL, WHOLE_NUMBER, check_explicit_nulls, legacy_boolean_check,
+	quote, scalar_at, strict_scalar_options, tagged_scalar,
+};
 
 /// The key under which serde-saphyr's `Spanned` exposes the wrapped value.
 const SPANNED_VALUE: &str = "value";
-
-/// The strict parser options. Merge keys, duplicate keys, unsupported tags and
-/// YAML 1.1 booleans are rejected; the single-document entry point rejects a
-/// second document. A plain number or boolean where text belongs, such as
-/// `owners: [123]`, is rejected too, rather than read as text.
-fn options() -> serde_saphyr::Options {
-	let mut options = crate::yaml::strict_options();
-	options.no_schema = true;
-	options
-}
 
 /// Deserializes `text`, the contents of `file`, strictly.
 ///
@@ -38,10 +33,37 @@ pub(super) fn deserialize<T: DeserializeOwned>(
 	kind: ConfigKind,
 	text: &str,
 ) -> Result<T, Box<ConfigError>> {
+	let decoded = decode(file, kind, text, strict_scalar_options())?;
+	check_explicit_nulls(text).map_err(|invalid| {
+		Box::new(
+			ConfigError::new(
+				file,
+				ConfigErrorKind::Yaml {
+					message: INVALID_NULL.to_owned(),
+				},
+			)
+			.at(Some(invalid.position))
+			.in_setting(invalid.field),
+		)
+	})?;
+	if let Some(options) = legacy_boolean_check(text) {
+		decode::<T>(file, kind, text, options)?;
+	}
+
+	Ok(decoded)
+}
+
+/// Deserializes the given config and translates the first reader error.
+fn decode<T: DeserializeOwned>(
+	file: &RepoPath,
+	kind: ConfigKind,
+	text: &str,
+	options: serde_saphyr::Options,
+) -> Result<T, Box<ConfigError>> {
 	let mut setting = None;
 	let result = serde_saphyr::with_deserializer_from_str_with_options(
 		text,
-		options(),
+		options,
 		|deserializer| {
 			serde_path_to_error::deserialize(deserializer).map_err(|error| {
 				setting = render_setting(error.path());
@@ -118,6 +140,29 @@ fn diagnose(
 	diagnosed
 }
 
+/// An unknown key and the settings allowed in the mapping that contains it.
+fn unknown_setting(
+	field: &str,
+	expected: &[&str],
+	kind: ConfigKind,
+	setting: Option<&str>,
+) -> (ConfigErrorKind, Option<String>) {
+	let parent = setting
+		.and_then(|setting| setting.strip_suffix(field))
+		.map(|parent| parent.trim_end_matches('.'))
+		.filter(|parent| !parent.is_empty());
+	let correction = match parent {
+		Some(parent) => format!("`{parent}` allows {}", list(expected)),
+		None => format!("A {kind} allows {}", list(&kind.allowed_keys())),
+	};
+	(
+		ConfigErrorKind::UnknownSetting {
+			key: field.to_owned(),
+		},
+		Some(correction),
+	)
+}
+
 /// The error's kind and correction.
 fn classify(
 	error: &Error,
@@ -145,19 +190,6 @@ fn classify(
 				)),
 			)
 		}
-		Error::InvalidBooleanStrict { .. } => not_boolean(token),
-		Error::SerdeInvalidType { expected, .. }
-		| Error::SerdeInvalidValue { expected, .. }
-			if expected == BOOLEAN =>
-		{
-			not_boolean(token)
-		}
-		Error::QuotingRequired { value, .. } => (
-			ConfigErrorKind::NotText {
-				value: value.clone(),
-			},
-			Some(format!("Quote it: use {}", quote(value))),
-		),
 		Error::DuplicateMappingKey { key, .. } => (
 			ConfigErrorKind::DuplicateKey {
 				key: key.clone().unwrap_or_default(),
@@ -182,22 +214,7 @@ fn classify(
 		),
 		Error::SerdeUnknownField {
 			field, expected, ..
-		} => {
-			// The setting ends with the unknown key; what precedes it is the
-			// mapping that does not allow it.
-			let parent = setting
-				.and_then(|setting| setting.strip_suffix(field.as_str()))
-				.map(|parent| parent.trim_end_matches('.'))
-				.filter(|parent| !parent.is_empty());
-			let correction = match parent {
-				Some(parent) => format!("`{parent}` allows {}", list(expected)),
-				None => format!("A {kind} allows {}", list(&kind.allowed_keys())),
-			};
-			(
-				ConfigErrorKind::UnknownSetting { key: field.clone() },
-				Some(correction),
-			)
-		}
+		} => unknown_setting(field, expected, kind, setting),
 		Error::SerdeMissingField { field, .. } => (
 			ConfigErrorKind::MissingSetting {
 				key: (*field).to_owned(),
@@ -212,16 +229,26 @@ fn classify(
 			},
 			Some(format!("Use {}", list(expected))),
 		),
-		Error::InvalidScalar { ty, .. } if is_integer_type(ty) => {
-			not_whole_number(token, setting)
-		}
-		Error::SerdeInvalidType { expected, .. }
-		| Error::SerdeInvalidValue { expected, .. }
-			if expected == WHOLE_NUMBER =>
-		{
-			not_whole_number(token, setting)
-		}
 		_ => {
+			if setting.is_some_and(crate::schedule::is_dtstart_field) {
+				if let Error::QuotingRequired { value, .. } = error {
+					return (
+						ConfigErrorKind::InvalidSchedule {
+							reason: format!(
+								"`{value}` is not a date written YYYY-MM-DD, such as 2026-12-01"
+							),
+						},
+						None,
+					);
+				}
+				let message = UserMessageFormatter.format_message(error).into_owned();
+				return (ConfigErrorKind::InvalidSchedule { reason: message }, None);
+			}
+			if let Some(diagnosis) = classify_scalar(error, token.as_deref(), setting)
+			{
+				return diagnosis;
+			}
+
 			let message = UserMessageFormatter.format_message(error).into_owned();
 			let correction = (setting == Some("time-zone")).then(|| {
 				"Use an IANA name in quotes, such as 'Europe/Madrid'".to_owned()
@@ -231,8 +258,116 @@ fn classify(
 	}
 }
 
+/// Diagnoses a scalar whose spelling or explicit tag gives the wrong type.
+fn classify_scalar(
+	error: &Error,
+	token: Option<&str>,
+	setting: Option<&str>,
+) -> Option<(ConfigErrorKind, Option<String>)> {
+	Some(match error {
+		Error::InvalidBooleanStrict { .. } | Error::InvalidScalar { .. }
+			if let Some(value) = token
+				&& let Some(correction) = enum_correction(setting, value) =>
+		{
+			(
+				ConfigErrorKind::Yaml {
+					message: format!("the YAML tag cannot decode `{value}`"),
+				},
+				Some(correction),
+			)
+		}
+		Error::InvalidBooleanStrict { .. } => not_boolean(token),
+		Error::SerdeInvalidType { expected, .. }
+		| Error::SerdeInvalidValue { expected, .. }
+			if expected == BOOLEAN =>
+		{
+			not_boolean(token)
+		}
+		Error::QuotingRequired { value, .. } => quoting_required(value, setting),
+		Error::SerdeInvalidType { expected, .. } if expected == ENUM_NAME => {
+			quoting_required(token?, setting)
+		}
+		Error::InvalidScalar { ty, .. } if is_integer_type(ty) => {
+			not_whole_number(token, setting)
+		}
+		Error::SerdeInvalidType {
+			unexpected,
+			expected,
+			..
+		} if expected == WHOLE_NUMBER && unexpected == "unit value" => (
+			ConfigErrorKind::EmptyValue,
+			Some(
+				"Remove the setting to inherit it, or use a whole number such as `7`"
+					.to_owned(),
+			),
+		),
+		Error::SerdeInvalidType { expected, .. }
+		| Error::SerdeInvalidValue { expected, .. }
+			if expected == WHOLE_NUMBER =>
+		{
+			not_whole_number(token, setting)
+		}
+		_ => return None,
+	})
+}
+
+/// Gives a correction when a plain scalar is ambiguous in a text field.
+fn quoting_required(
+	value: &str,
+	setting: Option<&str>,
+) -> (ConfigErrorKind, Option<String>) {
+	let correction = enum_correction(setting, value)
+		.unwrap_or_else(|| format!("Quote it: use {}", quote(value)));
+	(
+		ConfigErrorKind::NotText {
+			value: value.to_owned(),
+		},
+		Some(correction),
+	)
+}
+
+/// For enum fields, obtain the names from the model's deserializer so the
+/// correction stays in sync with the schema. For free text, quoting suffices.
+fn enum_correction(setting: Option<&str>, value: &str) -> Option<String> {
+	let setting = setting?;
+	let (_, field) = setting.rsplit_once('.')?;
+	let policy =
+		setting.starts_with("define.contexts.") || setting.starts_with("rules.");
+	let result = match field {
+		"fallback" | "outcome" if policy => enum_values::<Outcome>(value),
+		field if policy && field.starts_with("facts[") => {
+			enum_values::<Fact>(value).map(|names| {
+				names
+					.iter()
+					.copied()
+					.filter(|name| *name != "fresh")
+					.collect()
+			})
+		}
+		"adapter" if setting.starts_with("documents.adapters[") => {
+			enum_values::<Adapter>(value)
+		}
+		"version-kind" if setting.starts_with("series.") => {
+			enum_values::<VersionKind>(value)
+		}
+		"lifecycle" if setting.starts_with("series.") => {
+			enum_values::<Lifecycle>(value)
+		}
+		_ => None,
+	};
+	result.map(|names| format!("Use {}", list(&names)))
+}
+
+/// Reads the variant names Serde reports when the scalar isn't a variant.
+fn enum_values<T: DeserializeOwned>(value: &str) -> Option<Vec<&'static str>> {
+	match T::deserialize(StrDeserializer::<Error>::new(value)) {
+		Err(Error::SerdeUnknownVariant { expected, .. }) => Some(expected),
+		_ => None,
+	}
+}
+
 /// A boolean was written as something else, such as `yes` or `"true"`.
-fn not_boolean(token: Option<String>) -> (ConfigErrorKind, Option<String>) {
+fn not_boolean(token: Option<&str>) -> (ConfigErrorKind, Option<String>) {
 	let value = token.unwrap_or_default();
 	let bare = value.trim_matches(['"', '\'']);
 	let boolean = match bare.to_ascii_lowercase().as_str() {
@@ -246,7 +381,9 @@ fn not_boolean(token: Option<String>) -> (ConfigErrorKind, Option<String>) {
 		format!("Use {boolean}, without quotes")
 	};
 	(
-		ConfigErrorKind::NonStrictBoolean { value },
+		ConfigErrorKind::NonStrictBoolean {
+			value: value.to_owned(),
+		},
 		Some(correction),
 	)
 }
@@ -259,7 +396,7 @@ fn is_integer_type(ty: &str) -> bool {
 /// A whole number was written as something else, such as `1.10`, which a float
 /// would read as `1.1`.
 fn not_whole_number(
-	token: Option<String>,
+	token: Option<&str>,
 	setting: Option<&str>,
 ) -> (ConfigErrorKind, Option<String>) {
 	let correction = if setting == Some("version") {
@@ -269,7 +406,7 @@ fn not_whole_number(
 	};
 	(
 		ConfigErrorKind::NotWholeNumber {
-			value: token.unwrap_or_default(),
+			value: token.unwrap_or_default().to_owned(),
 		},
 		Some(correction.to_owned()),
 	)

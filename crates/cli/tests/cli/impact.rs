@@ -49,6 +49,63 @@ fn entry(project: &str, document: &str, depth: u64) -> (String, String, u64) {
 	(project.to_owned(), document.to_owned(), depth)
 }
 
+/// The reverse query must include the entire recursive arm, including
+/// its zero-directory match and newly proposed files.
+#[test]
+fn impact_follows_recursive_brace_arms() {
+	let repo = TestRepo::init();
+	repo.write("src/sub/a.rs", "fn a() {}\n");
+	repo.git(&["add", "src/sub/a.rs"]);
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--pattern",
+			"/src/{**,sub}/a.rs",
+			"--yes",
+		])
+		.expect_code(0);
+
+	for source in ["src/a.rs", "src/new/deep/a.rs"] {
+		let answer = repo
+			.run(&["impact", source, "--format", "json"])
+			.expect_code(0)
+			.json();
+		assert_eq!(
+			documents(&answer),
+			[entry(".", "docs/guide.md", 1)],
+			"{source}"
+		);
+	}
+}
+
+/// Registration and prospective impact use the same normalized brace arms.
+#[test]
+fn impact_follows_normalized_brace_arms() {
+	let repo = TestRepo::init();
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--pattern",
+			"/src/{./a.rs,/other.txt}",
+			"--yes",
+		])
+		.expect_code(0);
+
+	for source in ["src/a.rs", "src/other.txt"] {
+		let answer = repo
+			.run(&["impact", source, "--format", "json"])
+			.expect_code(0)
+			.json();
+		assert_eq!(
+			documents(&answer),
+			[entry(".", "docs/guide.md", 1)],
+			"{source}"
+		);
+	}
+}
+
 /// One list: direct matches, then the documents citing them, then sealed
 /// records; and the files nothing cites.
 #[test]
@@ -297,6 +354,30 @@ fn usage_errors() {
 	assert_eq!(documents(&json).len(), 3);
 }
 
+#[test]
+fn only_positional_paths_are_checked_for_directories() {
+	let repo = TestRepo::init();
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	repo.run(&["impact", "src"]).expect_code(64);
+	repo
+		.run(&["impact", "--rev", "HEAD", "src"])
+		.expect_code(64);
+	for (args, input) in [
+		(&["impact", "-"][..], b"src\n".as_slice()),
+		(&["impact", "-", "-z"], b"src\0".as_slice()),
+		(&["impact", "--rev", "HEAD", "-"], b"src\n".as_slice()),
+	] {
+		let run = repo.run_with_input(args, input);
+		run.expect_code(0);
+		assert!(
+			run.stdout.contains("1 file is cited by no document"),
+			"{}",
+			run.stdout
+		);
+	}
+}
+
 /// A nested project with a local document, and documents of the enclosing
 /// project that cite its file.
 fn nested() -> TestRepo {
@@ -402,7 +483,7 @@ fn errors_that_may_hide_documents_exit_3_after_answering() {
 		run.stdout
 	);
 	let json = repo
-		.run(&["impact", "app/code.rs", "--format", "json"])
+		.run(&["impact", "app/code.rs", "--format", "json", "--quiet"])
 		.expect_code(3)
 		.json();
 	assert_eq!(json["diagnostics"][0]["code"], "invalid-lockfile");

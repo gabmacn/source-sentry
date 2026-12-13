@@ -1,5 +1,6 @@
 //! Freshness across project boundaries, without applying foreign policy.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
@@ -9,8 +10,8 @@ use super::{
 	propagate, unloadable,
 };
 use crate::claims::{
-	Diagnostic, DiagnosticKind, Inventory, LockfileInfo, LockfileKind, discover,
-	graph,
+	Claim, Diagnostic, DiagnosticKind, Inventory, LockfileInfo, LockfileKind,
+	ResolvedSource, discover, graph,
 };
 use crate::config::{ConfigSet, LoadError, project_of};
 use crate::model::{DocumentId, RepoPath};
@@ -35,7 +36,7 @@ struct Cited {
 /// diagnostic of that evaluation is reported, among them the project's
 /// configuration errors and the errors met while hashing the cited
 /// documents' sources, as are the configuration errors of a project that
-/// cannot be loaded.
+/// cannot be loaded when it has a current citation.
 ///
 /// The other projects are discovered before any evaluation, so that a
 /// drifted source that is a renamed document of another project is followed
@@ -115,6 +116,7 @@ pub fn check<S: Snapshot, H: History>(
 	result.subjects.extend(foreign);
 	propagate(&mut result.subjects, &combined);
 	result.cited = result.subjects.split_off(count);
+	result.dependencies = combined.dependencies;
 	result
 		.diagnostics
 		.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
@@ -132,10 +134,10 @@ pub fn check<S: Snapshot, H: History>(
 struct Discovered {
 	/// The checked project's claims, with those of every cited document.
 	combined: Inventory,
-	/// Each other project whose documents are cited, by root, or `None`
-	/// when it cannot be loaded.
-	loaded: BTreeMap<RepoPath, Option<Cited>>,
-	/// The configuration errors of the projects that cannot be loaded.
+	/// Each project consulted for citations or lineage, by root. Failed
+	/// loads retain their diagnostics until a current citation needs them.
+	loaded: BTreeMap<RepoPath, Result<Cited, Vec<Diagnostic>>>,
+	/// Configuration errors from failed loads needed by current citations.
 	unloaded: Vec<Diagnostic>,
 }
 
@@ -154,46 +156,53 @@ fn discover_cited<S: Snapshot>(
 ) -> Result<Discovered, BackendError> {
 	let mut unloaded = Vec::new();
 	let mut combined = inventory.clone();
-	let mut loaded: BTreeMap<RepoPath, Option<Cited>> = BTreeMap::new();
+	let mut loaded = BTreeMap::new();
 	let mut visited = BTreeSet::new();
 	loop {
-		let needed: BTreeSet<RepoPath> = combined
+		let needed: BTreeSet<(RepoPath, bool)> = combined
 			.claims
 			.iter()
 			.filter(|claim| !claim.is_sealed())
-			.flat_map(|claim| claim.source_paths().into_iter().cloned())
-			.filter(|path| !configs.owns(path) && !visited.contains(path))
+			.flat_map(cited_paths)
+			.map(|(path, current)| (path.clone(), current))
+			.filter(|citation| {
+				!configs.owns(&citation.0) && !visited.contains(citation)
+			})
 			.collect();
 		if needed.is_empty() {
 			break;
 		}
-		for path in needed {
-			visited.insert(path.clone());
+		for (path, current) in needed {
+			visited.insert((path.clone(), current));
 			let project = project_of(configs.projects(), &path);
-			if !loaded.contains_key(&project) {
-				let other = match ConfigSet::load_project(snapshot, &project) {
-					Ok(other) => other,
-					Err(LoadError::Backend(error)) => return Err(error),
-					Err(LoadError::Invalid(errors)) => {
-						unloaded
-							.extend(unloadable(snapshot.revision(), at, &errors).diagnostics);
-						loaded.insert(project, None);
-						continue;
-					}
-				};
-				let found = discover(snapshot, &other)?;
-				loaded.insert(
-					project.clone(),
-					Some(Cited {
-						configs: other,
-						found,
-						documents: BTreeSet::new(),
-					}),
-				);
-			}
-			let Some(Some(cited)) = loaded.get_mut(&project) else {
-				continue;
+			let entry = match loaded.entry(project) {
+				Entry::Occupied(entry) => entry.into_mut(),
+				Entry::Vacant(entry) => {
+					let loaded = match ConfigSet::load_cited(snapshot, entry.key()) {
+						Ok(configs) => Ok(Cited {
+							found: discover(snapshot, &configs)?,
+							configs,
+							documents: BTreeSet::new(),
+						}),
+						Err(LoadError::Backend(error)) => return Err(error),
+						Err(LoadError::Invalid(errors)) => {
+							Err(unloadable(snapshot.revision(), at, &errors).diagnostics)
+						}
+					};
+					entry.insert(loaded)
+				}
 			};
+			if !current {
+				continue;
+			}
+			let cited = match entry {
+				Ok(cited) => cited,
+				Err(diagnostics) => {
+					unloaded.append(diagnostics);
+					continue;
+				}
+			};
+
 			let document = DocumentId::Local(path);
 			let before = combined.claims.len();
 			combined
@@ -219,6 +228,32 @@ fn discover_cited<S: Snapshot>(
 		loaded,
 		unloaded,
 	})
+}
+
+/// Current citations reach the dependency graph. Removed pattern members
+/// only reach project discovery, so their historical lineage can be read.
+fn cited_paths(claim: &Claim) -> impl Iterator<Item = (&RepoPath, bool)> {
+	let current = claim.source_paths();
+	let removed = claim
+		.sources
+		.iter()
+		.filter_map(|source| match source {
+			ResolvedSource::Path(_) => None,
+			ResolvedSource::Pattern(source) => {
+				Some(source.members.keys().filter(|path| {
+					source
+						.matches
+						.as_ref()
+						.is_some_and(|matches| !matches.contains(*path))
+				}))
+			}
+		})
+		.flatten();
+
+	current
+		.into_iter()
+		.map(|path| (path, true))
+		.chain(removed.map(|path| (path, false)))
 }
 
 /// `found` narrowed to the claims of `cited` documents: no other claim and
@@ -271,14 +306,16 @@ fn concerns(
 	lockfiles: &[LockfileInfo],
 ) -> bool {
 	let Some(document) = &diagnostic.document else {
-		return diagnostic.kind == DiagnosticKind::InvalidLockfile
-			&& lockfiles.iter().any(|lockfile| {
-				lockfile.path == diagnostic.location.file
-					&& !lockfile.parsed
-					&& matches!(&lockfile.kind, LockfileKind::Local { directory }
+		return matches!(
+			diagnostic.kind,
+			DiagnosticKind::InvalidLockfile | DiagnosticKind::InvalidSchedule
+		) && lockfiles.iter().any(|lockfile| {
+			lockfile.path == diagnostic.location.file
+				&& !lockfile.parsed
+				&& matches!(&lockfile.kind, LockfileKind::Local { directory }
 						if cited.iter().any(|document| matches!(document,
 							DocumentId::Local(path) if path.starts_with(directory))))
-			});
+		});
 	};
 	cited.contains(document)
 		|| diagnostic

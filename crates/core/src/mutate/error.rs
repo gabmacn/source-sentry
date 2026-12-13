@@ -97,6 +97,13 @@ pub enum MutateError {
 		/// Whether a tombstone names it.
 		retired: bool,
 	},
+	/// A remote document is tracked in another project.
+	TrackedElsewhere {
+		/// The remote document.
+		document: DocumentId,
+		/// Its declarations in other projects.
+		sites: Vec<Location>,
+	},
 	/// The document has more than one claim.
 	DoubleClaim {
 		/// The document.
@@ -182,6 +189,24 @@ pub enum MutateError {
 		/// The path or pattern, as declared.
 		declared: String,
 		/// The submodule.
+		path: RepoPath,
+	},
+	/// A new path source lies inside a submodule.
+	SourceInsideSubmodule {
+		/// The document.
+		document: DocumentId,
+		/// The source path, as declared.
+		declared: String,
+		/// The submodule containing the source.
+		path: RepoPath,
+	},
+	/// A new pattern lies wholly inside a submodule.
+	PatternInsideSubmodule {
+		/// The document.
+		document: DocumentId,
+		/// The pattern, as declared.
+		pattern: String,
+		/// The submodule containing every match.
 		path: RepoPath,
 	},
 	/// The snapshot differs from the expectations the reviewer approved.
@@ -310,6 +335,13 @@ pub enum MutateError {
 		/// The owner, as given.
 		owner: String,
 	},
+	/// A tracked owner lockfile with an invalid name.
+	InvalidOwnerLockfileName {
+		/// The lockfile.
+		path: RepoPath,
+		/// The invalid owner name from the filename.
+		owner: String,
+	},
 	/// A reviewer name that cannot be written.
 	InvalidReviewer {
 		/// The name, as given.
@@ -411,6 +443,16 @@ pub enum MutateError {
 	/// The plan would introduce configuration or integrity errors.
 	WouldIntroduce {
 		/// The errors that discovery would report after the change.
+		diagnostics: Vec<Diagnostic>,
+	},
+	/// The configs could not be loaded before planning the change.
+	ExistingInvalidConfigs {
+		/// The configuration errors.
+		errors: Vec<ConfigError>,
+	},
+	/// A project the plan operates on has invalid contexts.
+	InvalidContexts {
+		/// The policy configuration diagnostics.
 		diagnostics: Vec<Diagnostic>,
 	},
 	/// The configs would no longer load after the change.
@@ -537,6 +579,13 @@ impl MutateError {
 					"Register it with `track` first"
 				},
 			),
+			Self::TrackedElsewhere { document, sites } => write!(
+				formatter,
+				"`{document}` is tracked in another project ({sites}). Run the command \
+				 from the project that holds its owner lockfile",
+				document = context.document(document),
+				sites = list(sites.iter().map(|site| context.location(site))),
+			),
 			Self::DoubleClaim { document, sites } => write!(
 				formatter,
 				"`{document}` is claimed {count} times ({sites}). Keep one \
@@ -631,11 +680,34 @@ impl MutateError {
 				document,
 				declared,
 				path,
+			}
+			| Self::SourceInsideSubmodule {
+				document,
+				declared,
+				path,
 			} => write!(
 				formatter,
-				"the source `{declared}` of `{document}` names `{path}`, which \
+				"the source `{declared}` of `{document}` {relation} `{path}`, which \
 				 is a submodule. Source Sentry does not support submodules: \
 				 name files outside it, or narrow the pattern to leave it out",
+				document = context.document(document),
+				path = context.path(path),
+				relation = if matches!(self, Self::SourceInsideSubmodule { .. }) {
+					"lies inside"
+				} else {
+					"names"
+				},
+			),
+			Self::PatternInsideSubmodule {
+				document,
+				pattern,
+				path,
+			} => write!(
+				formatter,
+				"the pattern `{pattern}` of `{document}` lies inside `{path}`, \
+				 which is a submodule. Files there belong to the submodule, \
+				 so the pattern cannot match files in the parent repository. \
+				 Name files outside it",
 				document = context.document(document),
 				path = context.path(path),
 			),
@@ -800,6 +872,12 @@ impl MutateError {
 				"`{owner}` cannot name an owner lockfile; {}",
 				crate::model::OWNER_NAME_RULE
 			),
+			Self::InvalidOwnerLockfileName { path, owner } => write!(
+				formatter,
+				"{path}: {message}",
+				path = context.path(path),
+				message = crate::model::invalid_owner_lockfile_name(owner),
+			),
 			Self::InvalidReviewer { reviewer, reason } => write!(
 				formatter,
 				"the reviewer `{reviewer}` cannot be written: {reason}"
@@ -913,6 +991,20 @@ impl MutateError {
 						.map(|diagnostic| context.diagnostic(diagnostic))
 				),
 			),
+			Self::ExistingInvalidConfigs { errors } => write!(
+				formatter,
+				"the configs are invalid:\n{errors}",
+				errors = lines(errors.iter().map(|error| error.display(context))),
+			),
+			Self::InvalidContexts { diagnostics } => write!(
+				formatter,
+				"the configs are invalid:\n{errors}",
+				errors = lines(
+					diagnostics
+						.iter()
+						.map(|diagnostic| context.diagnostic(diagnostic))
+				),
+			),
 			Self::InvalidConfigs { errors } => write!(
 				formatter,
 				"the configs would no longer load after the change, so nothing \
@@ -986,7 +1078,7 @@ impl From<LoadError> for MutateError {
 	fn from(error: LoadError) -> Self {
 		match error {
 			LoadError::Backend(error) => Self::Backend(error),
-			LoadError::Invalid(errors) => Self::InvalidConfigs { errors },
+			LoadError::Invalid(errors) => Self::ExistingInvalidConfigs { errors },
 		}
 	}
 }
@@ -1065,8 +1157,9 @@ pub fn canonical_problem<C: RenderContext + ?Sized>(
 			filter,
 			attribute_origin,
 		} => format!(
-			"unsupported clean filter {filter} ({attribute_origin}). Evaluate \
-			 committed blobs with --rev, or use a supported conversion"
+			"unsupported clean filter {filter} ({attribute_origin}). Run `{}` to \
+			 evaluate committed blobs, or use a supported conversion",
+			context.command(&Suggestion::CheckHead)
 		),
 		Refusal::UnsupportedLfsExtension => {
 			"its Git LFS pointer uses extensions, which are not supported".to_owned()
@@ -1074,6 +1167,13 @@ pub fn canonical_problem<C: RenderContext + ?Sized>(
 		Refusal::CrlfInIndex => format!(
 			"the index holds it with CRLF line endings although its attributes \
 			 ask git to normalize it. Run `{}`",
+			context.command(&Suggestion::Renormalize(path))
+		),
+		Refusal::CrlfInUnmergedIndex => format!(
+			"the conflicted index holds it with CRLF line endings although its \
+			 attributes ask git to normalize it. Resolve the conflict, stage \
+			 the resolution with `{}`, then run `{}`",
+			context.command(&Suggestion::StageResolution(path)),
 			context.command(&Suggestion::Renormalize(path))
 		),
 		Refusal::Submodule => {

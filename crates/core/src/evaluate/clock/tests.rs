@@ -376,7 +376,7 @@ fn an_unborn_repository_has_no_started_clocks() {
 		&[query("src/a.rs", b"A", b"B"), query("src/b.rs", b"A", b"A")],
 	)
 	.unwrap();
-	assert_eq!(outcomes, vec![Ok(Drift::NotStarted), Ok(Drift::Fresh)]);
+	assert_eq!(outcomes, vec![Ok(Drift::TimingUnknown), Ok(Drift::Fresh)]);
 
 	let mut predicates = [present("docs/a.md")];
 	let outcomes =

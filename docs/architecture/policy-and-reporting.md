@@ -82,7 +82,7 @@ Summary::exit_code(threshold) ──► ExitCode (Operational 4 > Config/Integri
   - Deduplicates identical claims across inventories by `(document, declared_in, field)`.
   - Keys local documents by `(DocumentId::Local, owner_project)` (appearing at most once across searched projects) and remote documents by `(DocumentId::Remote, inventory.project)`.
   - A document is `sealed = true` only when *every* claim of it is sealed. Live documents index only live claims' sources; sealed records index all claims' sources.
-  - Compiles explicit path sources into a `BTreeMap` and pattern sources into `SourceGlob`s plus a combined `GlobSet` pre-filter. Every `GlobSet` candidate hit is re-confirmed via `SourceGlob::is_match` (which enforces lockfile exclusion). Self-citations are excluded.
+  - Compiles explicit path sources into a `BTreeMap` and pattern sources into `SourceGlob`s plus a combined `GlobSet` pre-filter. The pre-filter passes all paths through for patterns combining braces and globstars. Every candidate is confirmed via `SourceGlob::is_match`, which enforces component boundaries and lockfile exclusion. Self-citations are excluded.
 - **Traversal:**
   - Depth 1 records `Reached::Direct(matches)` for every input cited directly.
   - When `reach == Reach::Transitive`, BFS (`VecDeque`) expands only **live local** documents; sealed records and remote documents are terminal nodes. First-seen BFS insertion guarantees minimal depth and a single `Reached::Via(RepoPath)` link without diamond-graph explosion.

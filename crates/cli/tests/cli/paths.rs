@@ -4,6 +4,60 @@ use serde_json::Value;
 
 use crate::support::{AT, TestRepo};
 
+#[test]
+fn a_missing_start_directory_is_named_in_the_error() {
+	let repo = TestRepo::init();
+	let run = repo.run(&["-C", "misspelled-directory", "check"]);
+	run.expect_code(4);
+	assert!(
+		run
+			.stderr
+			.contains("cannot change to `misspelled-directory`"),
+		"{}",
+		run.stderr
+	);
+}
+
+#[test]
+fn directory_options_apply_in_order_across_the_subcommand() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.write("src/a.rs", "fn changed() {}\n");
+	let name = repo.path().file_name().unwrap().to_str().unwrap();
+
+	for args in [
+		["-C", name, "-C", "docs", "diff", "guide.md"],
+		["-C", name, "diff", "-C", "docs", "guide.md"],
+		["diff", "-C", name, "-C", "docs", "guide.md"],
+	] {
+		let diff = repo.run_in("..", &args);
+		diff.expect_code(0);
+		assert!(
+			diff
+				.stdout
+				.contains(&format!("source-sentry -C {name} -C docs attest guide.md")),
+			"{diff:?}"
+		);
+	}
+	let diff = repo.run_in("..", &["-C", name, "-C", "docs", "diff", "guide.md"]);
+	run_printed_attest(&repo, "..", &diff.stdout);
+
+	let absolute = repo.path().to_str().unwrap();
+	for (path, args) in [
+		("missing", ["-C", "missing", "-C", absolute, "check"]),
+		("missing", ["-C", "missing", "check", "-C", absolute]),
+		("guide.md", ["-C", "docs", "check", "-C", "guide.md"]),
+	] {
+		let run = repo.run(&args);
+		run.expect_code(4);
+		assert!(
+			run.stderr.contains(&format!("cannot change to `{path}`")),
+			"{run:?}"
+		);
+		assert!(run.stdout.is_empty(), "{run:?}");
+	}
+}
+
 /// The guide's source declarations in its local lockfile.
 fn sources(repo: &TestRepo) -> Vec<Value> {
 	let lockfile: Value =
@@ -170,6 +224,8 @@ fn unsafe_patterns_are_usage_errors() {
 	for (pattern, reason) in [
 		("", "the pattern is empty"),
 		("src/*/../a.rs", "`..` follows a wildcard"),
+		("{src/*/../a.rs,src/a.rs}", "`..` follows a wildcard"),
+		("{../a.rs,src/a.rs}", "climbs above the repository root"),
 		("src/{a,b", "invalid glob syntax"),
 	] {
 		let run =
@@ -178,6 +234,21 @@ fn unsafe_patterns_are_usage_errors() {
 		assert!(run.stderr.contains(reason), "{}", run.stderr);
 		assert!(!repo.exists("docs/source-sentry.lock"));
 	}
+
+	repo.write("draft[1]/notes.txt", "notes");
+	let run = repo.run_in(
+		"draft[1]",
+		&[
+			"track",
+			"../docs/guide.md",
+			"--pattern",
+			"{a,b}.rs",
+			"--yes",
+		],
+	);
+	let stderr = &run.expect_code(64).stderr;
+	assert!(stderr.contains("contains glob metacharacters"), "{stderr}");
+	assert!(!repo.exists("docs/source-sentry.lock"));
 }
 
 /// A rooted source that names a filesystem path or climbs above the root is

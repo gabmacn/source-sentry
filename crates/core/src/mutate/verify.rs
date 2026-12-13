@@ -2,17 +2,18 @@
 //!
 //! The plan is applied to an in-memory overlay of the snapshot, the configs
 //! are loaded again, because a new or deleted lockfile changes the roots,
-//! and discovery
-//! runs again. Every configuration or integrity error that the overlay has
-//! and the snapshot did not is one the plan would introduce, so the plan is
-//! refused.
+//! and discovery runs again. For dependencies, the claims also include
+//! other projects, since a plan can change what their documents cite.
+//! Newly introduced configuration or integrity errors refuse the plan.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::MutateError;
 use super::repo::Repo;
-use crate::claims::{Diagnostic, DiagnosticKind, Inventory, discover};
-use crate::config::ConfigSet;
+use crate::claims::{
+	Dependency, Diagnostic, DiagnosticKind, Inventory, discover, graph,
+};
+use crate::config::{ConfigSet, LoadError};
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::{
 	BackendError, BackendErrorKind, Canonical, Revision, Snapshot, WritePlan,
@@ -82,7 +83,8 @@ impl<S: Snapshot> Snapshot for Overlay<'_, S> {
 
 /// Discovers the repository as it would be once `plan` is applied.
 ///
-/// `repo.inventory` must have been discovered from `repo.snapshot`.
+/// `repo.inventory` must contain the original discovery of the starting
+/// project and any other project the plan writes.
 ///
 /// # Errors
 ///
@@ -113,23 +115,106 @@ pub(super) fn verify<S: Snapshot>(
 		}))
 		.collect();
 	projects.insert(repo.inventory.project.clone());
-	let configs = ConfigSet::load_project(&overlay, &repo.inventory.project)?;
+	let configs = load_after(&overlay, &repo.inventory.project)?;
+	validate_contexts(&configs)?;
 	let mut after = discover(&overlay, &configs)?;
 	for project in projects
 		.iter()
 		.filter(|project| *project != &repo.inventory.project)
 	{
-		let configs = ConfigSet::load_project(&overlay, project)?;
+		let configs = load_after(&overlay, project)?;
+		validate_contexts(&configs)?;
 		after.extend(discover(&overlay, &configs)?);
 	}
-	let introduced = introduced(repo.inventory, &after);
-	if introduced.is_empty() {
+	let mut errors = introduced(&repo.inventory.diagnostics, &after.diagnostics);
+	if projects.len() > 1 || configs.projects().len() > 1 {
+		let before_all =
+			dependency_inventory(repo.snapshot, repo.inventory, &projects)?;
+		let after_all = dependency_inventory(&overlay, &after, &projects)?;
+		let mut before_errors = Vec::new();
+		let mut after_errors = Vec::new();
+		let before_edges =
+			graph::dependency_edges(&before_all.claims, &mut before_errors);
+		let after_edges =
+			graph::dependency_edges(&after_all.claims, &mut after_errors);
+		for error in introduced(&before_errors, &after_errors) {
+			if !errors.contains(&error) {
+				errors.push(error);
+			}
+		}
+		graph::report_cycles(
+			&after_all.claims,
+			&after_edges,
+			Some(&before_edges),
+			&mut errors,
+		);
+	} else {
+		let edges = |inventory: &Inventory| -> BTreeSet<Dependency> {
+			inventory.dependencies.iter().cloned().collect()
+		};
+		graph::report_cycles(
+			&after.claims,
+			&edges(&after),
+			Some(&edges(repo.inventory)),
+			&mut errors,
+		);
+	}
+
+	if errors.is_empty() {
 		Ok(after)
 	} else {
 		Err(MutateError::WouldIntroduce {
-			diagnostics: introduced,
+			diagnostics: errors,
 		})
 	}
+}
+
+/// Collects the claims from the other readable projects for graph checks.
+/// A project outside the plan contributes claims under its own settings,
+/// without its policy or unrelated diagnostics becoming a write refusal.
+fn dependency_inventory<S: Snapshot>(
+	snapshot: &S,
+	touched: &Inventory,
+	projects: &BTreeSet<RepoPath>,
+) -> Result<Inventory, BackendError> {
+	let mut all = touched.clone();
+	for project in touched.projects.difference(projects) {
+		let configs = match ConfigSet::load_cited(snapshot, project) {
+			Ok(configs) => configs,
+			Err(LoadError::Invalid(_)) => continue,
+			Err(LoadError::Backend(error)) => return Err(error),
+		};
+		all.extend(discover(snapshot, &configs)?);
+	}
+
+	Ok(all)
+}
+
+/// Refuses invalid policy contexts of a project the command operates on.
+///
+/// # Errors
+///
+/// Returns every invalid context in the project and its presets.
+pub(super) fn validate_contexts(
+	configs: &ConfigSet,
+) -> Result<(), MutateError> {
+	let diagnostics = crate::evaluate::context_errors(configs);
+	if diagnostics.is_empty() {
+		Ok(())
+	} else {
+		Err(MutateError::InvalidContexts { diagnostics })
+	}
+}
+
+/// Loads the overlay's configuration, identifying failures as plan errors.
+fn load_after<S: Snapshot>(
+	overlay: &Overlay<'_, S>,
+	project: &RepoPath,
+) -> Result<ConfigSet, MutateError> {
+	ConfigSet::load_project(overlay, project).map_err(|error| match error {
+		LoadError::Backend(error) => MutateError::Backend(error),
+		LoadError::Invalid(errors) => MutateError::InvalidConfigs { errors },
+	})
 }
 
 /// What identifies a diagnostic across a change that moves declarations: its
@@ -148,20 +233,19 @@ fn key(diagnostic: &Diagnostic) -> Key {
 	}
 }
 
-/// The fatal diagnostics of `after` that `before` does not have, counting
-/// repeats.
-fn introduced(before: &Inventory, after: &Inventory) -> Vec<Diagnostic> {
+/// The new fatal diagnostics, counting repeats. Cycle diagnostics are
+/// compared separately using the dependency edges that can form cycles.
+fn introduced(before: &[Diagnostic], after: &[Diagnostic]) -> Vec<Diagnostic> {
+	let comparable = |diagnostic: &Diagnostic| {
+		diagnostic.severity().is_fatal()
+			&& diagnostic.kind != DiagnosticKind::DependencyCycle
+	};
 	let mut known: BTreeMap<Key, usize> = BTreeMap::new();
-	for diagnostic in &before.diagnostics {
-		if diagnostic.severity().is_fatal() {
-			*known.entry(key(diagnostic)).or_default() += 1;
-		}
+	for diagnostic in before.iter().filter(|diagnostic| comparable(diagnostic)) {
+		*known.entry(key(diagnostic)).or_default() += 1;
 	}
 	let mut introduced = Vec::new();
-	for diagnostic in &after.diagnostics {
-		if !diagnostic.severity().is_fatal() {
-			continue;
-		}
+	for diagnostic in after.iter().filter(|diagnostic| comparable(diagnostic)) {
 		match known.get_mut(&key(diagnostic)) {
 			Some(count) if *count > 0 => *count -= 1,
 			_ => introduced.push(diagnostic.clone()),

@@ -116,6 +116,13 @@
         }
       },
       {
+        "renamed": [
+          {
+            "at": "2026-11-07T16:25:00Z",
+            "by": "Carla Mendes",
+            "from": "/audits/audit-initial.md"
+          }
+        ],
         "retired": {
           "at": "2026-11-07T16:30:00Z",
           "by": "Carla Mendes"

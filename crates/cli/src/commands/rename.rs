@@ -5,6 +5,9 @@ use std::{fmt::Write as _, fs, io};
 use source_sentry_core::model::DocumentId;
 use source_sentry_core::mutate::{RenameRequest, RenameSummary, rename};
 
+use super::apply::{
+	confirm_checked, recheck_load, recheck_mutation, same_plan, stale_decision,
+};
 use crate::cli::RenameArgs;
 use crate::commands::load;
 use crate::exit::{self, Failure};
@@ -37,12 +40,34 @@ pub(super) fn run(
 		&request,
 	)
 	.map_err(|error| Failure::mutate(workspace, &error))?;
-	super::apply::confirm_and_apply(
+	confirm_checked(
 		workspace,
 		&planned.plan,
 		&summary(workspace, &planned.summary),
 		args.confirm,
 		printer,
+		|fresh| {
+			check_files(workspace, &request)
+				.map_err(|error| stale_decision(error.message))?;
+			let (configs, inventory) =
+				load(workspace, fresh).map_err(recheck_load)?;
+			let mut fresh =
+				rename(fresh, &workspace.repository, &configs, &inventory, &request)
+					.map_err(|error| recheck_mutation(workspace, &error))?;
+			if super::moved::same_settings_changes(
+				&planned.summary.settings,
+				&fresh.summary.settings,
+			) {
+				fresh.summary.settings.clone_from(&planned.summary.settings);
+			}
+			same_plan(&planned, &fresh, || {
+				format!(
+					"the declarations or settings for the move from {} to {} changed",
+					workspace.display_path(&planned.summary.old),
+					workspace.display_path(&planned.summary.new),
+				)
+			})
+		},
 	)
 }
 
@@ -92,27 +117,35 @@ fn check_files(
 	Ok(())
 }
 
-/// Checks actual directory-entry spellings, including every parent, instead
-/// of accepting case-insensitive filesystem aliases for the old git path.
+/// Checks for a file or link with the exact directory-entry spelling,
+/// including every parent, to distinguish case-only git renames.
 fn exists_exactly(
 	root: &std::path::Path,
 	path: &source_sentry_core::model::RepoPath,
 ) -> io::Result<bool> {
 	let mut directory = root.to_path_buf();
-	for component in path.components() {
-		let mut found = false;
+	let mut components = path.components().peekable();
+	while let Some(component) = components.next() {
+		let mut kind = None;
 		for entry in fs::read_dir(&directory)? {
-			if entry?.file_name() == std::ffi::OsStr::new(component) {
-				found = true;
+			let entry = entry?;
+			if entry.file_name() == std::ffi::OsStr::new(component) {
+				kind = Some(entry.file_type()?);
 				break;
 			}
 		}
-		if !found {
+		let Some(kind) = kind else {
+			return Ok(false);
+		};
+		if components.peek().is_none() {
+			return Ok(kind.is_file() || kind.is_symlink());
+		}
+		if !kind.is_dir() {
 			return Ok(false);
 		}
 		directory.push(component);
 	}
-	Ok(true)
+	Ok(false)
 }
 
 /// The declaration move, preserved metadata, source rewrites and series
@@ -181,5 +214,107 @@ fn scope(
 			format!("directory {}", workspace.display_path(path))
 		}
 		other => other.to_string(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::fs;
+
+	use clap::Parser as _;
+
+	use super::*;
+	use crate::cli::{Cli, Command};
+	use crate::commands::apply::tests::{Repo, save_before_commit_check};
+
+	#[test]
+	fn an_untracked_old_path_reappearing_refuses_the_approved_rename() {
+		let repo = Repo::new();
+		let original = r#"{"schema":1,"documents":{"old.md":{}},"retired":{}}"#;
+		repo.write("old.md", "# Guide\n");
+		repo.write("source-sentry.lock", original);
+		repo.git(&["add", "--all"]);
+		repo.git(&["commit", "--quiet", "-m", "Register guide"]);
+		repo.git(&["mv", "old.md", "new.md"]);
+		let old = repo.path("old.md");
+		save_before_commit_check(move || fs::write(old, "# Restored\n").unwrap());
+
+		let cli =
+			Cli::parse_from(["source-sentry", "rename", "old.md", "new.md", "--yes"]);
+		let Command::Rename(args) = cli.command else {
+			panic!("expected rename")
+		};
+		let error = run(&repo.workspace(), &args, Printer::new(true)).unwrap_err();
+
+		assert_eq!(error.code, exit::OPERATIONAL);
+		assert!(error.message.contains("old.md"), "{}", error.message);
+		assert!(error.message.contains("fresh preview"), "{}", error.message);
+		assert_eq!(
+			fs::read_to_string(repo.path("source-sentry.lock")).unwrap(),
+			original
+		);
+		assert_eq!(
+			fs::read_to_string(repo.path("old.md")).unwrap(),
+			"# Restored\n"
+		);
+	}
+
+	#[test]
+	fn a_body_edit_does_not_invalidate_a_lockfile_rename() {
+		let repo = Repo::new();
+		repo.write("old.md", "# Guide\n");
+		repo.write(
+			"source-sentry.lock",
+			r#"{"schema":1,"documents":{"old.md":{}},"retired":{}}"#,
+		);
+		repo.git(&["add", "--all"]);
+		repo.git(&["commit", "--quiet", "-m", "Register guide"]);
+		repo.git(&["mv", "old.md", "new.md"]);
+		let new = repo.path("new.md");
+		save_before_commit_check(move || fs::write(new, "# Edited\n").unwrap());
+
+		let cli =
+			Cli::parse_from(["source-sentry", "rename", "old.md", "new.md", "--yes"]);
+		let Command::Rename(args) = cli.command else {
+			panic!("expected rename")
+		};
+		assert_eq!(
+			run(&repo.workspace(), &args, Printer::new(true)).unwrap(),
+			0
+		);
+		assert_eq!(
+			fs::read_to_string(repo.path("new.md")).unwrap(),
+			"# Edited\n"
+		);
+		let lock = fs::read_to_string(repo.path("source-sentry.lock")).unwrap();
+		assert!(lock.contains("\"new.md\""), "{lock}");
+	}
+
+	#[test]
+	fn an_equivalent_config_edit_does_not_invalidate_a_rename() {
+		let repo = Repo::new();
+		repo.write("old.md", "# Guide\n");
+		repo.write("source-sentry.yaml", "schedule:\n  grace: 0\n");
+		repo.write(
+			"source-sentry.lock",
+			r#"{"schema":1,"documents":{"old.md":{}},"retired":{}}"#,
+		);
+		repo.git(&["add", "--all"]);
+		repo.git(&["commit", "--quiet", "-m", "Register guide"]);
+		repo.git(&["mv", "old.md", "new.md"]);
+		let config = repo.path("source-sentry.yaml");
+		save_before_commit_check(move || fs::write(config, "{}\n").unwrap());
+
+		let cli =
+			Cli::parse_from(["source-sentry", "rename", "old.md", "new.md", "--yes"]);
+		let Command::Rename(args) = cli.command else {
+			panic!("expected rename")
+		};
+		assert_eq!(
+			run(&repo.workspace(), &args, Printer::new(true)).unwrap(),
+			exit::SUCCESS
+		);
+		let lock = fs::read_to_string(repo.path("source-sentry.lock")).unwrap();
+		assert!(lock.contains("\"new.md\""), "{lock}");
 	}
 }

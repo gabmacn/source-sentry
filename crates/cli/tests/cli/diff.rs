@@ -2,6 +2,98 @@
 
 use crate::support::TestRepo;
 
+#[test]
+fn a_changed_file_counts_once_across_sources() {
+	let repo = TestRepo::init();
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/src/a.rs",
+			"--pattern",
+			"/src/*.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.write("src/a.rs", "fn changed() {}\n");
+
+	let run = repo.run(&["diff", "docs/guide.md"]);
+	run.expect_code(0);
+	assert_eq!(
+		run.stdout.lines().next(),
+		Some("docs/guide.md · 1 file changed since attested")
+	);
+	assert_eq!(run.stdout.matches("src/a.rs  changed:").count(), 2);
+}
+
+#[test]
+fn an_unavailable_baseline_only_promises_text_when_there_is_text() {
+	let repo = TestRepo::init();
+	repo.write("empty.txt", "initial text\n");
+	repo.write("items/member.txt", "initial member\n");
+	repo.write("binary.dat", "initial bytes\n");
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/src/a.rs",
+			"--source",
+			"/empty.txt",
+			"--source",
+			"/binary.dat",
+			"--pattern",
+			"/items/*.txt",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+
+	// Review working-tree versions that Git has never stored as objects.
+	let write = |path: &str, bytes: &[u8]| {
+		std::fs::write(repo.path().join(path), bytes).unwrap();
+	};
+	for path in ["src/a.rs", "empty.txt", "items/member.txt"] {
+		write(path, b"reviewed outside Git\n");
+	}
+	write("binary.dat", &[0xff, 0x01]);
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+
+	write("src/a.rs", b"all of the current text\n");
+	write("empty.txt", b"");
+	write("binary.dat", &[0xff, 0x02]);
+	repo.git(&["mv", "items/member.txt", "archived.txt"]);
+
+	let run = repo.run(&["diff", "docs/guide.md"]);
+	run.expect_code(0);
+	assert_eq!(run.stdout.matches("baseline unavailable").count(), 4);
+	assert_eq!(
+		run.stdout.matches("the whole current file follows").count(),
+		1
+	);
+	for evidence in [
+		"+all of the current text",
+		"the current file is empty",
+		"binary content is not shown",
+		"there is no current file to show",
+	] {
+		assert!(
+			run.stdout.contains(evidence),
+			"missing {evidence}:\n{}",
+			run.stdout
+		);
+	}
+}
+
 /// The printed command is replayable through PowerShell or the POSIX shell.
 #[test]
 fn printed_diff_commands_quote_special_file_names() {

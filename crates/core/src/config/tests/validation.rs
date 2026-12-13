@@ -305,6 +305,39 @@ fn presets_in_subfolders_are_imported_by_their_path() {
 }
 
 #[test]
+fn errors_in_imported_presets_show_the_import_chain() {
+	let outer = ".source-sentry/presets/outer.yaml";
+	let middle = ".source-sentry/presets/middle.yaml";
+	let inner = ".source-sentry/presets/inner.yaml";
+	let imports = format!("{BASE}imports: [outer]\n");
+	let shared = [
+		(REPOSITORY, imports.as_str()),
+		(outer, "imports: [middle]\n"),
+		(middle, "imports: [inner]\n"),
+	];
+
+	let missing = only_error(&shared);
+	assert_eq!(missing.file, path(middle));
+	assert_eq!(missing.import_chain, [path(REPOSITORY), path(outer)]);
+
+	let broken =
+		only_error(&[shared[0], shared[1], shared[2], (inner, "owners: [123]\n")]);
+	assert_eq!(broken.file, path(inner));
+	assert_eq!(
+		broken.import_chain,
+		[path(REPOSITORY), path(outer), path(middle)]
+	);
+
+	let unused = only_error(&[shared[1], shared[2], (inner, "owners: [123]\n")]);
+	assert_eq!(unused.file, path(inner));
+	assert_eq!(unused.import_chain, [path(outer), path(middle)]);
+
+	let unused_missing = only_error(&[shared[1], shared[2]]);
+	assert_eq!(unused_missing.file, path(middle));
+	assert_eq!(unused_missing.import_chain, [path(outer)]);
+}
+
+#[test]
 fn an_import_cycle_is_an_error() {
 	let error = only_error(&[
 		(REPOSITORY, BASE),
@@ -335,6 +368,24 @@ fn an_import_cycle_is_an_error() {
 			cycle: vec!["a".to_owned(), "a".to_owned()]
 		}
 	);
+}
+
+#[test]
+fn one_example_is_reported_per_group_of_import_cycles() {
+	let errors = errors(&[
+		(REPOSITORY, BASE),
+		(".source-sentry/presets/a.yaml", "imports: [b, c]\n"),
+		(".source-sentry/presets/b.yaml", "imports: [a]\n"),
+		(".source-sentry/presets/c.yaml", "imports: [a, d]\n"),
+		(".source-sentry/presets/d.yaml", "imports: [d]\n"),
+	]);
+
+	assert_eq!(errors.len(), 2, "{errors:#?}");
+	assert_eq!(errors[0].file, path(".source-sentry/presets/b.yaml"));
+	assert_eq!(errors[1].file, path(".source-sentry/presets/d.yaml"));
+	for error in errors {
+		assert!(error.to_string().contains("Other cycles may remain"));
+	}
 }
 
 #[test]

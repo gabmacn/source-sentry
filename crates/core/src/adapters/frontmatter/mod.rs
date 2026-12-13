@@ -419,36 +419,46 @@ fn parse(
 	// Blank lines in front of the block make the parser's line numbers the
 	// file's, and change nothing else.
 	let padded = format!("{}{text}", "\n".repeat(line.saturating_sub(1)));
-	let mut at = FieldPath::default();
+	let decode = |options| {
+		let mut at = FieldPath::default();
+		let block = serde_saphyr::with_deserializer_from_str_with_options(
+			&padded,
+			options,
+			|deserializer| {
+				serde_path_to_error::deserialize::<_, Block>(deserializer).map_err(
+					|error| {
+						at = FieldPath::from_serde(error.path());
+						error.into_inner()
+					},
+				)
+			},
+		);
+		block.map_err(|error| yaml_error(&error, &padded, at))
+	};
+
 	// The parser reports how many anchors it met once it is done.
 	let anchors = Rc::new(Cell::new(0));
 	let counted = Rc::clone(&anchors);
-	let block = serde_saphyr::with_deserializer_from_str_with_options(
-		&padded,
-		options().with_budget_report(move |report| counted.set(report.anchors)),
-		|deserializer| {
-			serde_path_to_error::deserialize::<_, Block>(deserializer).map_err(
-				|error| {
-					at = FieldPath::from_serde(error.path());
-					error.into_inner()
-				},
-			)
-		},
-	)
-	.map_err(|error| yaml_error(&error, &padded, at))?;
+	let block = decode(
+		crate::yaml::strict_scalar_options()
+			.with_budget_report(move |report| counted.set(report.anchors)),
+	)?;
+	crate::yaml::check_explicit_nulls(&padded).map_err(|invalid| {
+		FrontmatterError::Yaml {
+			position: Some(invalid.position),
+			at: invalid.field,
+			message: crate::yaml::INVALID_NULL.to_owned(),
+		}
+	})?;
+	if let Some(options) = crate::yaml::legacy_boolean_check(text) {
+		decode(options)?;
+	}
+
 	let declaration = block
 		.declaration
 		.ok_or(FrontmatterError::NoValue { line })?
 		.validate(Scope::Frontmatter(project, document), &FieldPath::root(KEY))?;
 	Ok((declaration, anchors.get()))
-}
-
-/// The strict parser options, which also refuse a plain number or boolean
-/// where text belongs, such as `owners: [123]`, as a config's do.
-fn options() -> serde_saphyr::Options {
-	let mut options = crate::yaml::strict_options();
-	options.no_schema = true;
-	options
 }
 
 /// Converts a parser error at the field `at` of `text`, adding the correction

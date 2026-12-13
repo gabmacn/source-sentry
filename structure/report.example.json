@@ -14,12 +14,12 @@
     {
       "code": "empty-pattern",
       "location": {
-        "field": "documents[\"privacy.md\"].sources[1]",
+        "field": "documents[\"privacy.md\"].sources[1].pattern",
         "file": "docs/source-sentry.lock",
         "line": 31,
         "project": "."
       },
-      "message": "`/db/legacy/*.sql` matches no tracked file.",
+      "message": "`/db/legacy/*.sql` matches no tracked file. Correct the pattern, or remove it once its members are gone for good",
       "related": [],
       "severity": "warning"
     }

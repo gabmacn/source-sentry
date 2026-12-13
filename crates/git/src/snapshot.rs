@@ -3,6 +3,7 @@
 use std::{
 	collections::{BTreeMap, HashSet},
 	fs,
+	path::Path,
 };
 
 use source_sentry_core::ports::{
@@ -94,6 +95,24 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 		Ok(paths)
 	}
 
+	fn containing_submodule(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<RepoPath>, BackendError> {
+		let candidate = std::iter::successors(Some(path.clone()), RepoPath::parent)
+			.find_map(|ancestor| self.index.get(&ancestor));
+		let Some(record) = candidate.filter(|record| record.is_gitlink()) else {
+			return Ok(None);
+		};
+		if record.unmerged
+			&& !Probe::new(self.repository.require_work_dir()?)
+				.holds_directory(&record.path)?
+		{
+			return Ok(None);
+		}
+		Ok(Some(record.path.clone()))
+	}
+
 	fn read(&self, path: &RepoPath) -> Result<Vec<u8>, BackendError> {
 		let record = self.member(path)?;
 		if record.is_gitlink() && !record.unmerged {
@@ -103,13 +122,13 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 			return self.repository.required_blob(&record.oid, path);
 		}
 		let work_dir = self.repository.require_work_dir()?;
-		match Probe::new(work_dir).presence(path)? {
-			Presence::File => fs::read(native(work_dir, path))
-				.map_err(|source| error::io(format!("cannot read {path}"), source)),
-			Presence::Symlink(target) => Ok(target),
-			Presence::Absent if record.is_gitlink() => Err(submodule(path)),
-			Presence::Absent => Err(absent(path)),
-		}
+		read_working_file(work_dir, path)?.ok_or_else(|| {
+			if record.is_gitlink() {
+				submodule(path)
+			} else {
+				absent(path)
+			}
+		})
 	}
 
 	/// Under `core.autocrlf` or a `text` attribute, the working tree holds
@@ -378,7 +397,34 @@ fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
 	converted
 }
 
+/// Reads a working-tree path as stored on disk, without following links.
+fn read_working_file(
+	work_dir: &Path,
+	path: &RepoPath,
+) -> Result<Option<Vec<u8>>, BackendError> {
+	match Probe::new(work_dir).presence(path)? {
+		Presence::File => fs::read(native(work_dir, path))
+			.map(Some)
+			.map_err(|source| error::io(format!("cannot read {path}"), source)),
+		Presence::Symlink(target) => Ok(Some(target)),
+		Presence::Absent => Ok(None),
+	}
+}
+
 impl GitRepository {
+	/// Reads a path for a working-tree preview regardless of index membership.
+	/// Returns a symbolic link's target bytes, or `None` for a missing path.
+	///
+	/// # Errors
+	///
+	/// Fails if there is no working tree or the path cannot be inspected or read.
+	pub fn read_working_file(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<Vec<u8>>, BackendError> {
+		read_working_file(self.require_work_dir()?, path)
+	}
+
 	/// A snapshot of the working tree on top of `HEAD`.
 	///
 	/// Its membership is the index's at this moment: tracked paths only, with

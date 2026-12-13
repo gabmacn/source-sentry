@@ -117,7 +117,20 @@ impl GitRepository {
 				| git2::RepositoryOpenFlags::NO_DOTGIT,
 			std::iter::empty::<&std::ffi::OsStr>(),
 		)
-		.map_err(|source| open_failure(&location.git_dir, source))?;
+		.map_err(|source| {
+			if crate::discover::uses_reftable(start) {
+				failure(
+					BackendErrorKind::Git,
+					format!(
+						"cannot open a git repository at {}: it uses `reftable` ref storage. \
+						 Source Sentry supports only the default `files` ref storage",
+						location.git_dir.display()
+					),
+				)
+			} else {
+				open_failure(&location.git_dir, source)
+			}
+		})?;
 		same_directory(repository.path(), &location.git_dir, || {
 			format!(
 				"git2 opened the git directory {} where git uses {}",

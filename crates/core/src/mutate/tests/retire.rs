@@ -47,6 +47,7 @@ fn a_sealed_local_record_keeps_its_seal() {
 		retired: review(),
 		seal,
 		completed: None,
+		renamed: None,
 	};
 	assert_eq!(planned.summary.tombstone, tombstone);
 	let after = tree.apply(&planned.plan);
@@ -125,6 +126,7 @@ fn a_remote_document_is_retired_without_a_seal() {
 			retired: review(),
 			seal: None,
 			completed: None,
+			renamed: None,
 		}])
 	);
 }

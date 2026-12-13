@@ -49,6 +49,43 @@ fn a_document_whose_sources_match_is_fresh_and_passes() {
 	);
 }
 
+#[test]
+fn a_changed_attested_source_cannot_predate_its_introduction() {
+	let pattern = json!({"pattern": "/src/*.rs", "members": [
+		attested("/src/a.rs", "v1"),
+		attested("/src/b.rs", "unchanged"),
+	]});
+	for (source, removed) in [
+		(attested("/src/a.rs", "v1"), false),
+		(pattern.clone(), false),
+		(pattern, true),
+	] {
+		let mut repo = Repo::new(&[
+			(REPOSITORY, CONFIG),
+			("src/a.rs", "v1"),
+			("src/b.rs", "unchanged"),
+			("docs/a.md", "# A\n"),
+			(DOCS_LOCK, &lockfile(&json!({"a.md": {}}))),
+		]);
+		repo.commit(1, &[("src/a.rs", Some("v2"))]);
+		let introduced = lockfile(&json!({"a.md": {
+			"schedule": {"grace": 5}, "sources": [source],
+		}}));
+		let introduction = repo.commit(19, &[(DOCS_LOCK, Some(&introduced))]);
+		if removed {
+			repo.commit(20, &[("src/a.rs", None)]);
+		}
+		let evaluation = repo.evaluate(day(21), None);
+		assert_clean(&evaluation);
+		let (commit, at) = started(timing(&evaluation, "docs/a.md", "src/a.rs"));
+		assert_eq!((commit, at), (&introduction, day(19)));
+		assert_eq!(
+			document(&evaluation, "docs/a.md").deadline.unwrap().due,
+			Date::new(2026, 1, 25).ok()
+		);
+	}
+}
+
 /// Review evidence includes a pattern's own review and legacy member reviews.
 #[test]
 fn pattern_and_member_reviews_clear_unattested_independently() {
@@ -488,6 +525,115 @@ fn a_member_that_drifted_before_deletion_keeps_its_earlier_clock() {
 		started(timing(&evaluation, "docs/a.md", "src/m/two.rs"));
 	assert_eq!((commit, timestamp), (&drift, day(1)));
 	assert_eq!(subject.deadline.unwrap().overdue_from, day(5));
+}
+
+#[test]
+fn narrowing_a_pattern_dates_its_retained_member_without_resetting_drift() {
+	fn clock(evaluation: &super::Evaluation) -> &Timing {
+		timing(evaluation, "docs/a.md", "src/m/two.rs")
+	}
+
+	let narrowed = lockfile(&json!({
+		"a.md": {
+			"schedule": {"grace": 3},
+			"sources": [{
+				"pattern": "/src/m/one*.rs",
+				"members": [
+					attested("/src/m/one.rs", "one"),
+					attested("/src/m/two.rs", "two"),
+				],
+			}],
+		},
+		"b.md": {"sources": [attested("/src/m/two.rs", "two")]},
+	}));
+	for edited_before in [false, true] {
+		let mut repo = two_members();
+		let edited = edited_before
+			.then(|| repo.commit(1, &[("src/m/two.rs", Some("earlier edit"))]));
+		let worktree = repo
+			.checkout()
+			.with_file("docs/b.md", b"# B\n")
+			.with_file(DOCS_LOCK, narrowed.as_bytes());
+		let pending = evaluate(&repo.history, &worktree, day(5), None);
+		if let Some(edited) = &edited {
+			assert_eq!(started(clock(&pending)), (edited, day(1)));
+		} else {
+			assert!(matches!(clock(&pending), Timing::NotStarted(_)));
+		}
+
+		let narrowing = repo.commit(
+			4,
+			&[(DOCS_LOCK, Some(&narrowed)), ("docs/b.md", Some("# B\n"))],
+		);
+		let expected = edited
+			.as_ref()
+			.map_or((&narrowing, day(4)), |edited| (edited, day(1)));
+		assert_eq!(started(clock(&repo.evaluate(day(5), None))), expected);
+
+		let still_narrow = narrowed.replace("/src/m/one*.rs", "/src/m/o*.rs");
+		repo.commit(5, &[(DOCS_LOCK, Some(&still_narrow))]);
+		let later = repo.commit(6, &[("src/m/two.rs", Some("later edit"))]);
+		let changed = repo.evaluate(day(9), None);
+		assert_clean(&changed);
+		assert_eq!(started(clock(&changed)), expected);
+		let direct = timing(&changed, "docs/b.md", "src/m/two.rs");
+		if edited_before {
+			assert_eq!(started(direct), (&narrowing, day(4)));
+		} else {
+			assert_eq!(started(direct), (&later, day(6)));
+		}
+		assert_eq!(
+			facts(document(&changed, "docs/a.md")),
+			[Fact::Stale, Fact::Due, Fact::Overdue]
+		);
+
+		repo.commit(7, &[("src/m/two.rs", Some("two"))]);
+		let reverted = repo.evaluate(day(9), None);
+		assert_eq!(started(clock(&reverted)), expected);
+		assert_eq!(facts(document(&reverted, "docs/b.md")), [Fact::Fresh]);
+	}
+}
+
+#[test]
+fn two_patterns_can_exclude_the_same_reviewed_member_on_different_days() {
+	let lock = |first, second| {
+		lockfile(&json!({"a.md": {"sources": [
+			{"pattern": first, "members": [
+				attested("/src/m/one.rs", "one"), attested("/src/m/two.rs", "two"),
+			]},
+			{"pattern": second, "members": [
+				attested("/src/m/one.rs", "one"), attested("/src/m/two.rs", "two"),
+			]},
+		]}}))
+	};
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		("docs/a.md", "# A\n"),
+		("src/m/one.rs", "one"),
+		("src/m/two.rs", "two"),
+		(DOCS_LOCK, &lock("/src/m/*.rs", "/src/**/*.rs")),
+	]);
+	let first = repo.commit(
+		2,
+		&[(DOCS_LOCK, Some(&lock("/src/m/o*.rs", "/src/**/*.rs")))],
+	);
+	let second = repo.commit(
+		4,
+		&[(DOCS_LOCK, Some(&lock("/src/m/o*.rs", "/src/**/one*.rs")))],
+	);
+	let evaluation = repo.evaluate(day(5), None);
+	let DocumentState::Live(live) =
+		&document(&evaluation, "docs/a.md").document().unwrap().state
+	else {
+		panic!("expected a live document");
+	};
+	let clocks: Vec<_> = live
+		.sources
+		.iter()
+		.filter(|source| source.state == SourceState::Removed)
+		.map(|source| started(&source.timing))
+		.collect();
+	assert_eq!(clocks, [(&first, day(2)), (&second, day(4))]);
 }
 
 /// A document whose upstream document is stale carries

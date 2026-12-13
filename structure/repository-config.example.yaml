@@ -2,9 +2,11 @@
 
 # Config, preset and frontmatter YAML must each contain one document. Use
 # unquoted true/false for booleans and unquoted whole numbers for numeric
-# settings. Quote numbers and booleans used as text. Duplicate keys, merge
-# keys and unsupported tags are rejected. Unknown declaration and config fields
-# are errors.
+# settings. Quote numbers and booleans used as text. A supported explicit
+# tag takes precedence over quoting, for example !!int '1', !!bool 'true'
+# or !!str 12. The !!null tag accepts null, Null, NULL, ~, or an empty
+# value. Duplicate keys, merge keys, unsupported tags and unknown
+# declaration and config fields are errors.
 
 # This file is optional. Without it: version 1, UTC, no declared classes and
 # only the built-in default context. If present, it must set integer version 1.

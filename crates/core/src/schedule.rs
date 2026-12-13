@@ -39,6 +39,17 @@ mod recurrence;
 use jiff::{Span, civil::Date};
 
 pub use self::recurrence::{HORIZON_DAYS, Recurrence};
+
+/// Whether a deserialization error's field names a schedule's start date.
+pub(crate) fn is_dtstart_field(field: &str) -> bool {
+	["schedule.cadence.dtstart", "schedule.reread.dtstart"]
+		.iter()
+		.any(|suffix| {
+			field
+				.strip_suffix(suffix)
+				.is_some_and(|parent| parent.is_empty() || parent.ends_with('.'))
+		})
+}
 use crate::model::{Cadence, Schedule};
 
 /// Why a schedule, a cadence or a time zone was rejected, or why a date could

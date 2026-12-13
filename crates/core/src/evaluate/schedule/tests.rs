@@ -237,6 +237,7 @@ fn malformed_rules_are_rejected() {
 fn combinations_that_rfc_5545_forbids_are_rejected() {
 	for rrule in [
 		"FREQ=MONTHLY;INTERVAL=0",
+		"FREQ=DAILY;INTERVAL=+1",
 		"FREQ=WEEKLY;BYDAY=1MO",
 		"FREQ=DAILY;BYDAY=1MO",
 		"FREQ=YEARLY;BYWEEKNO=2;BYDAY=1MO",

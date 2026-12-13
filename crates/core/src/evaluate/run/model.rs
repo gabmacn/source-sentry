@@ -12,14 +12,15 @@ use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 
-use crate::claims::{Diagnostic, Mode, SeriesMember, Unclaimed};
+use crate::claims::{Dependency, Diagnostic, Mode, SeriesMember, Unclaimed};
 use crate::config::{Origin, Resolved, Scope, Series};
 use crate::evaluate::cadence::CadenceStatus;
 use crate::evaluate::clock::ClockStart;
 use crate::evaluate::schedule::Deadline;
 use crate::evaluate::settings::EffectiveSettings;
 use crate::model::{
-	DocumentId, Fact, Lifecycle, ObjectId, Outcome, RepoPath, Review, Rule,
+	CommitId, DocumentId, Fact, Lifecycle, ObjectId, Outcome, RepoPath, Review,
+	Rule,
 };
 use crate::policy::{
 	ContextOrigin, ErrorKind, ExitCode, Judgement, RuleRef, SelectedContext,
@@ -60,6 +61,9 @@ pub struct Evaluation {
 	/// dependant's report can name an upstream's deadline. They are neither
 	/// judged nor reported.
 	pub cited: Vec<Subject>,
+	/// Current dependencies among the evaluated and cited documents,
+	/// including edges whose upstream has no pending work.
+	pub dependencies: Vec<Dependency>,
 	/// Every diagnostic, discovery's and evaluation's, sorted by location and
 	/// without repeats.
 	pub diagnostics: Vec<Diagnostic>,
@@ -329,6 +333,13 @@ pub struct LiveDocument {
 }
 
 impl LiveDocument {
+	/// Whether a missing or unhashable source prevents a judgement.
+	pub(super) fn has_unavailable_sources(&self) -> bool {
+		self.sources.iter().any(|source| {
+			matches!(source.state, SourceState::Missing | SourceState::Unhashable)
+		})
+	}
+
 	/// The earliest outstanding deadline of its changes: its declaration's
 	/// while it has never been reviewed, otherwise its sources'. `None` when
 	/// no change clock runs. Its reread deadline is not among them.
@@ -418,6 +429,18 @@ pub struct SourceReport {
 	pub state: SourceState,
 	/// Its clock.
 	pub timing: Timing,
+	/// The source's paths in the committed drift window, newest first.
+	/// Empty when the clock did not have to follow a rename lineage.
+	pub history: Vec<HistoricalSourcePath>,
+}
+
+/// A path that a renamed source occupied during the clock's history walk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoricalSourcePath {
+	/// The path the source had in this part of its history.
+	pub path: RepoPath,
+	/// The newest commit where the source had this path.
+	pub tip: CommitId,
 }
 
 /// How one source compares with its attestation.

@@ -6,10 +6,10 @@ use std::fmt;
 use std::iter::Peekable;
 use std::str::Chars;
 
-use globset::{ErrorKind, GlobBuilder, GlobMatcher};
+use globset::ErrorKind;
 use regex::Regex;
 
-use crate::model::RepoPath;
+use crate::model::{RepoPath, compile_path_glob};
 use crate::yaml::quote;
 
 /// Why a pattern was rejected, and how to fix it when that is known.
@@ -37,9 +37,9 @@ impl PatternError {
 
 /// A gitignore-style glob, anchored at a directory.
 ///
-/// The syntax is `.gitignore`'s: `*` and `?` never match `/`, `**` matches any
-/// number of directories, a trailing `/` matches directories only, and a
-/// pattern with a `/` at its start or in its middle is relative to the anchor,
+/// The syntax is `.gitignore`'s: `*`, `?` and classes never match `/`, `**`
+/// matches any number of directories, and an unescaped trailing `/` matches
+/// directories only. A `/` at the start or in the middle anchors the pattern,
 /// while any other pattern matches at any depth below it. A leading `!` marks
 /// an exception, which only ignore patterns may use, and `\!` or `\#` start a
 /// pattern with a literal `!` or `#`. Braces are literal characters: `{a,b}`
@@ -56,7 +56,7 @@ pub struct PathPattern {
 	anchor: RepoPath,
 	negated: bool,
 	directory_only: bool,
-	matcher: GlobMatcher,
+	matcher: regex::bytes::Regex,
 }
 
 impl PathPattern {
@@ -100,12 +100,19 @@ impl PathPattern {
 		if anchored {
 			rest = &rest[1..];
 		}
-		let directory_only = rest.ends_with('/');
-		if directory_only {
-			rest = &rest[..rest.len() - 1];
-			// An escaped trailing slash is still a slash (as in ripgrep #2236).
-			rest = rest.strip_suffix('\\').unwrap_or(rest);
-		}
+		// A slash escaped by an unpaired backslash is literal and cannot
+		// match the end of a file or directory path.
+		let directory = rest.strip_suffix('/').filter(|body| {
+			body
+				.bytes()
+				.rev()
+				.take_while(|&byte| byte == b'\\')
+				.count()
+				.is_multiple_of(2)
+		});
+		let directory_only = directory.is_some();
+		rest = directory.unwrap_or(rest);
+
 		if rest.is_empty() {
 			return Err(PatternError::new("the pattern matches no path"));
 		}
@@ -113,17 +120,13 @@ impl PathPattern {
 		if !anchored && !rest.contains('/') && !rest.starts_with("**/") {
 			glob = format!("**/{glob}");
 		}
+		let mut glob = translate(&glob)?;
 		// `dir/**` matches what is inside `dir`, but not `dir` itself.
 		if glob.ends_with("/**") {
 			glob.push_str("/*");
 		}
-		let glob = translate(&glob)?;
-		let matcher = GlobBuilder::new(&glob)
-			.literal_separator(true)
-			.backslash_escape(true)
-			.build()
-			.map_err(|error| PatternError::new(error.kind().to_string()))?
-			.compile_matcher();
+
+		let matcher = compile_path_glob(&glob, true).map_err(PatternError::new)?;
 		Ok(Self {
 			source: source.to_owned(),
 			anchor: RepoPath::ROOT,
@@ -174,12 +177,13 @@ impl PathPattern {
 		if relative.is_empty() {
 			return false;
 		}
-		if !self.directory_only && self.matcher.is_match(relative) {
+		let bytes = relative.as_bytes();
+		if !self.directory_only && self.matcher.is_match(bytes) {
 			return true;
 		}
 		relative
 			.match_indices('/')
-			.any(|(end, _)| self.matcher.is_match(&relative[..end]))
+			.any(|(end, _)| self.matcher.is_match(&bytes[..end]))
 	}
 }
 
@@ -212,7 +216,9 @@ type Characters<'g> = Peekable<Chars<'g>>;
 /// Every brace outside a character class is escaped, so that the matcher
 /// reads braces, and the commas between them, as literal characters. Every
 /// character class is rewritten so that the matcher reads the members that
-/// `.gitignore` does. Escapes outside classes are copied as they are.
+/// `.gitignore` does. Two or more consecutive unescaped stars are written
+/// as `**`: Git treats the whole run as recursive at component boundaries.
+/// Escapes outside classes are copied as they are.
 fn translate(glob: &str) -> Result<String, PatternError> {
 	let mut translated = String::with_capacity(glob.len());
 	let mut characters = glob.chars().peekable();
@@ -223,6 +229,13 @@ fn translate(glob: &str) -> Result<String, PatternError> {
 				translated.extend(characters.next());
 			}
 			'[' => read_class(&mut characters)?.write(&mut translated),
+			'*' => {
+				translated.push('*');
+				if characters.next_if_eq(&'*').is_some() {
+					translated.push('*');
+					while characters.next_if_eq(&'*').is_some() {}
+				}
+			}
 			'{' | '}' => {
 				translated.push('\\');
 				translated.push(character);
@@ -550,6 +563,8 @@ impl fmt::Display for SeriesPattern {
 
 #[cfg(test)]
 mod tests {
+	use globset::GlobBuilder;
+
 	use super::*;
 	use crate::testing::path;
 
@@ -561,6 +576,45 @@ mod tests {
 			.iter()
 			.map(|name| pattern.matches(&path(name)))
 			.collect()
+	}
+
+	#[test]
+	fn runs_of_stars_in_a_whole_component_match_recursively() {
+		let names = [
+			"thin/leaf.md",
+			"thin/deep/leaf.md",
+			"thin/deep/deep/leaf.md",
+		];
+		for pattern in ["thin/**/leaf.md", "thin/***/leaf.md", "thin/****/leaf.md"]
+		{
+			assert_eq!(matches(pattern, &names), [true, true, true], "{pattern}");
+		}
+		assert_eq!(
+			matches("thin/***deep/leaf.md", &names),
+			[false, true, false]
+		);
+		assert_eq!(matches(r"thin/\***/leaf.md", &names), [false; 3]);
+		assert_eq!(
+			matches("thin/***", &["thin", "thin/leaf.md"]),
+			[false, true]
+		);
+	}
+
+	#[test]
+	fn an_escaped_terminal_slash_matches_no_path() {
+		let names = ["thin", "thin/leaf.md", "elsewhere/thin/leaf.md"];
+		assert_eq!(matches("thin/", &names), [false, true, true]);
+		assert_eq!(matches(r"thin\/", &names), [false; 3]);
+		assert_eq!(matches(r"thin\\/", &names), [false; 3]);
+	}
+
+	#[test]
+	fn config_classes_do_not_match_a_separator() {
+		let names = ["thin/leaf.md", "thin0leaf.md", "thinXleaf.md"];
+		assert_eq!(matches("thin[/-0]leaf.md", &names), [false, true, false]);
+		assert_eq!(matches("thin[/]leaf.md", &names), [false; 3]);
+		assert_eq!(matches("thin[!x]leaf.md", &names), [false, true, true]);
+		assert_eq!(matches("thin[[:punct:]]leaf.md", &names), [false; 3]);
 	}
 
 	/// Whether the glob library, configured as for path patterns, compiles

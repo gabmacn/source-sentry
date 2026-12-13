@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 use crate::support::{AT, TestRepo, document};
 
+const CURRENT_LOCKFILE: &str = r#"{"schema":1,"documents":{},"retired":{}}"#;
+
 /// A repository whose `docs/` is a root with two untracked candidates.
 fn adoptable() -> TestRepo {
 	let repo = TestRepo::init();
@@ -31,6 +33,31 @@ fn init_without_paths_only_previews() {
 		);
 	}
 	assert!(!repo.exists("docs/source-sentry.lock"));
+}
+
+#[test]
+fn adoption_announces_a_new_lockfile_at_the_existing_root() {
+	let repo = adoptable();
+	let run = repo.run(&["-C", "docs", "init", "guide.md", "--dry-run"]);
+	run.expect_code(0);
+	assert!(run.stdout.contains(", a new lockfile)"), "{}", run.stdout);
+	assert!(!run.stdout.contains("becomes a root"), "{}", run.stdout);
+}
+
+#[test]
+fn init_preview_refuses_a_candidate_with_an_unreadable_lockfile() {
+	let repo = TestRepo::init();
+	repo.write("docs/source-sentry.yaml", "root: true\n");
+	let path = "docs/source-sentry.lock";
+	let contents = r#"{"schema":1,"documents":{"guide.md":{}},"retired":{"#;
+	repo.write(path, contents);
+
+	let run = repo.run(&["init"]);
+	run.expect_code(3);
+	assert!(run.stderr.contains(path), "{}", run.stderr);
+	assert!(run.stderr.contains("the lockfile is not valid JSON"));
+	assert!(run.stdout.is_empty(), "{}", run.stdout);
+	assert_eq!(repo.read(path), contents);
 }
 
 /// Tracked documents are counted by placement, not listed.
@@ -110,4 +137,186 @@ fn migrate_reports_current_lockfiles() {
 		run.stdout
 	);
 	assert!(run.stdout.contains("Nothing to change."), "{}", run.stdout);
+}
+
+#[test]
+fn migrate_diagnoses_duplicate_schema_keys_in_both_orders() {
+	let repo = TestRepo::init();
+	let path = "source-sentry.lock";
+	for (first, second) in [(1, 2), (2, 1)] {
+		let contents = format!(
+			r#"{{"documents":{{}},"retired":{{}},"schema":{first},"schema":{second}}}"#
+		);
+		repo.write(path, &contents);
+
+		let run = repo.run(&["migrate", "--yes"]);
+		run.expect_code(3);
+		assert!(run.stderr.contains(path), "{}", run.stderr);
+		assert!(
+			run
+				.stderr
+				.contains(r#"has the key "schema" more than once"#),
+			"{}",
+			run.stderr
+		);
+		assert_eq!(repo.read(path), contents);
+	}
+}
+
+#[test]
+fn local_lockfiles_cannot_declare_owner_lockfiles_as_documents() {
+	let repo = TestRepo::init();
+	let owner_lockfile = ".source-sentry/remotes/docs.lock";
+	repo.write(owner_lockfile, CURRENT_LOCKFILE);
+	let local = "source-sentry.lock";
+	let contents = r#"{"schema":1,"retired":{},"documents":{".source-sentry/remotes/docs.lock":{}}}"#;
+	repo.write(local, contents);
+
+	for args in [&["check"][..], &["migrate", "--yes"]] {
+		let run = repo.run(args);
+		run.expect_code(3);
+		let output = format!("{}{}", run.stdout, run.stderr);
+		assert!(output.contains(owner_lockfile), "{output}");
+		assert!(
+			output.contains("a lockfile declares documents, never other lockfiles"),
+			"{output}"
+		);
+		assert_eq!(repo.read(local), contents);
+	}
+}
+
+#[test]
+fn migrate_refuses_a_lockfile_with_an_unknown_cadence_frequency() {
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/source-sentry.lock",
+		r#"{"schema":1,"retired":{},"documents":{"guide.md":{"owners":["\ud83d\ude00"],"schedule":{"cadence":{"dtstart":"2026-01-01","rrule":"FREQ=UNKNOWN"}}}}}"#,
+	);
+
+	let run = repo.run(&["migrate", "--yes"]);
+	run.expect_code(3);
+	assert!(
+		run.stderr.contains("docs/source-sentry.lock"),
+		"{}",
+		run.stderr
+	);
+	assert!(run.stderr.contains("FREQ=UNKNOWN"), "{}", run.stderr);
+	assert!(!run.stdout.contains("is current"));
+}
+
+#[test]
+fn migrate_refuses_a_lockfile_with_a_finite_cadence() {
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/source-sentry.lock",
+		r#"{"schema":1,"retired":{},"documents":{"guide.md":{"schedule":{"cadence":{"dtstart":"2026-12-01","rrule":"FREQ=DAILY;COUNT=2"}}}}}"#,
+	);
+
+	let run = repo.run(&["migrate"]);
+	run.expect_code(3);
+	assert!(run.stderr.contains("FREQ=DAILY;COUNT=2"), "{}", run.stderr);
+	assert!(run.stderr.contains("never end"), "{}", run.stderr);
+}
+
+#[test]
+fn migrate_checks_other_projects_owner_lockfiles_only_from_their_project() {
+	let repo = TestRepo::init();
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("other/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("source-sentry.lock", CURRENT_LOCKFILE);
+	repo.write("app/source-sentry.lock", CURRENT_LOCKFILE);
+	let owner_lockfile = ".source-sentry/remotes/legal.lock";
+	repo.write(
+		&format!("other/{owner_lockfile}"),
+		r#"{"schema":9,"documents":{},"retired":{}}"#,
+	);
+
+	for args in [&["migrate"][..], &["migrate", "-C", "app"]] {
+		let run = repo.run(args);
+		run.expect_code(0);
+		assert!(run.stdout.contains("source-sentry.lock  schema 1"));
+		assert!(!run.stdout.contains(owner_lockfile));
+	}
+
+	let run = repo.run(&["migrate", "-C", "other"]);
+	run.expect_code(3);
+	assert!(
+		run
+			.stderr
+			.contains(&format!("{owner_lockfile} uses lockfile schema 9"))
+	);
+}
+
+#[test]
+fn migrate_checks_a_nested_local_lockfile_from_its_own_project() {
+	let repo = TestRepo::init();
+	repo.write("source-sentry.lock", CURRENT_LOCKFILE);
+	repo.write("nested/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write(
+		"nested/source-sentry.lock",
+		r#"{"schema":99,"documents":{},"retired":{}}"#,
+	);
+
+	let run = repo.run(&["migrate"]);
+	run.expect_code(0);
+	assert!(!run.stdout.contains("nested/source-sentry.lock"));
+
+	let run = repo.run(&["migrate", "-C", "nested"]);
+	run.expect_code(3);
+	assert!(
+		run
+			.stderr
+			.contains("source-sentry.lock uses lockfile schema 99")
+	);
+}
+
+#[test]
+fn migrate_refuses_a_hidden_owner_lockfile_in_a_nested_project() {
+	let repo = TestRepo::init();
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("app/.source-sentry/remotes/.bad.lock", CURRENT_LOCKFILE);
+
+	let run = repo.run(&["-C", "app", "migrate", "--dry-run"]);
+	run.expect_code(3);
+	assert!(run.stderr.contains(".source-sentry/remotes/.bad.lock"));
+}
+
+#[test]
+fn migrate_names_the_committed_owner_lockfile_with_an_invalid_name() {
+	let repo = TestRepo::init();
+	let file = ".source-sentry/remotes/legal team.lock";
+	repo.write(file, CURRENT_LOCKFILE);
+	repo.commit_at(AT);
+
+	let run = repo.run(&["migrate", "--dry-run"]);
+	run.expect_code(3);
+	assert!(run.stderr.contains(file), "{}", run.stderr);
+	assert!(run.stderr.contains("Rename the owner lockfile"));
+}
+
+#[test]
+fn migrate_classifies_a_staged_invalid_owner_file_as_a_configuration_error() {
+	let repo = TestRepo::init();
+	repo.write(".source-sentry/remotes/legal team.lock", CURRENT_LOCKFILE);
+
+	repo.run(&["migrate"]).expect_code(3);
+	repo.run(&["check"]).expect_code(3);
+}
+
+#[test]
+fn bare_remote_extensions_are_refused_as_empty_owner_names() {
+	for (name, contents) in [(".lock", CURRENT_LOCKFILE), (".yaml", "{}")] {
+		let repo = TestRepo::init();
+		let file = format!(".source-sentry/remotes/{name}");
+		repo.write(&file, contents);
+		repo.commit_at(AT);
+
+		for command in ["check", "migrate"] {
+			let run = repo.run(&[command]);
+			run.expect_code(3);
+			let output = format!("{}\n{}", run.stdout, run.stderr);
+			assert!(output.contains(&file), "{output}");
+			assert!(output.contains("empty owner name"), "{output}");
+		}
+	}
 }

@@ -9,7 +9,7 @@ For the user-facing rules on what counts as a change and how files are written, 
 Two invariants govern every module in `crates/git/`:
 
 1. **No object database writes.** Nothing in this crate writes git objects (no `git hash-object -w`) or mutates `.git/lfs/objects`.
-2. **One index mutation point.** Only `GitRepository::apply` touches git's index, and only to mark newly created files intent-to-add (`git add --intent-to-add`). Read-only operations such as `check`, `diff`, `explain`, and `impact` never call `apply`.
+2. **One index mutation point.** Only the write-plan executor touches git's index, and only to mark newly created files intent-to-add (`git add --intent-to-add`). Read-only operations such as `check`, `diff`, `explain`, and `impact` never call `apply`.
 
 ## Module map
 
@@ -27,6 +27,7 @@ Two invariants govern every module in `crates/git/`:
 | `crates/git/src/snapshot.rs` | `WorkingTreeSnapshot` and `CommitSnapshot` implementations of `Snapshot`, including canonical byte reads and symlink placeholder handling under `core.symlinks=false`, and their construction (`GitRepository::working_tree_snapshot`, `GitRepository::commit_snapshot`). It builds on `repository.rs`, which does not name the snapshot types. |
 | `crates/git/src/canonical.rs` | `Canonicalizer` batching working-tree canonical blob ID computation across attributes, Git LFS, EOL checks, `git hash-object`, and `git diff`. |
 | `crates/git/src/attributes/mod.rs` | Batched `git check-attr -z --stdin` queries for `filter`, `working-tree-encoding`, `text`, `crlf`, and `ident`. |
+| `crates/git/src/attributes/checkout.rs` | Temporary attribute checkout for hashing sources affected by attribute files present only in the index. |
 | `crates/git/src/attributes/origin.rs` | Git-compatible `.gitattributes` stack evaluator used to locate the defining line of an unsupported filter or disambiguate reserved filter driver names. |
 | `crates/git/src/attributes/wildmatch.rs` | Byte-level port of git's `wildmatch` matcher (`**`, POSIX character classes, bracket ranges, ASCII casefolding) used by `attributes/origin.rs`. |
 | `crates/git/src/lfs.rs` | Native streaming Git LFS clean-filter implementation (`clean_file`, `pointer`, `decode`) following the Git LFS 3 client and writing `spec/v1` pointers. |
@@ -34,7 +35,7 @@ Two invariants govern every module in `crates/git/`:
 | `crates/git/src/history.rs` | `History` implementation for `GitRepository`: lazy `FirstParentWalk` reading `<common_dir>/shallow`, `blobs_at`, `blobs_in`, and `blob`. |
 | `crates/git/src/log.rs` | Path commit listing (`path_commits`) via `git log -z --literal-pathspecs` for interactive review history views. |
 | `crates/git/src/intent.rs` | Pre-checks (`ignored`, `outside_sparse_checkout`) and index mutations (`mark`, `unmark`) for newly created files. |
-| `crates/git/src/write.rs` | Five-phase atomic `GitRepository::apply` execution with raw byte-hash verification, staging, re-verification, rollback, and intent-to-add marking. |
+| `crates/git/src/write.rs` | Five-phase atomic write-plan execution with raw byte-hash verification, staging, re-verification, rollback, and intent-to-add marking. |
 
 ## Hybrid `git2` and `git` CLI split
 
@@ -90,6 +91,8 @@ In `WorkingTreeSnapshot::canonical_oids`, sparse-checkout entries flagged `skip-
 
 > **Why index OIDs are not reused for on-disk files.** Treating a clean-looking index entry as proof of unchanged canonical content on disk is unsound: `assume-unchanged` flags, stat-cache races, or edited `.gitattributes` rules can conceal canonical differences. Always rehashing on-disk files eliminates silent false positives, while `skip-worktree` entries fall back to the index OID because sparse checkout intentionally omits them from the working tree.
 
+`git hash-object` does not read the index. For paths affected by an index-only `.gitattributes`, Source Sentry materializes the relevant attribute files in a temporary working tree, with stage 2 supplying absent conflicted attribute files. It preserves the way Git reads attribute blobs and disables clean and process drivers in the temporary checkout. Git hashes the real source bytes against that view and writes neither an object nor an index entry.
+
 ```text
 working-tree regular files
         │
@@ -130,7 +133,9 @@ Because `git check-attr` does not report *which* `.gitattributes` file and line 
 
 ### Kept-CRLF in the index (`CrlfInIndex`)
 
-Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `eol.rs` identifies candidate paths whose conversion route is `Auto` or `Autocrlf` and whose index blob contains CRLF, then queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits). Conflicting files become `Refusal::CrlfInIndex`, advising `git add --renormalize`.
+Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `eol.rs` identifies paths that can use automatic conversion and whose index blob may contain CRLF. It queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits) to get the effective conversion route and line endings. This distinguishes boolean attribute states from literal values with the same `git check-attr` spelling. A disagreement produces a CRLF refusal and advice to renormalize the file.
+
+For a possible disagreement on a path with `working-tree-encoding`, the raw working-tree line endings are insufficient. Git hashes the same bytes with and without automatic line-ending conversion in a scratch repository under the specified encoding. When those hashes agree, the ordinary hash supplies the canonical OID.
 
 ### Edited symlink placeholders (`core.symlinks=false`)
 
@@ -151,13 +156,29 @@ On platforms or repositories with `core.symlinks=false`, symlinks are checked ou
 
 ## Atomic `WritePlan` execution
 
-`GitRepository::apply` (`write.rs`) is the sole file-writing path in Source Sentry. It executes a `WritePlan` in five phases:
+`GitRepository::apply_checked` and `GitRepository::apply` use the same file-writing path (`write.rs`). It executes a `WritePlan` in five phases:
 
 1. **Verify:** Rejects root or duplicate targets, `skip-worktree` paths, paths inside submodules, symlink index entries, and any symlink or non-file along parent chains or targets. For newly created files (absent on disk and not in the index), `check_markable` refuses temporary commit indexes, paths outside sparse checkout rules, and ignored files. Every existing target is verified against *both* its expected canonical OID and its raw `BytesHash`, then re-read to detect mid-verification edits (`ChangedDuringVerification`).
-2. **Stage:** Reserves sibling `.bak` placeholders (`create_new(true)`, component name truncated to `STAGED_NAME_BYTES = 64` plus PID and attempt counter) for deletes, creates missing parent directories (tracking them for rollback), and writes + `sync_all()`s sibling `.tmp` files for writes (copying Unix permissions only). If creation finds a symbolic link where verification found a missing directory, staging refuses the write before creating its temporary file.
-3. **Commit:** Executes deletes first (renaming target to `.bak`), then writes (renaming `.tmp` to target). Immediately before each rename, `recheck` validates parents and compares bytes (re-running full verification if needed); permission-only changes update staged permissions and succeed, while any byte change fails with `ApplyError::Stale` even if the canonical OID stayed identical. Any failure triggers reverse `roll_back`, which refuses to clobber files concurrently edited by another process (`ApplyError::RollbackFailed`, leaving `.bak` files intact for manual recovery).
+2. **Stage:** Reserves sibling `.bak` placeholders (`create_new(true)`, component name truncated to `STAGED_NAME_BYTES = 64` plus PID and attempt counter) for deletes, creates missing parent directories (tracking them for rollback), and writes + `sync_all()`s sibling `.tmp` files for writes (copying Unix permissions only). If creation finds a symbolic link where verification found a missing directory, staging refuses the write before creating its temporary file. After staging, `apply_checked` gives the command’s validator a fresh working-tree snapshot. A refusal discards the staged files and backup placeholders, then removes the directories created for them.
+3. **Commit:** Renames deletes to `.bak` first. Rewrites rename the staged `.tmp`
+   over the existing file. Creations hard link the complete `.tmp` to the
+   target, record the placement for rollback, then remove the `.tmp` name.
+   Before each step, `recheck` validates parents and compares bytes, re-running
+   full verification as needed. Permission-only changes update staged
+   permissions. Changed bytes fail with `ApplyError::Stale` even if the
+   canonical OID stayed identical. A path that appears after the final check
+   makes the link fail with a stale-plan error, leaving the new occupant in
+   place. Any failure triggers reverse rollback. It stages and flushes the
+   original bytes of a rewrite before checking the target again. A deleted
+   file is restored by hard linking its `.bak` to the target and removing the
+   backup name. If another program occupies the target, rollback leaves the
+   occupant in place and names the retained backup in the error chain.
+   Creations and restoration of deleted files require hard-link support on the
+   target volume. A reported volume limitation produces a specific error.
 4. **Mark:** Runs a single `git add --intent-to-add --pathspec-from-file=- --pathspec-file-nul` for all newly created files. If marking fails, any recorded paths are unmarked with `git rm --cached` and full rollback runs (`ApplyError::IntentToAddFailed` or `ApplyError::RollbackFailed`).
 5. **Clean up:** Dropping the commit steps removes remaining armed `.bak` files. Newly emptied directories are intentionally left in place.
+
+The caller owns the decision checks, including any canonical content, pattern membership, or required absence it used. The pre-commit check catches changes to those inputs made before the check. A save after the corresponding input has been checked is an ordinary later edit. The backend still checks each write target before placing it.
 
 > **Why raw `BytesHash` is verified alongside canonical OID.** Two byte sequences can hash to the same canonical OID (for instance, differing only in line endings or `$Id$` expansion). Verifying raw bytes prevents Source Sentry from silently overwriting a save made concurrently by another editor.
 

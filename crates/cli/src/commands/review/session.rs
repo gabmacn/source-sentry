@@ -9,24 +9,29 @@
 //! them exactly as the answer left them, and refuses otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use jiff::Timestamp;
 
 use super::state::Key as DocumentId;
-use source_sentry_core::model::ObjectId;
-use source_sentry_core::mutate::{
-	AttestRequest, Baseline, DocumentDiff, Expectation, MutateError, Selection,
-	attest, diff,
+use source_sentry_core::claims::{Claim, Inventory};
+use source_sentry_core::model::{
+	Declaration, DocumentId as Identity, ObjectId,
 };
-use source_sentry_core::ports::RepoPath;
+use source_sentry_core::mutate::{
+	AttestRequest, AttestSummary, Baseline, Current, DocumentDiff, Expectation,
+	MutateError, Placement, Planned, Selection, attest, diff,
+};
+use source_sentry_core::ports::{BytesHash, RepoPath};
 
-use source_sentry_git::{ApplyError, WorkingTreeSnapshot};
+use source_sentry_git::{ApplyError, CheckedApplyError, WorkingTreeSnapshot};
 
 use super::closing::{Closing, Part};
 use super::opening::Opening;
 use super::state::{Named as _, State};
 use super::{Answer, Batch, Bulk, BulkReread, Interface, View};
 use crate::cli::ReviewArgs;
+use crate::commands::apply::checked_write;
 use crate::commands::load_project;
 use crate::exit::{self, Failure};
 use crate::workspace::Workspace;
@@ -37,9 +42,111 @@ use source_sentry_core::review::{
 /// What an attempt to record a review did.
 pub(super) enum Written {
 	/// The review was written; `true` when it recorded a reread.
-	Recorded(bool),
-	/// A source changed after it was shown, so nothing was written.
-	Changed,
+	Recorded {
+		reread: bool,
+		document_changed: bool,
+	},
+	/// The local text changed. Holds the new text for a further approval.
+	DocumentChanged(DocumentText),
+	/// An approved input changed, so nothing was written. Holds the notice
+	/// to show after the caller refreshes the session.
+	Changed(String),
+	/// An error specific to this item. Other approved documents can proceed.
+	BatchFailed(Failure),
+}
+
+/// The extra eligibility rules for an individual write of a batch.
+#[derive(Clone, Copy)]
+pub(super) enum Eligibility {
+	/// The reviewer explicitly approved this document.
+	Single,
+	/// The line-mode queue must still include this document.
+	LineBatch { include_later: bool },
+	/// The full-screen rules must still take this answer for the document.
+	ScreenBatch { include_later: bool },
+}
+
+impl Eligibility {
+	fn is_batch(self) -> bool {
+		!matches!(self, Self::Single)
+	}
+}
+
+enum AnswerCheck {
+	RestageDocument,
+	Changed(String),
+	DocumentChanged(DocumentText),
+	ItemFailed(Failure),
+	Failed(Failure),
+}
+
+/// Failures found while applying a confirmed batch, in the order encountered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct BatchProblems {
+	/// The first nonzero exit status, if any.
+	pub(super) code: u8,
+	details: Vec<String>,
+	rollback_failed: bool,
+}
+
+impl BatchProblems {
+	/// Records an item error or the reason evaluation cannot continue.
+	pub(super) fn add(&mut self, stage: &str, failure: &Failure) {
+		if self.code == exit::SUCCESS {
+			self.code = failure.code;
+		}
+		self.rollback_failed |= failure.rollback_failed;
+		let outcome = if failure.rollback_failed {
+			" (outcome uncertain)"
+		} else {
+			""
+		};
+		self
+			.details
+			.push(format!("{stage}{outcome}: {}", failure.message));
+	}
+
+	/// Reports deferred errors that the individual items did not report.
+	pub(super) fn add_deferred(
+		&mut self,
+		failures: impl Iterator<Item = Failure>,
+	) {
+		for failure in failures {
+			if !self
+				.details
+				.iter()
+				.any(|detail| detail.ends_with(&failure.message))
+			{
+				self.add("Failed to refresh after the batch", &failure);
+			}
+		}
+	}
+
+	/// Whether every attempted item recorded and the evaluation succeeded.
+	pub(super) fn is_empty(&self) -> bool {
+		self.details.is_empty()
+	}
+
+	/// The reasons the affected items could not be recorded or evaluated.
+	pub(super) fn details(&self, separator: &str) -> String {
+		self.details.join(separator)
+	}
+
+	/// Returns the batch's error with the caller's summary.
+	pub(super) fn failure(&self, message: String) -> Failure {
+		Failure {
+			code: self.code,
+			message,
+			rollback_failed: self.rollback_failed,
+		}
+	}
+}
+
+/// The result of attempting one answer in a line-mode batch.
+enum LineBatchItem {
+	Recorded,
+	Skipped,
+	Failed(Failure),
 }
 
 /// One answer's writes, kept so that the answer can be taken back.
@@ -70,18 +177,21 @@ pub(super) enum Undone {
 }
 
 /// What identifies a comparison the reviewer was shown: each file's
-/// reviewed version and its current one, which an answer is bound to.
+/// reviewed version and its current one, and the declaration they came from.
 #[derive(PartialEq, Eq)]
 struct Seen {
 	/// The current versions.
 	expectations: Vec<Expectation>,
 	/// The reviewed version of each file compared, if any.
 	baselines: Vec<(RepoPath, Option<ObjectId>)>,
+	declaration: Rc<ComparedDeclaration>,
+	text: DocumentText,
 }
 
 impl Seen {
 	/// What identifies `compared`.
-	fn of(compared: &DocumentDiff) -> Self {
+	fn of(comparison: &Comparison) -> Self {
+		let compared = &comparison.diff;
 		Self {
 			expectations: compared.expectations.clone(),
 			baselines: compared
@@ -98,7 +208,61 @@ impl Seen {
 					(entry.path.clone(), oid)
 				})
 				.collect(),
+			declaration: Rc::clone(&comparison.declaration),
+			text: comparison.text.clone(),
 		}
+	}
+}
+
+/// The source comparison and the declaration it was read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Comparison {
+	/// The source versions and expectations shown to the reviewer.
+	pub(super) diff: DocumentDiff,
+	// The same declaration also backs picked sources and batch comparisons.
+	declaration: Rc<ComparedDeclaration>,
+	/// The local text available to the reviewer for this question.
+	pub(super) text: DocumentText,
+	/// Upstreams that affect the approved item's eligibility even if a
+	/// later evaluation cannot read one of their declarations or projects.
+	upstreams: BTreeSet<DocumentId>,
+}
+
+/// The local document bytes, an unreadable file, or a remote document.
+pub(super) type DocumentText = Result<Option<Rc<[u8]>>, String>;
+
+/// Reads the same local bytes the full screen can display.
+pub(super) fn document_text(
+	workspace: &Workspace,
+	id: &DocumentId,
+) -> DocumentText {
+	match &id.document {
+		Identity::Local(path) => std::fs::read(workspace.file(path))
+			.map(|bytes| Some(Rc::from(bytes)))
+			.map_err(|error| error.to_string()),
+		Identity::Remote(_) => Ok(None),
+	}
+}
+
+/// The declaration and placement that give a comparison its authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ComparedDeclaration {
+	placement: Placement,
+	record: Declaration,
+}
+
+impl ComparedDeclaration {
+	/// Captures the declaration and placement from the inventory that read it.
+	pub(super) fn of(claim: &Claim) -> Self {
+		Self {
+			placement: Placement::of(claim),
+			record: claim.declaration.clone(),
+		}
+	}
+
+	/// Whether this claim still has the same declaration at the same placement.
+	pub(super) fn matches(&self, claim: &Claim) -> bool {
+		self.record == claim.declaration && self.placement == Placement::of(claim)
 	}
 }
 
@@ -115,6 +279,8 @@ pub(super) struct Session<'a> {
 	pub(super) selected: BTreeSet<DocumentId>,
 	/// Whether the line mode also asks about documents that are not due yet.
 	all: bool,
+	/// Whether line mode may record an answer after the local text changes.
+	force: bool,
 	/// The reviewer, resolved as for `attest` when the session begins.
 	pub(super) reviewer: Option<String>,
 	/// The latest completed evaluation.
@@ -145,7 +311,7 @@ impl<'a> Session<'a> {
 		workspace: &'a Workspace,
 		args: &'a ReviewArgs,
 	) -> Result<Self, Failure> {
-		let (state, snapshot) = State::load_with(workspace, &args.context)?;
+		let (state, snapshot) = State::load_with(workspace, &args.context, false)?;
 		let selected: BTreeSet<_> = args
 			.documents
 			.iter()
@@ -174,6 +340,7 @@ impl<'a> Session<'a> {
 			context: args.context.clone(),
 			selected,
 			all: args.all,
+			force: args.force,
 			reviewer: super::super::person(workspace, args.reviewer.as_deref())?,
 			state,
 			snapshot,
@@ -190,14 +357,31 @@ impl<'a> Session<'a> {
 
 	/// Rebuilds the evidence after an answer or edit.
 	pub(super) fn refresh(&mut self) -> Result<(), Failure> {
-		self.reload(true)
+		self.reload(true, false)
+	}
+
+	/// Refreshes after refusing a stale answer. If evaluation fails, the
+	/// error still tells the reviewer what happened to the answer.
+	pub(super) fn refresh_refused_answer(
+		&mut self,
+		id: &DocumentId,
+	) -> Result<(), Failure> {
+		self.refresh().map_err(|mut failure| {
+			failure.message = format!(
+				"This review of {} was not recorded.\n{}",
+				id.display(self.workspace),
+				failure.message
+			);
+			failure
+		})
 	}
 
 	/// Evaluates again. `noted` says whether a document whose review state
 	/// changed is told why: taking an answer back changes that state on
 	/// purpose, so only a source that really changed is explained then.
-	fn reload(&mut self, noted: bool) -> Result<(), Failure> {
-		let (next, snapshot) = State::load_with(self.workspace, &self.context)?;
+	fn reload(&mut self, noted: bool, batch: bool) -> Result<(), Failure> {
+		let (next, snapshot) =
+			State::load_with(self.workspace, &self.context, batch)?;
 		self.snapshot = snapshot;
 		for (id, document) in &next.documents {
 			if let Some(previous) = self.state.documents.get(id) {
@@ -304,19 +488,20 @@ impl<'a> Session<'a> {
 	/// the person who confirms it.
 	pub(super) fn batch(
 		&self,
-		comparisons: Vec<(DocumentId, DocumentDiff)>,
+		comparisons: Vec<(DocumentId, Comparison)>,
 	) -> Batch {
+		let unseen_documents = self.unseen_documents(&comparisons);
 		let rereads = comparisons
 			.iter()
 			.filter_map(|(id, compared)| {
 				let why = review::reread_only(
 					self.state.documents.get(id).map(AsRef::as_ref),
-					compared,
+					&compared.diff,
 				)?;
 				let reread = BulkReread {
 					name: id.display(self.workspace),
 					why,
-					unseen: !self.has_seen(id, compared),
+					unseen: unseen_documents.contains(id),
 				};
 				Some((id.clone(), reread))
 			})
@@ -325,8 +510,15 @@ impl<'a> Session<'a> {
 		let (due, later): (Vec<_>, Vec<_>) =
 			comparisons.into_iter().partition(|(id, _)| self.is_due(id));
 		Batch {
-			unseen: self.unseen(&due),
-			unseen_later: self.unseen(&later),
+			unseen: due
+				.iter()
+				.filter(|(id, _)| unseen_documents.contains(id))
+				.count(),
+			unseen_later: later
+				.iter()
+				.filter(|(id, _)| unseen_documents.contains(id))
+				.count(),
+			unseen_documents,
 			due,
 			later,
 			rereads,
@@ -343,31 +535,25 @@ impl<'a> Session<'a> {
 	pub(super) fn compare_evaluated(
 		&self,
 		id: &DocumentId,
-	) -> Result<DocumentDiff, Failure> {
+	) -> Result<Comparison, Failure> {
 		let Some(inventory) = self.state.inventories.get(&id.project) else {
 			return self.compare(id);
 		};
 
-		diff(
-			&self.snapshot,
-			&self.workspace.repository,
-			inventory,
-			id,
-			&Selection::All,
-		)
-		.map_err(|error| Failure::mutate(self.workspace, &error))
+		self.compare_in(&self.snapshot, inventory, id)
 	}
 
 	/// Evaluates again under another context, which decides outcomes and
 	/// therefore the queue's order.
 	pub(super) fn set_context(&mut self, context: &str) -> Result<(), Failure> {
-		(self.state, self.snapshot) = State::load_with(self.workspace, context)?;
+		(self.state, self.snapshot) =
+			State::load_with(self.workspace, context, false)?;
 		context.clone_into(&mut self.context);
 		Ok(())
 	}
 
 	/// Notes that the reviewer has been shown this comparison.
-	pub(super) fn see(&mut self, id: &DocumentId, compared: &DocumentDiff) {
+	pub(super) fn see(&mut self, id: &DocumentId, compared: &Comparison) {
 		self.seen.insert(id.clone(), Seen::of(compared));
 	}
 
@@ -388,82 +574,109 @@ impl<'a> Session<'a> {
 	}
 
 	/// Captures exactly the comparison whose expectations an answer approves.
-	pub(super) fn compare(
-		&self,
-		id: &DocumentId,
-	) -> Result<DocumentDiff, Failure> {
+	pub(super) fn compare(&self, id: &DocumentId) -> Result<Comparison, Failure> {
 		let snapshot = self
 			.workspace
 			.repository
 			.working_tree_snapshot()
 			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
 		let (_, inventory) = load_project(self.workspace, &snapshot, &id.project)?;
-		diff(
-			&snapshot,
+		self.compare_in(&snapshot, &inventory, id)
+	}
+
+	/// Captures the declaration from the same inventory as the comparison.
+	#[expect(
+		clippy::expect_used,
+		reason = "diff requires a unique claim in this inventory"
+	)]
+	fn compare_in(
+		&self,
+		snapshot: &WorkingTreeSnapshot<'_>,
+		inventory: &Inventory,
+		id: &DocumentId,
+	) -> Result<Comparison, Failure> {
+		let diff = diff(
+			snapshot,
 			&self.workspace.repository,
-			&inventory,
+			inventory,
 			id,
 			&Selection::All,
 		)
-		.map_err(|error| Failure::mutate(self.workspace, &error))
+		.map_err(|error| Failure::mutate(self.workspace, &error))?;
+		let claim = inventory
+			.claims_of(id)
+			.next()
+			.expect("a successful diff compared the inventory's sole claim");
+		Ok(Comparison {
+			diff,
+			declaration: Rc::new(ComparedDeclaration::of(claim)),
+			text: document_text(self.workspace, id),
+			upstreams: self
+				.state
+				.documents
+				.get(id)
+				.map(|document| document.ancestors().clone())
+				.unwrap_or_default(),
+		})
 	}
 
-	/// Writes one approved comparison. A source that changed after it was
-	/// shown refuses the write and evaluates again; a written review still
-	/// needs [`Self::settle`], so that a caller can report it first.
+	/// Writes one approved comparison. A refused answer needs
+	/// [`Self::refresh_refused_answer`]; a written review needs [`Self::settle`],
+	/// so a caller can report the write first.
 	pub(super) fn write(
 		&mut self,
 		id: &DocumentId,
-		compared: &DocumentDiff,
+		compared: &Comparison,
 		reread: bool,
+		eligibility: Eligibility,
 	) -> Result<Written, Failure> {
-		self.write_selected(id, compared, &Selection::All, reread)
+		self.write_selected(id, compared, &Selection::All, reread, eligibility)
 	}
 
 	/// Writes a review of the selected sources alone, as `attest` does with
-	/// `--source`. `compared` must be the comparison of that selection.
+	/// `--source`. `comparison.diff` must be the comparison of that selection.
 	/// Otherwise as [`Self::write`].
 	pub(super) fn write_selected(
 		&mut self,
 		id: &DocumentId,
-		compared: &DocumentDiff,
+		comparison: &Comparison,
 		selection: &Selection,
 		reread: bool,
+		eligibility: Eligibility,
 	) -> Result<Written, Failure> {
+		let compared = &comparison.diff;
 		let reread = review::records_reread(reread, compared);
-		let snapshot = self
-			.workspace
-			.repository
-			.working_tree_snapshot()
-			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
-		let (_, inventory) = load_project(self.workspace, &snapshot, &id.project)?;
 		let at = super::super::now();
-		let planned = match attest(
-			&snapshot,
-			&inventory,
-			&AttestRequest {
-				document: compared.document.clone(),
-				selection: selection.clone(),
-				expectations: Some(compared.expectations.clone()),
-				reviewer: self.reviewer.clone(),
-				at,
-				reread,
-			},
-		) {
-			Ok(planned) => planned,
-			Err(MutateError::ExpectationMismatch { .. }) => {
-				self.refresh()?;
-				return Ok(Written::Changed);
-			}
-			Err(error) => return Err(Failure::mutate(self.workspace, &error)),
+		let request = AttestRequest {
+			document: compared.document.clone(),
+			selection: selection.clone(),
+			expectations: Some(compared.expectations.clone()),
+			reviewer: self.reviewer.clone(),
+			at,
+			reread,
 		};
-		let restore = Restore::capture(&snapshot, &planned.plan)
-			.map_err(|error| Failure::backend_in(self.workspace, &error))?;
-		self
-			.workspace
-			.repository
-			.apply(&planned.plan)
-			.map_err(|error| Failure::apply(self.workspace, &error))?;
+		let (restore, document_changed) =
+			match self.apply_answer(id, comparison, &request, eligibility) {
+				Ok(applied) => applied,
+				Err(AnswerCheck::Changed(message)) => {
+					return Ok(Written::Changed(message));
+				}
+				Err(AnswerCheck::DocumentChanged(current)) => {
+					return Ok(Written::DocumentChanged(current));
+				}
+				Err(AnswerCheck::RestageDocument) => {
+					return Ok(Written::Changed(self.changed_answer(
+						id,
+						"The document changed again while recording the answer.",
+					)));
+				}
+				Err(AnswerCheck::ItemFailed(error)) if eligibility.is_batch() => {
+					return Ok(Written::BatchFailed(error));
+				}
+				Err(AnswerCheck::ItemFailed(error) | AnswerCheck::Failed(error)) => {
+					return Err(error);
+				}
+			};
 		self.recorded.push((id.clone(), reread));
 		self.steps.push(Step {
 			at,
@@ -476,7 +689,353 @@ impl<'a> Session<'a> {
 			restore,
 		});
 		self.finished += 1;
-		Ok(Written::Recorded(reread))
+		Ok(Written::Recorded {
+			reread,
+			document_changed,
+		})
+	}
+
+	/// Retries once if a forced on-file answer needs a plan that preserves a
+	/// concurrent text edit. The second attempt binds the same attestation
+	/// decision and captures undo for the bytes it will actually replace.
+	fn apply_answer(
+		&self,
+		id: &DocumentId,
+		comparison: &Comparison,
+		request: &AttestRequest,
+		eligibility: Eligibility,
+	) -> Result<(Restore, bool), AnswerCheck> {
+		let mut original_summary = None;
+		loop {
+			let snapshot = self
+				.workspace
+				.repository
+				.working_tree_snapshot()
+				.map_err(|error| {
+					AnswerCheck::Failed(Failure::backend_in(self.workspace, &error))
+				})?;
+			let planned = self.plan_answer(id, comparison, &snapshot, request)?;
+			if let Some(original) = &original_summary
+				&& (*original != planned.summary
+					|| on_file_read_hash(id, comparison, &planned).is_none())
+			{
+				return Err(AnswerCheck::Changed(self.changed_answer(
+					id,
+					"The declaration, sources or series completion inputs changed.",
+				)));
+			}
+
+			let text_changed = self
+				.check_document_text(id, &comparison.text)
+				.map_err(AnswerCheck::DocumentChanged)?;
+			let restore =
+				Restore::capture(&snapshot, &planned.plan).map_err(|error| {
+					AnswerCheck::Failed(Failure::backend_in(self.workspace, &error))
+				})?;
+			match self.commit_answer(id, comparison, request, &planned, eligibility) {
+				Ok(changed) => {
+					return Ok((
+						restore,
+						text_changed || changed || original_summary.is_some(),
+					));
+				}
+				Err(AnswerCheck::RestageDocument) if original_summary.is_none() => {
+					original_summary = Some(planned.summary);
+				}
+				Err(error) => return Err(error),
+			}
+		}
+	}
+
+	/// Plans the original answer against the current claim and source evidence.
+	fn plan_answer(
+		&self,
+		id: &DocumentId,
+		comparison: &Comparison,
+		snapshot: &WorkingTreeSnapshot<'_>,
+		request: &AttestRequest,
+	) -> Result<Planned<AttestSummary>, AnswerCheck> {
+		let inventory = self.answer_inventory(snapshot, id)?;
+		self.check_declaration(id, comparison, &inventory)?;
+
+		let planned = match attest(snapshot, &inventory, request) {
+			Ok(planned) => planned,
+			Err(MutateError::ExpectationMismatch { .. }) => {
+				return Err(AnswerCheck::Changed(CHANGED.to_owned()));
+			}
+			// These checks also had to pass to show the comparison. They can
+			// now fail before attest reaches its expectation check.
+			Err(
+				error @ (MutateError::MissingSource { .. }
+				| MutateError::NotCanonical { .. }
+				| MutateError::DocumentHasErrors { .. }),
+			) => {
+				let failure = Failure::mutate(self.workspace, &error);
+				return Err(AnswerCheck::Changed(
+					self.changed_answer(id, &failure.message),
+				));
+			}
+			Err(error @ MutateError::Backend(_)) => {
+				return Err(AnswerCheck::Failed(Failure::mutate(
+					self.workspace,
+					&error,
+				)));
+			}
+			Err(error) => {
+				return Err(AnswerCheck::ItemFailed(Failure::mutate(
+					self.workspace,
+					&error,
+				)));
+			}
+		};
+		if !same_comparison(&comparison.diff, &planned.summary) {
+			return Err(AnswerCheck::Changed(CHANGED.to_owned()));
+		}
+		Ok(planned)
+	}
+
+	/// Checks that the original declaration still gives the answer authority.
+	fn check_declaration(
+		&self,
+		id: &DocumentId,
+		comparison: &Comparison,
+		inventory: &Inventory,
+	) -> Result<(), AnswerCheck> {
+		let mut claims = inventory.claims_of(id);
+		if claims
+			.next()
+			.is_some_and(|claim| comparison.declaration.matches(claim))
+			&& claims.next().is_none()
+		{
+			return Ok(());
+		}
+		Err(AnswerCheck::Changed(self.changed_answer(
+			id,
+			"The declaration changed after it was shown.",
+		)))
+	}
+
+	/// Reports a text change for line-mode force or returns the changed text
+	/// so the interface can refuse the answer or ask for further approval.
+	fn check_document_text(
+		&self,
+		id: &DocumentId,
+		approved: &DocumentText,
+	) -> Result<bool, DocumentText> {
+		let current = document_text(self.workspace, id);
+		let changed = current != *approved;
+		if changed && !self.force {
+			return Err(current);
+		}
+		Ok(changed)
+	}
+
+	/// Names the answer that was refused and why the session will refresh.
+	fn changed_answer(&self, id: &DocumentId, detail: &str) -> String {
+		format!(
+			"{detail} This review of {} was not recorded. Showing the current changes again.",
+			id.display(self.workspace)
+		)
+	}
+
+	/// An invalid config after display invalidates the answer. A backend
+	/// failure while reading the inventory still stops the session.
+	fn answer_inventory(
+		&self,
+		snapshot: &WorkingTreeSnapshot<'_>,
+		id: &DocumentId,
+	) -> Result<Inventory, AnswerCheck> {
+		load_project(self.workspace, snapshot, &id.project)
+			.map(|(_, inventory)| inventory)
+			.map_err(|error| {
+				if error.code == exit::CONFIGURATION {
+					AnswerCheck::Changed(self.changed_answer(id, &error.message))
+				} else {
+					AnswerCheck::Failed(error)
+				}
+			})
+	}
+
+	/// Applies the original review after rechecking its decision and eligibility.
+	fn commit_answer(
+		&self,
+		id: &DocumentId,
+		comparison: &Comparison,
+		request: &AttestRequest,
+		planned: &Planned<AttestSummary>,
+		eligibility: Eligibility,
+	) -> Result<bool, AnswerCheck> {
+		let changed =
+			|detail: &str| AnswerCheck::Changed(self.changed_answer(id, detail));
+		let mut document_changed = false;
+		let result = checked_write(self.workspace, &planned.plan, |fresh| {
+			let inventory = self.answer_inventory(fresh, id)?;
+			self.check_declaration(id, comparison, &inventory)?;
+			let fresh_plan = attest(fresh, &inventory, request).map_err(|error| {
+				let failure = Failure::mutate(self.workspace, &error);
+				if matches!(error, MutateError::Backend(_)) {
+					AnswerCheck::Failed(failure)
+				} else {
+					changed(&failure.message)
+				}
+			})?;
+			if *planned != fresh_plan {
+				// An on-file review writes the document, so a text edit can
+				// change the plan as well as the text behind the question.
+				self
+					.check_document_text(id, &comparison.text)
+					.map_err(AnswerCheck::DocumentChanged)?;
+				if self.force
+					&& planned.summary == fresh_plan.summary
+					&& let (Some(before), Some(after)) = (
+						on_file_read_hash(id, comparison, planned),
+						on_file_read_hash(id, comparison, &fresh_plan),
+					) && before != after
+				{
+					return Err(AnswerCheck::RestageDocument);
+				}
+				return Err(changed(
+					"The declaration, sources or series completion inputs changed.",
+				));
+			}
+			if !self.still_eligible(
+				fresh,
+				id,
+				comparison,
+				request.reread,
+				eligibility,
+			)? {
+				return Err(changed("Eligibility for this batch changed."));
+			}
+			document_changed = self
+				.check_document_text(id, &comparison.text)
+				.map_err(AnswerCheck::DocumentChanged)?;
+			Ok(())
+		});
+		result
+			.map(|()| document_changed)
+			.map_err(|error| match error {
+				CheckedApplyError::Check(error) => error,
+				CheckedApplyError::Apply(
+					ApplyError::Stale { path, .. }
+					| ApplyError::ChangedDuringVerification(path),
+				) => {
+					if matches!(&id.document, Identity::Local(document) if *document == path)
+						&& let Err(current) = self.check_document_text(id, &comparison.text)
+					{
+						return AnswerCheck::DocumentChanged(current);
+					}
+					if self.force
+						&& matches!(&id.document, Identity::Local(document) if *document == path)
+						&& let Some(before) = on_file_read_hash(id, comparison, planned)
+						&& let Ok(Some(current)) = document_text(self.workspace, id)
+						&& before != BytesHash::of(&current)
+					{
+						return AnswerCheck::RestageDocument;
+					}
+					let target = self.workspace.display_path(&path);
+					changed(&format!("{target} changed after the plan was made."))
+				}
+				CheckedApplyError::Apply(
+					error @ (ApplyError::Unwritable { .. }
+					| ApplyError::Unverifiable { .. }
+					| ApplyError::WriteFailed { .. }
+					| ApplyError::DeleteFailed { .. }),
+				) => AnswerCheck::ItemFailed(Failure::apply(self.workspace, &error)),
+				CheckedApplyError::Apply(error) => {
+					AnswerCheck::Failed(Failure::apply(self.workspace, &error))
+				}
+			})
+	}
+
+	/// Checks the same batch admission rule that was used before planning.
+	fn still_eligible(
+		&self,
+		snapshot: &WorkingTreeSnapshot<'_>,
+		id: &DocumentId,
+		comparison: &Comparison,
+		reread: bool,
+		eligibility: Eligibility,
+	) -> Result<bool, AnswerCheck> {
+		let include_later = match eligibility {
+			Eligibility::Single => return Ok(true),
+			Eligibility::LineBatch { include_later }
+			| Eligibility::ScreenBatch { include_later } => include_later,
+		};
+		let state = State::evaluate(self.workspace, snapshot, &self.context, true)
+			.map_err(AnswerCheck::Failed)?;
+		state
+			.validate_batch_item(self.workspace, id, &comparison.upstreams)
+			.map_err(AnswerCheck::ItemFailed)?;
+		let document = state.documents.get(id).map(AsRef::as_ref);
+		if !include_later && !document.is_some_and(|document| document.due) {
+			return Ok(false);
+		}
+		match eligibility {
+			Eligibility::Single => Ok(true),
+			Eligibility::LineBatch { .. } => Ok(self.line_eligible(&state, id)),
+			Eligibility::ScreenBatch { .. } => {
+				Ok(review::takes(document, &comparison.diff, reread))
+			}
+		}
+	}
+
+	fn line_eligible(&self, state: &State, id: &DocumentId) -> bool {
+		state.documents.get(id).is_some_and(|document| {
+			review::eligible(
+				id,
+				document.as_ref(),
+				&self.selected,
+				&self.answered,
+				self.all,
+			)
+		})
+	}
+
+	/// Refreshes eligibility while deferring document and project errors.
+	pub(super) fn refresh_batch(&mut self) -> Result<(), Failure> {
+		self.reload(true, true)
+	}
+
+	/// Checks the deferred diagnostics that affect this item's eligibility.
+	pub(super) fn check_batch_item(
+		&self,
+		id: &DocumentId,
+		comparison: &Comparison,
+	) -> Result<(), Failure> {
+		self
+			.state
+			.validate_batch_item(self.workspace, id, &comparison.upstreams)
+	}
+
+	/// Reports any remaining diagnostic in the review scope.
+	pub(super) fn deferred_batch_errors(
+		&self,
+	) -> impl Iterator<Item = Failure> + '_ {
+		self.state.batch_errors(self.workspace, None)
+	}
+
+	/// Refreshes after a stale batch answer. If there is a diagnostic for
+	/// this document, report its error and status. Other documents still
+	/// get their own eligibility checks.
+	pub(super) fn refresh_batch_refusal(
+		&mut self,
+		id: &DocumentId,
+		comparison: &Comparison,
+		detail: String,
+	) -> Result<Failure, Failure> {
+		self.refresh_batch().map_err(|mut failure| {
+			failure.message = format!("{detail}\n{}", failure.message);
+			failure
+		})?;
+		Ok(self.check_batch_item(id, comparison).err().unwrap_or_else(|| {
+			let detail = if detail == CHANGED {
+				"A source changed after the confirmation. The answer was not recorded.".to_owned()
+			} else {
+				detail
+			};
+			Failure::new(exit::SUCCESS, detail)
+		}))
 	}
 
 	/// The answers recorded in this session that still stand, oldest first.
@@ -535,10 +1094,34 @@ impl<'a> Session<'a> {
 				return Err(Failure::backend_in(self.workspace, &error));
 			}
 		};
-		match self.workspace.repository.apply(&plan) {
+		match checked_write(self.workspace, &plan, |fresh| {
+			let current = step.restore.plan(fresh)?;
+			if let Some((original, _)) =
+				plan
+					.writes
+					.iter()
+					.zip(&current.writes)
+					.find(|(original, current)| {
+						original.precondition != current.precondition
+					}) {
+				return Err(Unrestorable::Changed(original.path.clone()));
+			}
+			Ok(())
+		}) {
 			Ok(()) => {}
-			Err(ApplyError::Stale { path, .. }) => return changed(&path),
-			Err(error) => return Err(Failure::apply(self.workspace, &error)),
+			Err(
+				CheckedApplyError::Apply(
+					ApplyError::Stale { path, .. }
+					| ApplyError::ChangedDuringVerification(path),
+				)
+				| CheckedApplyError::Check(Unrestorable::Changed(path)),
+			) => return changed(&path),
+			Err(CheckedApplyError::Check(Unrestorable::Backend(error))) => {
+				return Err(Failure::backend_in(self.workspace, &error));
+			}
+			Err(CheckedApplyError::Apply(error)) => {
+				return Err(Failure::apply(self.workspace, &error));
+			}
 		}
 		let Some(step) = self.steps.pop() else {
 			return Ok(Undone::Nothing);
@@ -549,7 +1132,7 @@ impl<'a> Session<'a> {
 		for (id, _) in &step.reviews {
 			self.answered.remove(id);
 		}
-		self.reload(false)?;
+		self.reload(false, false)?;
 		Ok(Undone::Withdrawn(step.reviews))
 	}
 
@@ -566,8 +1149,9 @@ impl<'a> Session<'a> {
 		id: &DocumentId,
 		compared: &DocumentDiff,
 		selection: &Selection,
+		eligibility: Eligibility,
 	) -> Result<(), Failure> {
-		self.refresh()?;
+		self.reload(true, eligibility.is_batch())?;
 		if !matches!(selection, Selection::All) {
 			return Ok(());
 		}
@@ -582,26 +1166,65 @@ impl<'a> Session<'a> {
 		Ok(())
 	}
 
-	/// Records one approved comparison for the line mode. A changed source
-	/// refuses this answer and requests another prompt with a new comparison.
+	/// Records one approved comparison for the line mode. A changed input
+	/// refuses this answer and refreshes the queue.
 	fn record(
 		&mut self,
 		id: &DocumentId,
-		compared: &DocumentDiff,
+		compared: &Comparison,
 		reread: bool,
 		ui: &mut impl Interface,
 	) -> Result<bool, Failure> {
-		match self.write(id, compared, reread)? {
-			Written::Changed => {
-				ui.message(CHANGED);
+		match self.write(id, compared, reread, Eligibility::Single)? {
+			Written::DocumentChanged(_) => {
+				ui.message(&self.document_changed_notice(id));
+				self.refresh_refused_answer(id)?;
 				Ok(false)
 			}
-			Written::Recorded(reread) => {
-				ui.message(&self.recorded_notice(compared, reread));
-				self.settle(id, compared, &Selection::All)?;
+			Written::Changed(message) => {
+				self.refresh_refused_answer(id)?;
+				ui.message(&message);
+				Ok(false)
+			}
+			Written::Recorded {
+				reread,
+				document_changed,
+			} => {
+				self.announce_recorded(id, compared, reread, document_changed, ui);
+				self.settle(
+					id,
+					&compared.diff,
+					&Selection::All,
+					Eligibility::Single,
+				)?;
 				Ok(true)
 			}
+			Written::BatchFailed(error) => Err(error),
 		}
+	}
+
+	fn document_changed_notice(&self, id: &DocumentId) -> String {
+		format!(
+			"{} changed after the question was asked. The answer was not recorded. Answer again, or restart with `review --plain --force` to record despite changes to the document text.",
+			id.display(self.workspace)
+		)
+	}
+
+	fn announce_recorded(
+		&self,
+		id: &DocumentId,
+		compared: &Comparison,
+		reread: bool,
+		document_changed: bool,
+		ui: &mut impl Interface,
+	) {
+		if document_changed {
+			ui.message(&format!(
+				"{} changed after the question was asked. Recording anyway because of `--force`.",
+				id.display(self.workspace)
+			));
+		}
+		ui.message(&self.recorded_notice(&compared.diff, reread));
 	}
 
 	/// The sentence that reports a written review.
@@ -617,80 +1240,199 @@ impl<'a> Session<'a> {
 		)
 	}
 
-	/// The current comparison of every document in `queue`, with every source
-	/// expectation frozen. `shown` is reused for the document on display.
+	/// The comparison of every document in the evaluated queue, with every
+	/// source expectation frozen. `shown` is reused for the document on display.
 	pub(super) fn comparisons(
 		&self,
 		queue: &[DocumentId],
-		shown: Option<(&DocumentId, &DocumentDiff)>,
-	) -> Result<Vec<(DocumentId, DocumentDiff)>, Failure> {
+		shown: Option<(&DocumentId, &Comparison)>,
+	) -> Result<Vec<(DocumentId, Comparison)>, Failure> {
 		queue
 			.iter()
 			.map(|id| {
 				let compared = match shown {
 					Some((current, compared)) if current == id => compared.clone(),
-					_ => self.compare(id)?,
+					_ => self.compare_evaluated(id)?,
 				};
 				Ok((id.clone(), compared))
 			})
 			.collect()
 	}
 
-	/// How many of `comparisons` the reviewer has not seen as they are now.
-	pub(super) fn unseen(
+	/// Which comparisons the reviewer has not seen in their current form.
+	pub(super) fn unseen_documents(
 		&self,
-		comparisons: &[(DocumentId, DocumentDiff)],
-	) -> usize {
+		comparisons: &[(DocumentId, Comparison)],
+	) -> BTreeSet<DocumentId> {
 		comparisons
 			.iter()
 			.filter(|(id, compared)| !self.has_seen(id, compared))
-			.count()
+			.map(|(id, _)| id.clone())
+			.collect()
 	}
 
-	/// Whether the reviewer has been shown this comparison as it is now.
+	/// Whether the comparison was shown and its local text is still current.
+	/// The confirmation retains the original evidence for the eventual write.
 	pub(super) fn has_seen(
 		&self,
 		id: &DocumentId,
-		compared: &DocumentDiff,
+		compared: &Comparison,
 	) -> bool {
 		self.seen.get(id) == Some(&Seen::of(compared))
+			&& compared.text == document_text(self.workspace, id)
 	}
 
-	/// Captures and confirms the current queue once. Every source expectation
-	/// is frozen before confirmation; cascades outside this batch are prompted
-	/// individually, and a changed comparison stops the batch for reinspection.
+	/// Refreshes the queue before confirmation so documents that have left it
+	/// are excluded. Every source expectation is frozen before confirmation;
+	/// cascades outside this batch and changed comparisons return for
+	/// individual prompts.
 	/// The confirmation records the due documents by default, offers to
 	/// include those not due yet, which the queue holds with `--all`, and
 	/// asks whether to include those that can only be recorded by a reread,
 	/// which are then each recorded as reread.
 	fn all(
 		&mut self,
-		view: &View,
-		queue: &[DocumentId],
+		current: &DocumentId,
+		shown: &Comparison,
 		ui: &mut impl Interface,
+		retry: &mut Option<DocumentId>,
 	) -> Result<bool, Failure> {
-		let current = DocumentId {
-			document: view.compared.document.clone(),
-			project: view.project.clone(),
-		};
-		let batch =
-			self.batch(self.comparisons(queue, Some((&current, &view.compared)))?);
-		let comparisons = match ui.confirm_all(&batch)? {
+		self.refresh()?;
+		let queue = self.queue()?;
+		if queue.is_empty() {
+			return Ok(true);
+		}
+
+		let batch = self.batch(self.comparisons(&queue, Some((current, shown)))?);
+		let (comparisons, later) = match ui.confirm_all(&batch)? {
 			None => return Ok(false),
 			Some(Bulk::Leave) => return Ok(true),
-			Some(Bulk::Record { later, rereads }) => batch.chosen(later, rereads),
+			Some(Bulk::Record { later, rereads }) => {
+				(batch.chosen(later, rereads), later)
+			}
 		};
-		// One answer recorded them all, so they form one step.
-		let from = self.steps.len();
-		for (id, compared, reread) in comparisons {
-			if self.queue()?.contains(&id)
-				&& !self.record(&id, &compared, reread, ui)?
-			{
-				break;
+		self.record_line_batch(&comparisons, later, ui, retry)?;
+		Ok(true)
+	}
+
+	/// Attempts each confirmed item, retaining successful reviews and
+	/// reporting failures after the remaining eligible items have run.
+	fn record_line_batch(
+		&mut self,
+		comparisons: &[(DocumentId, Comparison, bool)],
+		include_later: bool,
+		ui: &mut impl Interface,
+		retry: &mut Option<DocumentId>,
+	) -> Result<(), Failure> {
+		let from_step = self.steps.len();
+		let first_recorded = self.recorded.len();
+		let mut problems = BatchProblems::default();
+		let mut not_attempted = Vec::new();
+		let mut stopped = false;
+		for (index, (id, compared, reread)) in comparisons.iter().enumerate() {
+			let before = self.recorded.len();
+			let name = id.display(self.workspace);
+			match self.record_line_item(id, compared, *reread, include_later, ui) {
+				Ok(LineBatchItem::Recorded) => {}
+				Ok(LineBatchItem::Skipped) => not_attempted.push(id),
+				Ok(LineBatchItem::Failed(failure)) => {
+					if failure.code == exit::SUCCESS && retry.is_none() {
+						*retry = Some(id.clone());
+					}
+					problems.add(&format!("Failed while reviewing {name}"), &failure);
+				}
+				Err(failure) => {
+					let stage = if self.recorded.len() > before {
+						format!("Failed to refresh after recording {name}")
+					} else {
+						format!("Failed while reviewing {name}")
+					};
+					problems.add(&stage, &failure);
+					not_attempted
+						.extend(comparisons[index + 1..].iter().map(|(id, _, _)| id));
+					stopped = true;
+					break;
+				}
 			}
 		}
-		self.join(from);
-		Ok(true)
+		self.join(from_step);
+		if !stopped {
+			problems.add_deferred(self.deferred_batch_errors());
+		}
+		if !problems.is_empty() {
+			let summary =
+				self.batch_summary(&problems, first_recorded, &not_attempted, stopped);
+			if problems.code != exit::SUCCESS {
+				return Err(problems.failure(summary));
+			}
+			ui.message(&summary);
+		}
+		Ok(())
+	}
+
+	fn record_line_item(
+		&mut self,
+		id: &DocumentId,
+		compared: &Comparison,
+		reread: bool,
+		include_later: bool,
+		ui: &mut impl Interface,
+	) -> Result<LineBatchItem, Failure> {
+		if let Err(failure) = self.check_batch_item(id, compared) {
+			return Ok(LineBatchItem::Failed(failure));
+		}
+		if self.state.tracked.contains(id) && !self.line_eligible(&self.state, id) {
+			return Ok(LineBatchItem::Skipped);
+		}
+		let eligibility = Eligibility::LineBatch { include_later };
+		let detail = match self.write(id, compared, reread, eligibility)? {
+			Written::Recorded {
+				reread,
+				document_changed,
+			} => {
+				self.announce_recorded(id, compared, reread, document_changed, ui);
+				self.settle(id, &compared.diff, &Selection::All, eligibility)?;
+				return Ok(LineBatchItem::Recorded);
+			}
+			Written::BatchFailed(failure) => {
+				return Ok(LineBatchItem::Failed(failure));
+			}
+			Written::DocumentChanged(_) => self.document_changed_notice(id),
+			Written::Changed(detail) => detail,
+		};
+		let failure = self.refresh_batch_refusal(id, compared, detail)?;
+		Ok(LineBatchItem::Failed(failure))
+	}
+
+	/// Accounts for every partially applied batch even if the tree cannot be read.
+	fn batch_summary(
+		&self,
+		problems: &BatchProblems,
+		first_recorded: usize,
+		not_attempted: &[&DocumentId],
+		stopped: bool,
+	) -> String {
+		let recorded = batch_names(self.recorded[first_recorded..].iter().map(
+			|(id, reread)| {
+				let name = id.display(self.workspace);
+				if *reread {
+					format!("{name} (reread)")
+				} else {
+					name
+				}
+			},
+		));
+		let remaining =
+			batch_names(not_attempted.iter().map(|id| id.display(self.workspace)));
+		let title = if stopped {
+			"Review batch stopped."
+		} else {
+			"Review batch finished with failures."
+		};
+		format!(
+			"{title}\n  Recorded in this batch:{recorded}\n  {}\n  Not attempted:{remaining}",
+			problems.details("\n  ")
+		)
 	}
 
 	/// Ends the session: shows at once the part of the closing that the
@@ -744,6 +1486,71 @@ impl<'a> Session<'a> {
 	}
 }
 
+/// Returns the raw input hash only for a plan whose sole change rewrites
+/// the existing document's frontmatter. Lockfile saves cannot be restaged.
+fn on_file_read_hash(
+	id: &DocumentId,
+	comparison: &Comparison,
+	planned: &Planned<AttestSummary>,
+) -> Option<BytesHash> {
+	let (Identity::Local(document), Placement::OnFile, [write], []) = (
+		&id.document,
+		&comparison.declaration.placement,
+		planned.plan.writes.as_slice(),
+		planned.plan.deletes.as_slice(),
+	) else {
+		return None;
+	};
+	if write.path != *document {
+		return None;
+	}
+	write.precondition.read_hash()
+}
+
+/// Tests the comparison per source, including its baseline and the members
+/// of each pattern. Flattened expectations alone lose overlapping members.
+fn same_comparison(compared: &DocumentDiff, approved: &AttestSummary) -> bool {
+	compared.sources.len() == approved.sources.len()
+		&& compared
+			.sources
+			.iter()
+			.zip(&approved.sources)
+			.all(|(shown, planned)| {
+				shown.declared == planned.declared
+					&& shown.pattern == planned.pattern
+					&& shown.entries.len() == planned.entries.len()
+					&& shown.entries.iter().zip(&planned.entries).all(
+						|(shown, planned)| {
+							let previous = match &shown.baseline {
+								Baseline::Unattested => None,
+								Baseline::Unavailable { oid }
+								| Baseline::Available { oid, .. } => Some(oid),
+							};
+							let current = match &shown.current {
+								Current::Missing => None,
+								Current::Present { oid, .. } => Some(oid),
+							};
+							shown.path == planned.path
+								&& previous == planned.previous.as_ref()
+								&& current == planned.recorded.as_ref()
+						},
+					)
+			})
+}
+
+/// Lists each item on its own line, or says when the list is empty.
+fn batch_names(mut names: impl Iterator<Item = String>) -> String {
+	let Some(first) = names.next() else {
+		return " none".to_owned();
+	};
+	let mut list = format!("\n    - {first}");
+	for name in names {
+		list.push_str("\n    - ");
+		list.push_str(&name);
+	}
+	list
+}
+
 /// Runs the session through `ui`. A final evaluation precedes both an empty
 /// queue's completion and a quit summary; answers never stand in for freshness.
 pub(super) fn run(
@@ -789,7 +1596,7 @@ pub(super) fn run(
 			match ui.answer()? {
 				None | Some(Answer::Quit) => break 'session,
 				Some(Answer::Diff) => {
-					if let Err(error) = ui.full_diff(workspace, &view.compared) {
+					if let Err(error) = ui.full_diff(workspace, &view.compared.diff) {
 						ui.message(&error.message);
 					}
 				}
@@ -816,14 +1623,14 @@ pub(super) fn run(
 				Some(answer @ (Answer::Yes | Answer::Reread)) => {
 					// These variants share the expectation-bound write path.
 					let reread = answer == Answer::Reread
-						|| session.yes_rereads(&id, &view.compared);
+						|| session.yes_rereads(&id, &view.compared.diff);
 					if !session.record(&id, &view.compared, reread, ui)? {
 						retry = Some(id.clone());
 					}
 					break;
 				}
 				Some(Answer::All) => {
-					if !session.all(&view, &queue, ui)? {
+					if !session.all(&id, &view.compared, ui, &mut retry)? {
 						break 'session;
 					}
 					break;
@@ -832,4 +1639,157 @@ pub(super) fn run(
 		}
 	}
 	session.finish(|closing, part| ui.close(closing, part))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::io;
+
+	use serde_json::json;
+
+	use super::super::tests::support::Repo;
+	use super::*;
+	use crate::commands::apply::tests::save_before_commit_check;
+
+	#[test]
+	fn an_answer_detects_a_document_edit_after_staging() {
+		let repo = Repo::new(json!({"docs/a.md": {}}));
+		let original = repo.read("source-sentry.lock");
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut session = Session::new(&workspace, &args).unwrap();
+		let id = session.queue().unwrap().remove(0);
+		let compared = session.compare(&id).unwrap();
+		let document = repo.directory.path().join("docs/a.md");
+		save_before_commit_check(move || {
+			std::fs::write(document, "# Saved while staging\n").unwrap();
+		});
+
+		assert!(matches!(
+			session
+				.write(&id, &compared, true, Eligibility::Single)
+				.unwrap(),
+			Written::DocumentChanged(_)
+		));
+		assert!(session.steps().is_empty());
+		assert_eq!(repo.read("source-sentry.lock"), original);
+	}
+
+	#[test]
+	fn an_answer_refreshes_if_its_source_changes_after_staging() {
+		let repo =
+			Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+		let original = repo.read("source-sentry.lock");
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut session = Session::new(&workspace, &args).unwrap();
+		let id = session.queue().unwrap().remove(0);
+		let compared = session.compare(&id).unwrap();
+		let source = repo.directory.path().join("src/a.rs");
+		save_before_commit_check(move || {
+			std::fs::write(source, "saved\n").unwrap();
+		});
+
+		let outcome = session
+			.write(&id, &compared, false, Eligibility::Single)
+			.unwrap();
+		let Written::Changed(message) = outcome else {
+			panic!("the answer was recorded")
+		};
+		assert!(message.contains("src/a.rs"), "{message}");
+		assert!(session.steps().is_empty());
+		assert_eq!(repo.read("source-sentry.lock"), original);
+		assert_ne!(
+			session.compare(&id).unwrap().diff.expectations,
+			compared.diff.expectations
+		);
+	}
+
+	#[test]
+	fn a_due_only_batch_refuses_a_document_that_can_now_wait() {
+		let repo = Repo::new(json!({"docs/a.md": {}}));
+		repo.write("docs/source-sentry.yaml", "schedule:\n  grace: 0\n");
+		repo.git(&["add", "docs/source-sentry.yaml"]);
+		let original = repo.read("source-sentry.lock");
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut session = Session::new(&workspace, &args).unwrap();
+		let id = session.queue().unwrap().remove(0);
+		let compared = session.compare(&id).unwrap();
+		let config = repo.directory.path().join("docs/source-sentry.yaml");
+		save_before_commit_check(move || {
+			std::fs::write(config, "schedule:\n  grace: 3650\n").unwrap();
+		});
+
+		let outcome = session
+			.write(
+				&id,
+				&compared,
+				true,
+				Eligibility::LineBatch {
+					include_later: false,
+				},
+			)
+			.unwrap();
+		assert!(
+			matches!(outcome, Written::Changed(message) if message.contains("Eligibility for this batch changed"))
+		);
+		session.refresh_refused_answer(&id).unwrap();
+		assert_eq!(session.queue().unwrap(), [] as [DocumentId; 0]);
+		assert_eq!(repo.read("source-sentry.lock"), original);
+	}
+
+	#[test]
+	fn undo_refuses_if_attributes_change_the_canonical_target_after_staging() {
+		let repo = Repo::new(json!({"docs/a.md": {"owners": ["$Id: expanded $"]}}));
+		repo.write(".gitattributes", "# no conversions\n");
+		repo.git(&["add", ".gitattributes"]);
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut session = Session::new(&workspace, &args).unwrap();
+		let id = session.queue().unwrap().remove(0);
+		let compared = session.compare(&id).unwrap();
+		assert!(matches!(
+			session
+				.write(&id, &compared, true, Eligibility::Single)
+				.unwrap(),
+			Written::Recorded { reread: true, .. }
+		));
+		let recorded = repo.read("source-sentry.lock");
+		let attributes = repo.directory.path().join(".gitattributes");
+		save_before_commit_check(move || {
+			std::fs::write(attributes, "source-sentry.lock ident\n").unwrap();
+		});
+
+		assert!(
+			matches!(session.undo().unwrap(), Undone::Changed(path) if path == "source-sentry.lock")
+		);
+		assert_eq!(session.steps().len(), 1);
+		assert_eq!(repo.read("source-sentry.lock"), recorded);
+	}
+
+	#[test]
+	fn a_failed_batch_rollback_reports_the_outcome_as_uncertain() {
+		let repo = Repo::new(json!({"docs/a.md": {}}));
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let session = Session::new(&workspace, &args).unwrap();
+		let error = ApplyError::RollbackFailed {
+			path: RepoPath::new("source-sentry.lock").unwrap(),
+			source: io::Error::other("write interrupted"),
+			unrestored: vec![RepoPath::new("docs/a.md").unwrap()],
+			changed: Vec::new(),
+		};
+		let failure = Failure::apply(&workspace, &error);
+		let mut problems = BatchProblems::default();
+		problems.add("Failed while reviewing docs/a.md", &failure);
+		let failure =
+			problems.failure(session.batch_summary(&problems, 0, &[], true));
+
+		assert_eq!(failure.code, exit::OPERATIONAL);
+		assert!(failure.message.contains("Recorded in this batch: none"));
+		assert!(
+			failure
+				.message
+				.contains("Failed while reviewing docs/a.md (outcome uncertain):")
+		);
+		assert!(failure.message.contains("cannot restore docs/a.md"));
+		assert!(failure.message.contains("write interrupted"));
+		assert!(failure.message.ends_with("Not attempted: none"));
+	}
 }

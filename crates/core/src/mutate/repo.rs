@@ -340,8 +340,10 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 	///
 	/// # Errors
 	///
-	/// Fails with [`MutateError::NotTracked`] when nothing claims it, and
-	/// with [`MutateError::DoubleClaim`] when more than one declaration does.
+	/// Fails with [`MutateError::DocumentHasErrors`] if a declaration could
+	/// not be read, [`MutateError::NotTracked`] when nothing claims it,
+	/// [`MutateError::TrackedElsewhere`] for a remote claim in another project, or
+	/// [`MutateError::DoubleClaim`] when more than one declaration does.
 	pub(super) fn claim(
 		&self,
 		document: &DocumentId,
@@ -356,15 +358,32 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 			[claim] => Ok(claim),
 			// A declaration that cannot be read makes no claim; its errors,
 			// not `track`, are what to fix.
-			[] => Err(self.refuse_errors(document, &[]).err().unwrap_or_else(|| {
-				MutateError::NotTracked {
+			[] => {
+				self.refuse_errors(document, &[])?;
+				if let DocumentId::Local(path) = document
+					&& let Some(diagnostic) = inventory.unreadable_local_lockfile(path)
+				{
+					return Err(MutateError::DocumentHasErrors {
+						document: document.clone(),
+						diagnostics: vec![diagnostic.clone()],
+					});
+				}
+
+				if let Some(sites) = inventory.elsewhere.get(document) {
+					return Err(MutateError::TrackedElsewhere {
+						document: document.clone(),
+						sites: sites.iter().cloned().collect(),
+					});
+				}
+
+				Err(MutateError::NotTracked {
 					document: document.clone(),
 					retired: inventory
 						.tombstones
 						.iter()
 						.any(|tombstone| &tombstone.document == document),
-				}
-			})),
+				})
+			}
 			_ => Err(MutateError::DoubleClaim {
 				document: document.clone(),
 				sites: claims.iter().map(|claim| claim.location()).collect(),

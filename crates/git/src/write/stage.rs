@@ -103,8 +103,8 @@ impl Drop for TempFile {
 	}
 }
 
-/// A new content written beside its target, which the commit renames over
-/// the target. It is removed when dropped before then.
+/// Complete contents written beside a target, ready to rename or hard link.
+/// The staged name is removed on drop unless it was already released.
 #[derive(Debug)]
 pub(super) struct StagedFile(TempFile);
 
@@ -135,8 +135,15 @@ impl StagedFile {
 
 	/// Records that the file was renamed over its target, so that nothing is
 	/// left to remove.
-	pub(super) fn placed(self) {
+	pub(super) fn renamed(self) {
 		self.0.release();
+	}
+
+	/// Removes the staged name after linking. On failure, drop retries cleanup.
+	pub(super) fn remove(self) -> io::Result<()> {
+		fs::remove_file(self.path())?;
+		self.0.release();
+		Ok(())
 	}
 }
 
@@ -183,10 +190,12 @@ pub(super) fn write_and_sync(
 	contents: &[u8],
 ) -> io::Result<()> {
 	file.write_all(contents)?;
+	#[cfg(test)]
+	super::tests::before_staged_file_sync();
 	file.sync_all()
 }
 
-/// One rename of the commit phase, not taken yet, with what undoing it needs.
+/// One filesystem change of the commit phase, with what undoing it needs.
 #[derive(Debug)]
 pub(super) enum Step {
 	/// Moves a file to delete onto its backup.
@@ -197,7 +206,7 @@ pub(super) enum Step {
 		/// The contents verification found, which the target must still hold.
 		contents: Vec<u8>,
 	},
-	/// Moves a staged content over its target.
+	/// Places a staged content at its target.
 	Write {
 		path: RepoPath,
 		target: PathBuf,

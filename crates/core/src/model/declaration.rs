@@ -184,19 +184,20 @@ pub struct Cadence {
 /// days, and the basic format `20261201`.
 #[must_use]
 pub fn parse_date(text: &str) -> Option<Date> {
+	has_date_shape(text).then(|| text.parse().ok()).flatten()
+}
+
+/// Whether the text is written as `YYYY-MM-DD`, regardless of its date.
+fn has_date_shape(text: &str) -> bool {
 	let bytes = text.as_bytes();
-	let shaped = bytes.len() == 10
+	bytes.len() == 10
 		&& bytes.iter().enumerate().all(|(index, byte)| {
 			if index == 4 || index == 7 {
 				*byte == b'-'
 			} else {
 				byte.is_ascii_digit()
 			}
-		});
-	if !shaped {
-		return None;
-	}
-	text.parse().ok()
+		})
 }
 
 /// Deserializes a date with [`parse_date`].
@@ -205,9 +206,12 @@ fn date_only<'de, D: Deserializer<'de>>(
 ) -> Result<Date, D::Error> {
 	let text = String::deserialize(deserializer)?;
 	parse_date(&text).ok_or_else(|| {
-		D::Error::custom(format!(
-			"`{text}` is not a date written YYYY-MM-DD, such as 2026-12-01"
-		))
+		let message = if has_date_shape(&text) {
+			format!("`{text}` is not a valid calendar date")
+		} else {
+			format!("`{text}` is not a date written YYYY-MM-DD, such as 2026-12-01")
+		};
+		D::Error::custom(message)
 	})
 }
 
@@ -408,11 +412,28 @@ pub struct Retired {
 	/// that had completed, so that the window it credited stays credited.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub completed: Option<Review>,
+	/// The local document's explicit rename chain, in command order.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "present_rename_list"
+	)]
+	pub renamed: Option<Vec<Rename>>,
 	/// Who retired the document, and when.
 	pub retired: Review,
 	/// The seal, kept when the document was a record.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub seal: Option<Seal>,
+}
+
+/// An omitted tombstone chain is allowed, but a written chain must be a list.
+fn present_rename_list<'de, D>(
+	deserializer: D,
+) -> Result<Option<Vec<Rename>>, D::Error>
+where
+	D: serde::Deserializer<'de>,
+{
+	Vec::deserialize(deserializer).map(Some)
 }
 
 /// A whole lockfile, local or remote.

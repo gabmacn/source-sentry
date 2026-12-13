@@ -45,6 +45,12 @@ pub trait RunPredicate {
 	/// They must stay the same for the whole walk.
 	fn paths(&self) -> &[RepoPath];
 
+	/// Whether a held predicate's run is complete at `commit`, even if
+	/// the predicate might also hold in earlier history.
+	fn ends_at(&self, _commit: &CommitId) -> bool {
+		false
+	}
+
 	/// Whether the predicate holds at `commit`.
 	///
 	/// `blobs` has one entry for each of [`RunPredicate::paths`], in the same
@@ -67,6 +73,10 @@ impl<T: RunPredicate + ?Sized> RunPredicate for &mut T {
 		(**self).paths()
 	}
 
+	fn ends_at(&self, commit: &CommitId) -> bool {
+		(**self).ends_at(commit)
+	}
+
 	fn holds(
 		&mut self,
 		commit: &Commit,
@@ -79,6 +89,10 @@ impl<T: RunPredicate + ?Sized> RunPredicate for &mut T {
 impl<T: RunPredicate + ?Sized> RunPredicate for Box<T> {
 	fn paths(&self) -> &[RepoPath] {
 		(**self).paths()
+	}
+
+	fn ends_at(&self, commit: &CommitId) -> bool {
+		(**self).ends_at(commit)
 	}
 
 	fn holds(
@@ -197,11 +211,12 @@ pub struct ShallowHistory {
 /// trailing run of every predicate in `predicates`.
 ///
 /// Each predicate is asked about `from`, then about each first parent in
-/// turn, until it is false or the history ends. Its run is the commits at
+/// turn, until it is false, its limit is reached or the history ends. Its run is the commits at
 /// which it held, and its result is one of:
 ///
 /// - [`Run::Empty`] when it is false at `from` itself;
-/// - [`Run::Bounded`] with the run's oldest commit and suffix minimum;
+/// - [`Run::Bounded`] with the run's oldest commit and suffix minimum,
+///   including when the predicate reaches its limit;
 /// - [`Run::ToRoot`] when it holds back to the root commit;
 /// - [`ShallowHistory`] when it still holds at a commit whose first parent a
 ///   shallow clone cut off. A predicate that is false at that commit has
@@ -263,7 +278,11 @@ where
 					commit: commit.id.clone(),
 					suffix_minimum: minimum,
 				};
-				holding.push((index, start));
+				if predicates[index].ends_at(&commit.id) {
+					finished.push((index, Ok(Run::Bounded(start))));
+				} else {
+					holding.push((index, start));
+				}
 			} else {
 				finished.push((index, Ok(oldest.map_or(Run::Empty, Run::Bounded))));
 			}
@@ -656,15 +675,16 @@ where
 	P: RunPredicate,
 {
 	let is_fresh = |query: &Q| query.current_oid() == Some(query.attested_oid());
-	// Without history, a fresh source is final and a stale one has not
-	// started its clock. The walk below refines the stale ones.
+	// On an unborn branch, empty history establishes that no attested
+	// object for a stale source ever appeared. The walk refines stale
+	// outcomes when there is a committed history to search.
 	let mut outcomes: Vec<Result<Drift, ClockError>> = queries
 		.iter()
 		.map(|query| {
 			Ok(if is_fresh(query) {
 				Drift::Fresh
 			} else {
-				Drift::NotStarted
+				Drift::TimingUnknown
 			})
 		})
 		.collect();

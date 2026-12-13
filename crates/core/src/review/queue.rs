@@ -88,6 +88,12 @@ impl Document {
 	pub fn outcome(&self) -> Outcome {
 		self.outcome
 	}
+
+	/// Every upstream document that can affect this document's eligibility.
+	#[must_use]
+	pub fn ancestors(&self) -> &BTreeSet<Key> {
+		&self.ancestors
+	}
 }
 
 #[cfg(test)]
@@ -207,10 +213,8 @@ pub struct NotJudged {
 /// The live documents of one project's evaluation, in its order of
 /// subjects. Sealed records never enter it. `inventory` is the project's
 /// inventory, which gives each document's upstream documents within the
-/// project, and `roots` and `selected` qualify identities as [`Key::new`]
-/// does. Each document's ancestors are those within the project and its
-/// stale upstream documents; [`close`] completes them once every project is
-/// read.
+/// project. The evaluation supplies the full graph, including any cited
+/// projects. `roots` and `selected` qualify identities as [`Key::new`] does.
 ///
 /// # Errors
 ///
@@ -221,6 +225,19 @@ pub fn live<'e>(
 	roots: &BTreeSet<RepoPath>,
 	selected: &RepoPath,
 ) -> Result<Vec<Live<'e>>, NotJudged> {
+	let dependencies = if evaluation.cited.is_empty() {
+		&inventory.dependencies
+	} else {
+		&evaluation.dependencies
+	};
+	let mut upstreams = BTreeMap::<_, Vec<_>>::new();
+	for edge in dependencies {
+		upstreams
+			.entry(&edge.dependent)
+			.or_default()
+			.push(&edge.upstream);
+	}
+
 	let mut documents = Vec::new();
 	for subject in &evaluation.subjects {
 		let Some(document) = subject.document() else {
@@ -236,7 +253,7 @@ pub fn live<'e>(
 		let mut ancestors = BTreeSet::new();
 		let mut visit = vec![document.document.clone()];
 		while let Some(next) = visit.pop() {
-			for path in inventory.upstreams_of(&next) {
+			for &path in upstreams.get(&next).into_iter().flatten() {
 				let upstream = DocumentId::Local(path.clone());
 				if ancestors.insert(upstream.clone()) {
 					visit.push(upstream);
@@ -262,7 +279,6 @@ pub fn live<'e>(
 				},
 				ancestors: ancestors
 					.into_iter()
-					.chain(live.stale_upstreams.iter().cloned().map(DocumentId::Local))
 					.map(|document| Key::new(document, roots, selected))
 					.collect(),
 			},
@@ -335,14 +351,7 @@ pub fn queue<D: AsRef<Document>>(
 	let mut rest: BTreeSet<_> = documents
 		.iter()
 		.map(|(id, document)| (id, document.as_ref()))
-		.filter(|(id, document)| {
-			document.pending
-				&& (document.due || later || selected.contains(*id))
-				&& (selected.is_empty() || selected.contains(*id))
-				&& !answered
-					.get(*id)
-					.is_some_and(|answer| answer.suppresses(document))
-		})
+		.filter(|(id, document)| eligible(id, document, selected, answered, later))
 		.map(|(id, _)| id.clone())
 		.collect();
 
@@ -363,6 +372,24 @@ pub fn queue<D: AsRef<Document>>(
 		queue.push(next);
 	}
 	Ok(queue)
+}
+
+/// Whether one document qualifies for the queue, independent of its order.
+#[must_use]
+pub fn eligible(
+	id: &Key,
+	document: &Document,
+	selected: &BTreeSet<Key>,
+	answered: &BTreeMap<Key, Checkpoint>,
+	later: bool,
+) -> bool {
+	let named = selected.contains(id);
+	document.pending
+		&& (document.due || later || named)
+		&& (selected.is_empty() || named)
+		&& !answered
+			.get(id)
+			.is_some_and(|answer| answer.suppresses(document))
 }
 
 /// Why a document's unchanged state must not be presented again.

@@ -114,9 +114,13 @@ impl RenderContext for WorkspaceContext<'_> {
 
 	fn command(&self, suggestion: &Suggestion<'_>) -> String {
 		match suggestion {
-			Suggestion::Renormalize(path) => self
-				.workspace
-				.git_command(&["add", "--renormalize"], &[path]),
+			Suggestion::CheckHead => {
+				format!("{} check --rev HEAD", self.workspace.command_prefix())
+			}
+			Suggestion::Renormalize(path) => self.workspace.git_renormalize(path),
+			Suggestion::StageResolution(path) => {
+				self.workspace.git_stage_resolution(path)
+			}
 			Suggestion::ClearAssumeUnchanged(path) => self
 				.workspace
 				.git_command(&["update-index", "--no-assume-unchanged"], &[path]),

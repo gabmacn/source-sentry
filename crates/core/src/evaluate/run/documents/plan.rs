@@ -5,18 +5,24 @@ use std::collections::BTreeMap;
 
 use super::super::clocks::Requests;
 use super::super::hashing::Hashes;
-use super::super::history::{Condition, Query, Site};
+use super::super::history::{
+	Condition, PatternMembership, Query, Site, TombstoneLineage,
+};
 use super::super::model::{
 	RecordCheck, RecordState, SourceReport, SourceState, Timing,
 };
 use super::super::scopes::Scopes;
-use super::lineage::{Elsewhere, lineage, retired_lineage, sites};
+use super::lineage::{
+	Elsewhere, lineage, removed_lineage, retired_lineage, sites,
+};
 use super::{Body, DeclaredClock, DocumentPlan, Pending};
 use crate::claims::{
 	Attestation, Claim, Diagnostic, DiagnosticKind, Inventory, Location,
 	Presence, ResolvedPath, ResolvedPattern, ResolvedSource,
 };
-use crate::model::{Declaration, DocumentId, ObjectId, RepoPath, SourceDecl};
+use crate::model::{
+	Declaration, DocumentId, ObjectId, RepoPath, SourceDecl, SourceGlob,
+};
 
 /// What planning reads and writes. Plans borrow from the inventory, for
 /// `'i`, while the planner's other borrows last only as long as it does.
@@ -70,6 +76,7 @@ impl<'i> Planner<'i, '_, '_> {
 				project: self.inventory.project.clone(),
 				projects: self.inventory.projects.clone(),
 				renamed: claim.declaration.renamed.clone(),
+				tombstone: TombstoneLineage::None,
 				document: claim.document.clone(),
 				sites: sites.clone(),
 				condition: Condition::Declared,
@@ -149,27 +156,37 @@ impl<'i> Planner<'i, '_, '_> {
 				Some(attested) if attested == current => (SourceState::Fresh, None),
 				Some(attested) => {
 					let lineage = self.lineage(&source.path);
+					let obligation = self.obligation(
+						claim,
+						sites,
+						Condition::PathSource {
+							path: source.path.clone(),
+							lineage: lineage.map(Box::new),
+						},
+					);
 					(
 						SourceState::Drifted,
 						Some(self.requests.drift(
 							&source.path,
 							attested,
 							Some(current),
-							lineage,
+							obligation,
 						)),
 					)
 				}
 				None => (
 					SourceState::Unattested,
 					(!unattested).then(|| {
-						self.requests.start(Query {
-							project: self.inventory.project.clone(),
-							projects: self.inventory.projects.clone(),
-							renamed: claim.declaration.renamed.clone(),
-							document: claim.document.clone(),
-							sites: sites.to_vec(),
-							condition: Condition::PathSource(source.path.clone()),
-						})
+						let lineage = self.lineage(&source.path);
+						let obligation = self.obligation(
+							claim,
+							sites,
+							Condition::PathSource {
+								path: source.path.clone(),
+								lineage: lineage.map(Box::new),
+							},
+						);
+						self.requests.start(obligation)
 					}),
 				),
 			}
@@ -186,6 +203,7 @@ impl<'i> Planner<'i, '_, '_> {
 				current,
 				state,
 				timing: Timing::Idle,
+				history: Vec::new(),
 			},
 			slot,
 			field,
@@ -195,8 +213,8 @@ impl<'i> Planner<'i, '_, '_> {
 	/// Plans each current match and attested member of a pattern source. A new
 	/// match is an unattested source, whose clock starts where the pattern was
 	/// declared and the file existed. A removed member is a change, searched
-	/// as drift towards an absent path, so its deletion never resets the clock
-	/// of an earlier change.
+	/// as drift, so deletion or exclusion by the pattern never resets the
+	/// clock of an earlier change.
 	fn pattern(
 		&mut self,
 		claim: &Claim,
@@ -206,19 +224,15 @@ impl<'i> Planner<'i, '_, '_> {
 		sources: &mut Vec<Pending>,
 	) {
 		let field = format!("{}.sources[{}].pattern", claim.field, source.index);
-		// Every current match, with its attestation if it has one, and every
-		// attested member that no longer matches, by path.
-		let mut paths: BTreeMap<&RepoPath, Membership<'_>> = source
-			.matches
-			.iter()
-			.flatten()
-			.map(|path| (path, Membership::Matched(source.members.get(path))))
-			.collect();
-		for (path, attestation) in &source.members {
-			paths
-				.entry(path)
-				.or_insert(Membership::Removed(attestation));
-		}
+		let paths = pattern_members(source);
+		let glob = if paths
+			.values()
+			.any(|membership| matches!(membership, Membership::Removed(_)))
+		{
+			self.written_pattern(claim, source)
+		} else {
+			None
+		};
 		for (path, membership) in paths {
 			let (attestation, current) = match membership {
 				Membership::Matched(attestation) => {
@@ -228,40 +242,65 @@ impl<'i> Planner<'i, '_, '_> {
 			};
 			let attested = attestation.map(|found| found.oid.clone());
 			let (state, slot) = match (membership, &attested, &current) {
-				(Membership::Removed(found), _, _) => {
-					let lineage = self.lineage(path);
-					(
-						SourceState::Removed,
-						Some(self.requests.drift(path, &found.oid, None, lineage)),
-					)
+				(Membership::Matched(_), _, None) | (_, None, None) => {
+					(SourceState::Unhashable, None)
 				}
-				(Membership::Matched(_), _, None) => (SourceState::Unhashable, None),
 				(Membership::Matched(_), Some(attested), Some(current))
 					if attested == current =>
 				{
 					(SourceState::Fresh, None)
 				}
-				(Membership::Matched(_), Some(attested), Some(current)) => {
-					let lineage = self.lineage(path);
+				(_, Some(attested), current) => {
+					let removed = matches!(membership, Membership::Removed(_));
+					let lineage = self
+						.lineage(path)
+						.or_else(|| removed.then(|| removed_lineage(path, self.inventory)));
+					let membership = match membership {
+						Membership::Removed(attestation)
+							if glob.as_ref().is_some_and(|glob| !glob.is_match(path)) =>
+						{
+							PatternMembership::Excluded(attestation.clone())
+						}
+						_ => PatternMembership::Recorded,
+					};
+					let obligation = self.obligation(
+						claim,
+						sites,
+						Condition::Pattern {
+							pattern: source.glob.clone(),
+							member: path.clone(),
+							lineage: lineage.map(Box::new),
+							membership,
+						},
+					);
 					(
-						SourceState::Drifted,
-						Some(self.requests.drift(path, attested, Some(current), lineage)),
+						if removed {
+							SourceState::Removed
+						} else {
+							SourceState::Drifted
+						},
+						Some(self.requests.drift(
+							path,
+							attested,
+							current.as_ref(),
+							obligation,
+						)),
 					)
 				}
-				(Membership::Matched(_), None, Some(_)) => (
+				(_, None, Some(_)) => (
 					SourceState::Added,
 					(!unattested).then(|| {
-						self.requests.start(Query {
-							project: self.inventory.project.clone(),
-							projects: self.inventory.projects.clone(),
-							renamed: claim.declaration.renamed.clone(),
-							document: claim.document.clone(),
-							sites: sites.to_vec(),
-							condition: Condition::Pattern {
+						let obligation = self.obligation(
+							claim,
+							sites,
+							Condition::Pattern {
 								pattern: source.glob.clone(),
 								member: path.clone(),
+								lineage: None,
+								membership: PatternMembership::New,
 							},
-						})
+						);
+						self.requests.start(obligation)
 					}),
 				),
 			};
@@ -275,10 +314,53 @@ impl<'i> Planner<'i, '_, '_> {
 					current,
 					state,
 					timing: Timing::Idle,
+					history: Vec::new(),
 				},
 				slot,
 				field: field.clone(),
 			});
+		}
+	}
+
+	/// Reuses the declaration's original scope when testing whether an
+	/// unmatched member was excluded by the glob or is simply absent.
+	fn written_pattern(
+		&self,
+		claim: &Claim,
+		source: &ResolvedPattern,
+	) -> Option<SourceGlob> {
+		let SourceDecl::Pattern(written) =
+			claim.declaration.sources.get(source.index)?
+		else {
+			return None;
+		};
+		let document = match &claim.document {
+			DocumentId::Local(path) => Some(path),
+			DocumentId::Remote(_) => None,
+		};
+		SourceGlob::compile_project(
+			&self.inventory.project,
+			document,
+			&written.pattern,
+		)
+		.ok()
+	}
+
+	/// The declaring document's history, with the condition for one source.
+	fn obligation(
+		&self,
+		claim: &Claim,
+		sites: &[Site],
+		condition: Condition,
+	) -> Query {
+		Query {
+			project: self.inventory.project.clone(),
+			projects: self.inventory.projects.clone(),
+			renamed: claim.declaration.renamed.clone(),
+			tombstone: TombstoneLineage::None,
+			document: claim.document.clone(),
+			sites: sites.to_vec(),
+			condition,
 		}
 	}
 
@@ -288,11 +370,13 @@ impl<'i> Planner<'i, '_, '_> {
 	/// inventory, then in the project that owns it among [`Elsewhere`]'s.
 	fn lineage(&mut self, path: &RepoPath) -> Option<Query> {
 		let document = DocumentId::Local(path.clone());
-		match self.inventory.claims_of(&document).next() {
-			Some(claim) => lineage(claim, self.inventory, self.scopes),
-			None => retired_lineage(&document, self.inventory)
-				.or_else(|| self.elsewhere.lineage(&document)),
-		}
+		self
+			.inventory
+			.claims_of(&document)
+			.next()
+			.and_then(|claim| lineage(claim, self.inventory, self.scopes))
+			.or_else(|| retired_lineage(&document, self.inventory))
+			.or_else(|| self.elsewhere.lineage(&document))
 	}
 }
 
@@ -301,9 +385,27 @@ impl<'i> Planner<'i, '_, '_> {
 enum Membership<'a> {
 	/// The pattern matches it now, with its attestation if it was attested.
 	Matched(Option<&'a Attestation>),
-	/// It was attested, but the pattern no longer matches it, because the
-	/// snapshot lacks it.
+	/// It was attested and is either absent or excluded by the current glob.
 	Removed(&'a Attestation),
+}
+
+/// Every current match and every attested member that no longer matches,
+/// sorted by path.
+fn pattern_members(
+	source: &ResolvedPattern,
+) -> BTreeMap<&RepoPath, Membership<'_>> {
+	let mut paths: BTreeMap<&RepoPath, Membership<'_>> = source
+		.matches
+		.iter()
+		.flatten()
+		.map(|path| (path, Membership::Matched(source.members.get(path))))
+		.collect();
+	for (path, attestation) in &source.members {
+		paths
+			.entry(path)
+			.or_insert(Membership::Removed(attestation));
+	}
+	paths
 }
 
 /// The path or pattern that `claim` declares at `index`, as written, or

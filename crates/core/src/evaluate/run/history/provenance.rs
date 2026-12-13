@@ -2,9 +2,9 @@
 
 use jiff::Timestamp;
 
-use super::{Query, Site, SiteKind};
+use super::{Query, Site, SiteKind, TombstoneLineage};
 use crate::model::{
-	Declaration, DocumentId, Rename, RepoPath, resolve_project_source,
+	Declaration, DocumentId, Rename, RepoPath, Retired, resolve_project_source,
 };
 use crate::ports::{BackendError, BackendErrorKind};
 
@@ -17,6 +17,8 @@ pub(super) struct Evidence {
 	pub(super) live_occurrences: usize,
 	/// An authoritative declaration could not be read.
 	pub(super) unreadable: bool,
+	/// A matching tombstone carries the active chain at this commit.
+	pub(super) tombstone_keeps_chain: bool,
 	/// Rename markers from readable declarations, with resolved identities.
 	markers: Vec<Link>,
 }
@@ -70,6 +72,8 @@ pub(super) struct Provenance {
 	projects: std::collections::BTreeSet<RepoPath>,
 	/// The rename chain, and how far the walk has followed it.
 	chain: Chain,
+	/// Which tombstones at the original identity can confirm the chain.
+	tombstone: TombstoneLineage,
 }
 
 /// A walk's rename chain. Crossing a boundary needs a link, so a walk that
@@ -97,8 +101,8 @@ impl Chain {
 }
 
 impl Provenance {
-	/// Starts with the live chain, or learns a retired document's chain when
-	/// its former live declaration first appears during the walk.
+	/// Starts with an explicit chain when available, or learns it when the
+	/// former live declaration first appears during the walk.
 	pub(super) fn new(query: &Query) -> Result<Self, BackendError> {
 		let chain = if query.renamed.is_empty() {
 			Chain::Unknown
@@ -116,6 +120,7 @@ impl Provenance {
 			sites: query.sites.clone(),
 			projects: query.projects.clone(),
 			chain,
+			tombstone: query.tombstone.clone(),
 		})
 	}
 
@@ -137,6 +142,43 @@ impl Provenance {
 	/// The former identity's declaring paths for an additional batched read.
 	pub(super) fn paths(&self) -> Vec<RepoPath> {
 		self.sites.iter().map(|site| site.path.clone()).collect()
+	}
+
+	/// Whether the original identity's tombstone confirms the active chain.
+	/// An earlier identity's tombstones can belong to a different incarnation.
+	pub(super) fn tombstones_keep_chain(
+		&self,
+		project: &RepoPath,
+		tombstones: &[Retired],
+	) -> Result<bool, BackendError> {
+		let Chain::Original(links) = &self.chain else {
+			return Ok(false);
+		};
+		let retirement = match &self.tombstone {
+			TombstoneLineage::None => return Ok(false),
+			TombstoneLineage::Retirement(review) => Some(review),
+			TombstoneLineage::Chain => None,
+		};
+
+		'candidates: for tombstone in tombstones {
+			if retirement.is_some_and(|review| review != &tombstone.retired) {
+				continue;
+			}
+			let Some(renamed) = &tombstone.renamed else {
+				continue;
+			};
+			if renamed.len() != links.len() {
+				continue;
+			}
+
+			for (rename, link) in renamed.iter().zip(links) {
+				if Link::new(project, rename)? != *link {
+					continue 'candidates;
+				}
+			}
+			return Ok(true);
+		}
+		Ok(false)
 	}
 
 	/// Crosses a boundary only before its marker existed at the active path.
@@ -171,7 +213,10 @@ impl Provenance {
 			);
 			return Ok(false);
 		}
-		if evidence.unreadable || recorded.starts_with(self.chain.links()) {
+		if evidence.unreadable
+			|| evidence.tombstone_keeps_chain
+			|| recorded.starts_with(self.chain.links())
+		{
 			return Ok(false);
 		}
 

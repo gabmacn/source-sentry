@@ -112,6 +112,49 @@ fn a_healthy_citation_reports_only_the_citing_project() {
 }
 
 #[test]
+fn a_history_only_project_error_reaches_the_gate_only_with_a_current_citation()
+{
+	let lock = |current: bool| {
+		let mut sources = vec![json!({
+			"pattern": "/up/src/*.rs",
+			"reviewed": review(),
+			"members": [attested("/up/src/old.rs", "v1")],
+		})];
+		if current {
+			sources.push(attested("/up/z.rs", "current"));
+		}
+		lockfile(&json!({"guide.md": {"sources": sources}}))
+	};
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		(DOCS_LOCK, &lock(false)),
+		("docs/guide.md", "# Guide\n"),
+		(UP_CONFIG, "version: 1\n"),
+		("up/src/old.rs", "v1"),
+		("up/z.rs", "current"),
+	]);
+	repo.commit(2, &[("up/src/old.rs", None)]);
+	repo.commit(3, &[(UP_CONFIG, Some("version: 1\nextra: true\n"))]);
+
+	let historical = repo.evaluate(day(4), None);
+	assert_eq!(kinds(&historical), [DiagnosticKind::EmptyPattern]);
+	assert_eq!(gates(&historical).0, ExitCode::Warning);
+
+	// The removed member sorts before the current citation from that project.
+	repo.commit(4, &[(DOCS_LOCK, Some(&lock(true)))]);
+	let current = repo.evaluate(day(5), None);
+	assert_eq!(gates(&current).0, ExitCode::ConfigurationOrIntegrity);
+	assert_eq!(
+		current
+			.diagnostics
+			.iter()
+			.filter(|error| error.location.file == path(UP_CONFIG))
+			.count(),
+		1
+	);
+}
+
+#[test]
 fn a_hashing_error_on_a_cited_documents_source_is_reported() {
 	let repo = citing("version: 1\n", &up_guide(), &["up/guide.md"], &[]);
 	for canonical in [
@@ -160,6 +203,46 @@ fn a_hashing_error_on_an_unrelated_documents_source_is_not_reported() {
 	assert_eq!(
 		gates(&evaluation),
 		(ExitCode::BelowThreshold, ExitCode::BelowThreshold)
+	);
+}
+
+#[test]
+fn broken_foreign_policy_does_not_hide_a_cited_document() {
+	for policy in [
+		"define: {contexts: {default: {fallback: banana}}}",
+		"define: {contexts: {default: {fallback: true}}}",
+		"define: {contexts: {default: {fallback: warn, rules: [{facts: [fresh], outcome: fail}]}}}",
+		"define: {contexts: {default: {fallback: warn, rules: [{classes: [missing], facts: [stale], outcome: fail}]}}}",
+		"rules: {default: [{facts: [stale], outcome: banana}]}",
+	] {
+		let config = format!("version: 1\n{policy}\n");
+		let mut repo = citing(&config, &up_guide(), &["up/guide.md"], &[]);
+		assert!(ConfigSet::load_project(&repo.checkout(), &path("up")).is_err());
+
+		repo.commit(3, &[("up/code.rs", Some("v2"))]);
+		let evaluation = repo.evaluate(day(4), None);
+		assert_clean(&evaluation);
+		assert!(
+			facts(document(&evaluation, "docs/guide.md"))
+				.contains(&Fact::UpstreamStale),
+			"{policy}"
+		);
+	}
+}
+
+#[test]
+fn a_broken_foreign_context_does_not_hide_other_config_errors() {
+	let repo = citing(
+		"version: 1\ndefine: {contexts: {default: {fallback: banana}}}\nowners: [123]\n",
+		&up_guide(),
+		&["up/guide.md"],
+		&[],
+	);
+	let evaluation = repo.evaluate(day(1), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::InvalidConfig]);
+	assert_eq!(
+		evaluation.diagnostics[0].location.field.as_deref(),
+		Some("owners[0]")
 	);
 }
 
@@ -475,24 +558,77 @@ fn an_unreadable_lockfile_that_could_declare_a_cited_document_is_reported() {
 	}
 }
 
-/// A due reread never spreads, so the reread schedule of a document that
-/// another project cites is left to its own project: neither its facts nor
-/// an error in it, such as a reread dated in the future, reach the report of
-/// the project that cites it.
 #[test]
-fn a_cited_documents_reread_is_left_to_its_own_project() {
+fn an_impossible_start_date_still_makes_the_whole_lockfile_unreadable() {
+	let lock = r#"{
+		"schema": 1,
+		"documents": {
+			"invalid.md": {"schedule": {"reread": {
+				"dtstart": "2026-02-29", "rrule": "FREQ=MONTHLY"
+			}}},
+			"source.md": {}
+		}
+	}"#;
+	let files = [
+		("up/sub/source-sentry.lock", lock),
+		("up/sub/source.md", "# Source\n"),
+		("up/sub/invalid.md", "# Invalid\n"),
+	];
+	let repo = citing("version: 1\n", &up_guide(), &["up/sub/source.md"], &files);
+	let evaluation = repo.evaluate(day(1), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::InvalidSchedule]);
+	assert!(
+		evaluation.diagnostics[0]
+			.message
+			.contains("none of its documents or tombstones are read")
+	);
+
+	let unrelated = citing("version: 1\n", &up_guide(), &["up/guide.md"], &files);
+	assert_clean(&unrelated.evaluate(day(1), None));
+}
+
+/// A citing project reports a future reread of a cited document. The
+/// reread deadline and facts stay with the document's own project.
+#[test]
+fn a_cited_documents_future_reread_reaches_the_citing_project() {
 	let config = "version: 1\nschedule:\n  reread:\n    dtstart: 2026-01-01\n    \
 	              rrule: 'FREQ=MONTHLY'\n";
-	let up = json!({"guide.md": {
-		"reviewed": {"at": "2026-12-01T00:00:00Z", "by": null},
-		"sources": [attested("/code.rs", "v1")],
-	}});
-	let repo = citing(config, &up, &["up/guide.md"], &[]);
+	let up = json!({
+		"guide.md": {
+			"reviewed": {"at": "2026-12-01T00:00:00Z", "by": null},
+			"sources": [attested("/code.rs", "v1")],
+		},
+		"unrelated.md": {"reviewed": {"at": "2027-12-01T00:00:00Z", "by": null}},
+	});
+	let repo = citing(
+		config,
+		&up,
+		&["up/guide.md"],
+		&[("up/unrelated.md", "# Unrelated\n")],
+	);
 	let snapshot = repo.checkout();
 	let direct = check_project(&repo.history, &snapshot, "up", day(100)).unwrap();
-	assert_eq!(kinds(&direct), [DiagnosticKind::FutureReread]);
+	assert_eq!(kinds(&direct), [DiagnosticKind::FutureReread; 2]);
 
 	let evaluation = repo.evaluate(day(100), None);
-	assert_clean(&evaluation);
-	assert_eq!(facts(document(&evaluation, "docs/guide.md")), [Fact::Fresh]);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::FutureReread]);
+	assert_eq!(evaluation.diagnostics[0], direct.diagnostics[0]);
+
+	let later = "2027-01-02T00:00:00Z".parse().unwrap();
+	let direct = check_project(&repo.history, &snapshot, "up", later).unwrap();
+	assert!(
+		facts(document(&direct, "up/guide.md")).contains(&Fact::RereadOverdue)
+	);
+
+	let citing = repo.evaluate(later, None);
+	assert_clean(&citing);
+	let guide = document(&citing, "docs/guide.md");
+	assert_eq!(facts(guide), [Fact::Fresh]);
+	assert_eq!(guide.deadline, None);
+	assert!(
+		citing
+			.cited
+			.iter()
+			.all(|subject| subject.deadline.is_none())
+	);
 }

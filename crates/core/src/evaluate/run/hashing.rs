@@ -176,11 +176,18 @@ fn diagnose(
 		),
 		Canonical::Refused(Refusal::CrlfInIndex) => (
 			DiagnosticKind::CrlfInIndex,
-			format!(
-				"Cannot canonicalize {path}: the index holds it with CRLF line \
-				 endings although its attributes ask git to normalize them, so `git \
-				 hash-object` and `git add` disagree; {NO_GUESS}. Run `git add \
-				 --renormalize .` and commit the result"
+			Diagnostic::crlf_in_index_message(
+				path.as_str(),
+				None,
+				"git add --renormalize .",
+			),
+		),
+		Canonical::Refused(Refusal::CrlfInUnmergedIndex) => (
+			DiagnosticKind::CrlfInUnmergedIndex,
+			Diagnostic::crlf_in_index_message(
+				path.as_str(),
+				Some(&format!("git --literal-pathspecs add -- {path}")),
+				"git add --renormalize .",
 			),
 		),
 	};

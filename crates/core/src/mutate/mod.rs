@@ -69,7 +69,8 @@ mod untrack;
 mod verify;
 
 pub use attest::{
-	AttestRequest, AttestSummary, AttestedEntry, AttestedSource, attest,
+	AttestRequest, AttestSummary, AttestedEntry, AttestedSource, CompletionCheck,
+	attest,
 };
 pub use declare::SourceSpec;
 pub use diff::{Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff};
@@ -79,7 +80,7 @@ pub use error::{
 pub use expectation::{Expectation, ExpectationError};
 pub use init::{
 	Candidates, ClaimedDocument, InitPreview, InitRequest, InitSummary, init,
-	init_preview,
+	init_preview, recheck_init,
 };
 pub use migrate::{LockfileSchema, SchemaReport, migrate};
 pub use relocate::{Moved, TrackFromRequest, TrackFromSummary, track_from};
@@ -88,7 +89,7 @@ pub use rename::{
 	rename,
 };
 pub use repo::{Placement, checked_reviewer, default_reviewer};
-pub use retire::{RetireRequest, RetireSummary, retire};
+pub use retire::{RetireRequest, RetireSummary, SealComparisonFailure, retire};
 pub use seal::{SealRequest, SealSummary, seal};
 pub use select::Selection;
 pub use settings::{ConfigurationChange, Setting, SettingsPreview};

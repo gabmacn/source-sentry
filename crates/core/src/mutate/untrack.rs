@@ -1,13 +1,18 @@
 //! `untrack`: removing declared sources from a document's declaration.
 
+use std::collections::BTreeSet;
+
+use jiff::Timestamp;
+
+use super::attest::CompletionCheck;
 use super::declare::SourceSpec;
 use super::edits::Edits;
-use super::repo::{Placement, Repo};
+use super::repo::{Placement, Repo, checked_reviewer};
 use super::verify::verify;
 use super::{MutateError, Planned};
 use crate::claims::{DiagnosticKind, Inventory, Location};
 use crate::model::{
-	Declaration, DocumentId, RepoPath, SourceDecl, resolve_project_source,
+	Declaration, DocumentId, RepoPath, Review, SourceDecl, resolve_project_source,
 };
 use crate::ports::Snapshot;
 
@@ -20,6 +25,10 @@ pub struct UntrackRequest {
 	/// path matches the declared path that resolves to the same file, and a
 	/// pattern matches the pattern written alike.
 	pub sources: Vec<SourceSpec>,
+	/// When the removal is recorded, used if it completes a living entry.
+	pub at: Timestamp,
+	/// The recorder of a series completion, when known.
+	pub recorder: Option<String>,
 }
 
 /// What `untrack` changes.
@@ -35,6 +44,11 @@ pub struct UntrackSummary {
 	pub removed: Vec<SourceDecl>,
 	/// The declaration that remains.
 	pub declaration: Declaration,
+	/// Whether the removal completes a living-series entry.
+	pub completed: bool,
+	/// The state to recheck after approval when removal can complete a
+	/// living entry.
+	pub completion_check: Option<CompletionCheck>,
 }
 
 /// The errors about the document that removing sources can resolve: a
@@ -43,6 +57,7 @@ pub struct UntrackSummary {
 const TOLERATED: &[DiagnosticKind] = &[
 	DiagnosticKind::MissingSource,
 	DiagnosticKind::InvalidSourcePath,
+	DiagnosticKind::LockfileSource,
 	DiagnosticKind::InvalidPattern,
 	DiagnosticKind::SelfDependency,
 	DiagnosticKind::DependencyCycle,
@@ -82,6 +97,8 @@ pub fn untrack<S: Snapshot>(
 	}
 	let mut declaration = claim.declaration.clone();
 	let mut removed = Vec::with_capacity(request.sources.len());
+	let mut indices: Vec<usize> = (0..declaration.sources.len()).collect();
+	let mut removed_indices = BTreeSet::new();
 	for spec in &request.sources {
 		let position = declaration
 			.sources
@@ -96,7 +113,24 @@ pub fn untrack<S: Snapshot>(
 				},
 			})?;
 		removed.push(declaration.sources.remove(position));
+		removed_indices.insert(indices.remove(position));
 	}
+
+	let completion_check = if !removed_indices.is_empty()
+		&& (!declaration.sources.is_empty() || declaration.reviewed.is_some())
+	{
+		CompletionCheck::capture(&repo, claim, removed_indices)?
+	} else {
+		None
+	};
+	let completed = completion_check
+		.as_ref()
+		.is_some_and(CompletionCheck::completes);
+	if completed {
+		let recorder = checked_reviewer(request.recorder.as_deref())?;
+		declaration.completed = Some(Review::new(request.at, recorder));
+	}
+
 	let placement = Placement::of(claim);
 	let mut edits = Edits::default();
 	edits.set(&repo, claim, Some(declaration.clone()))?;
@@ -110,6 +144,8 @@ pub fn untrack<S: Snapshot>(
 			declared_in: claim.location(),
 			removed,
 			declaration,
+			completed,
+			completion_check,
 		},
 	})
 }

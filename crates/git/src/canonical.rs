@@ -33,7 +33,7 @@
 //! because `assume-unchanged` and attribute changes can hide a difference.
 
 use std::{
-	cell::OnceCell,
+	cell::{OnceCell, RefCell},
 	collections::{BTreeMap, HashSet},
 	fs,
 	path::{Path, PathBuf},
@@ -46,8 +46,8 @@ use source_sentry_core::ports::{
 use crate::{
 	advice::AssumeUnchangedPlaceholder,
 	attributes::{
-		self, Conversion, FilterLine, OriginContext, State, locate_filter,
-		resolve_filter,
+		self, AttributeCheckout, Conversion, FilterLine, OriginContext, State,
+		locate_filter, resolve_filter,
 	},
 	command::{LFS_DRIVER_DISABLED, exit_failure},
 	eol::{self, AutoCrlf, Route},
@@ -79,6 +79,8 @@ pub(crate) struct Canonicalizer<'a> {
 	/// Where the attribute files are, read when the first diagnostic needs
 	/// them, or `None` when git cannot say.
 	attribute_settings: OnceCell<Option<AttributeSettings>>,
+	/// Supplies any attributes that Git's standalone hash would miss.
+	attribute_checkout: RefCell<AttributeCheckout<'a>>,
 }
 
 impl<'a> Canonicalizer<'a> {
@@ -93,6 +95,9 @@ impl<'a> Canonicalizer<'a> {
 			index,
 			placeholders: HashSet::new(),
 			attribute_settings: OnceCell::new(),
+			attribute_checkout: RefCell::new(AttributeCheckout::new(
+				repository, index,
+			)),
 		}
 	}
 
@@ -147,7 +152,7 @@ impl<'a> Canonicalizer<'a> {
 		}
 
 		let (kept, placeholders) =
-			self.kept_index_crlf(paths, &conversions, &pending)?;
+			self.kept_index_crlf(work_dir, paths, &conversions, &pending)?;
 		let mut placeholders = self.hash_crlf_placeholders(
 			work_dir,
 			paths,
@@ -161,7 +166,13 @@ impl<'a> Canonicalizer<'a> {
 			if let Some(canonical) = placeholders.remove(&position) {
 				results[position] = Some(canonical);
 			} else if kept.contains(path) {
-				results[position] = Some(Canonical::Refused(Refusal::CrlfInIndex));
+				let reason =
+					if self.index.get(path).is_some_and(|record| record.unmerged) {
+						Refusal::CrlfInUnmergedIndex
+					} else {
+						Refusal::CrlfInIndex
+					};
+				results[position] = Some(Canonical::Refused(reason));
 			} else {
 				batch.push(paths[position]);
 				batch_positions.push(position);
@@ -197,6 +208,7 @@ impl<'a> Canonicalizer<'a> {
 	/// [`Canonicalizer::hash_crlf_placeholders`] hashes them.
 	fn kept_index_crlf(
 		&self,
+		work_dir: &Path,
 		paths: &[&RepoPath],
 		conversions: &[Conversion],
 		pending: &[usize],
@@ -204,11 +216,9 @@ impl<'a> Canonicalizer<'a> {
 		let git = self.repository.git();
 		let mut autocrlf = None;
 		let mut candidates = Vec::new();
-		let mut placeholders = Vec::new();
-		let mut encoded = HashSet::new();
 		for &position in pending {
 			let conversion = &conversions[position];
-			let route = eol::route(conversion);
+			let route = eol::possible_route(conversion);
 			let candidate = match route {
 				Route::Auto => true,
 				Route::Never => false,
@@ -223,23 +233,48 @@ impl<'a> Canonicalizer<'a> {
 			if !candidate || !self.index_blob_has_crlf(paths[position]) {
 				continue;
 			}
-			if self.placeholders.contains(paths[position]) {
-				placeholders.push((position, route));
-				continue;
-			}
-			candidates.push(paths[position]);
-			if conversion.working_tree_encoding.value().is_some() {
-				encoded.insert(paths[position]);
-			}
+			candidates.push(position);
 		}
 		if candidates.is_empty() {
-			return Ok((HashSet::new(), placeholders));
+			return Ok((HashSet::new(), Vec::new()));
 		}
 		let autocrlf = match autocrlf {
 			Some(value) => value,
 			None => eol::read_autocrlf(git)?,
 		};
-		let kept = eol::kept_index_crlf(git, &candidates, &encoded, autocrlf)?;
+		let candidate_paths: Vec<_> =
+			candidates.iter().map(|&position| paths[position]).collect();
+		let info = eol::inspect(git, &candidate_paths)?;
+		let mut kept = HashSet::new();
+		let mut placeholders = Vec::new();
+		for position in candidates {
+			let path = paths[position];
+			let Some(info) = info.get(path) else {
+				continue;
+			};
+			if self.placeholders.contains(path) {
+				let route = info.route(autocrlf);
+				if route != Route::Never {
+					placeholders.push((position, route));
+				}
+				continue;
+			}
+
+			let disagrees = match conversions[position].working_tree_encoding.value()
+			{
+				Some(encoding) if info.may_keep_index_crlf(autocrlf) => {
+					let bytes = fs::read(native(work_dir, path)).map_err(|source| {
+						error::io(format!("cannot read {path}"), source)
+					})?;
+					eol::encoded_crlf_changes(encoding, &bytes)?
+				}
+				Some(_) => false,
+				None => info.keeps_index_crlf(autocrlf),
+			};
+			if disagrees {
+				kept.insert(path.clone());
+			}
+		}
 		Ok((kept, placeholders))
 	}
 
@@ -475,8 +510,55 @@ impl<'a> Canonicalizer<'a> {
 	}
 
 	/// Hashes working-tree files like [`Canonicalizer::hash_paths`], with
-	/// the `-c` options `config` added.
+	/// the `-c` options `config` added. Paths whose attributes come from the
+	/// index use the attribute checkout with their original bytes.
 	fn hash_paths_with(
+		&self,
+		config: &[&str],
+		paths: &[&RepoPath],
+	) -> Result<Vec<ObjectId>, BackendError> {
+		let work_dir = self.repository.require_work_dir()?;
+		let mut checkout = self.attribute_checkout.borrow_mut();
+		let mut checked_out = BTreeMap::new();
+		for (position, &path) in paths.iter().enumerate() {
+			if let Some(git) = checkout.for_path(work_dir, path)? {
+				let file = fs::File::open(native(work_dir, path))
+					.map_err(|source| error::io(format!("cannot read {path}"), source))?;
+				let id = self
+					.hash_at(config, path, |args| git.output_from_file(args, file))?;
+				checked_out.insert(position, id);
+			}
+		}
+		if checked_out.is_empty() {
+			return self.hash_batch(config, paths);
+		}
+
+		let batch: Vec<_> = paths
+			.iter()
+			.copied()
+			.enumerate()
+			.filter_map(|(position, path)| {
+				(!checked_out.contains_key(&position)).then_some(path)
+			})
+			.collect();
+		let mut ids = self.hash_batch(config, &batch)?.into_iter();
+		(0..paths.len())
+			.map(|position| {
+				checked_out
+					.remove(&position)
+					.or_else(|| ids.next())
+					.ok_or_else(|| {
+						failure(
+							BackendErrorKind::GitExecutable,
+							"`git hash-object` omitted a path",
+						)
+					})
+			})
+			.collect()
+	}
+
+	/// The ordinary hash batch, with all the attributes on disk.
+	fn hash_batch(
 		&self,
 		config: &[&str],
 		paths: &[&RepoPath],
@@ -515,10 +597,27 @@ impl<'a> Canonicalizer<'a> {
 		path: &RepoPath,
 		content: &[u8],
 	) -> Result<ObjectId, BackendError> {
+		let work_dir = self.repository.require_work_dir()?;
+		let mut checkout = self.attribute_checkout.borrow_mut();
+		let git = checkout
+			.for_path(work_dir, path)?
+			.unwrap_or(self.repository.git());
+		self.hash_at(&[], path, |args| git.output(args, Some(content)))
+	}
+
+	/// Gives `input` the command for hashing one stream with the attributes
+	/// of `path`. The caller chooses where Git reads those attributes.
+	fn hash_at(
+		&self,
+		config: &[&str],
+		path: &RepoPath,
+		input: impl FnOnce(&[&str]) -> Result<Vec<u8>, BackendError>,
+	) -> Result<ObjectId, BackendError> {
 		let path_argument = format!("--path={}", path.as_str());
 		let mut args = LFS_DRIVER_DISABLED.to_vec();
+		args.extend(config);
 		args.extend(["hash-object", "--stdin", &path_argument]);
-		let output = self.repository.git().output(&args, Some(content))?;
+		let output = input(&args)?;
 		let mut ids = parse_lines(&output, self.repository)?;
 		match (ids.pop(), ids.is_empty()) {
 			(Some(id), true) => Ok(id),
@@ -654,8 +753,7 @@ impl<'a> Canonicalizer<'a> {
 		// The blob git reads attributes from: for a `.gitattributes` in a
 		// merge conflict, stage 2's, or none without a stage 2.
 		let index_blob = |file: &RepoPath| {
-			let record =
-				self.index.get(file).filter(|record| !record.is_gitlink())?;
+			let record = self.index.get(file)?;
 			let consulted = record.consulted.as_ref()?;
 			self.repository.blob_content(consulted).ok().flatten()
 		};

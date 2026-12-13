@@ -1,15 +1,18 @@
 //! The boxes over the screen: what each holds, how it opens, and what a
 //! key does while one is open.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use source_sentry_core::evaluate::Timing;
-use source_sentry_core::mutate::{Baseline, Current, DocumentDiff};
+use source_sentry_core::mutate::{Baseline, Current};
 use source_sentry_core::ports::History as _;
 use source_sentry_git::PathCommit;
 
 use super::super::super::Batch;
+use super::super::super::session::Comparison;
 use super::super::super::state::{Key as Id, Named as _};
+use super::record::RecordAnyway;
 use super::{App, Cursor, Field, Flow, Focus, Key};
 use crate::describe;
 use crate::exit::Failure;
@@ -152,6 +155,8 @@ pub(in super::super) enum Overlay {
 	/// due ones by default, those not due yet on request, each with its
 	/// frozen comparison and how many the reviewer has not seen.
 	All(Batch),
+	/// The outcome of a batch with recoverable refusals.
+	BatchProblems(String),
 	/// The reviewer's name, being typed.
 	Reviewer(String),
 	/// The contexts to choose from, with the one under the cursor.
@@ -173,9 +178,11 @@ pub(in super::super) enum Overlay {
 	/// list is scrolled.
 	History(Past, usize),
 	/// The confirmation before the picked documents are recorded: each
-	/// frozen comparison, how many the reviewer has not seen, and whether
+	/// frozen comparison, which ones the reviewer has not seen, and whether
 	/// each review also records a reread.
-	Picked(Vec<(Id, DocumentDiff)>, usize, bool),
+	Picked(Vec<(Id, Comparison)>, BTreeSet<Id>, bool),
+	/// A confirmed answer waiting for approval of a change to a document's text.
+	DocumentChanged(Id, Box<RecordAnyway>),
 }
 
 impl Overlay {
@@ -186,6 +193,7 @@ impl Overlay {
 		matches!(
 			self,
 			Self::All(_)
+				| Self::BatchProblems(_)
 				| Self::Picked(..)
 				| Self::Path(_)
 				| Self::Name(_)
@@ -270,7 +278,7 @@ impl App<'_> {
 		let Some(shown) = &self.shown else {
 			return Vec::new();
 		};
-		let Some(compared) = shown.diff() else {
+		let Some(compared) = shown.comparison() else {
 			return Vec::new();
 		};
 		let workspace = self.workspace();
@@ -283,7 +291,7 @@ impl App<'_> {
 			.unwrap_or_default();
 		let mut rows = Vec::new();
 		let mut changed = 0;
-		for source in &compared.sources {
+		for source in &compared.diff.sources {
 			let reviewed = source.reviewed.as_ref().map_or_else(
 				|| "never reviewed".to_owned(),
 				|review| {
@@ -436,10 +444,11 @@ impl App<'_> {
 		let Some(shown) = &self.shown else {
 			return Ok(None);
 		};
-		let Some(compared) = shown.diff() else {
+		let Some(compared) = shown.comparison() else {
 			return Ok(None);
 		};
 		let Some((source, entry)) = compared
+			.diff
 			.sources
 			.iter()
 			.flat_map(|source| {
@@ -453,18 +462,19 @@ impl App<'_> {
 		else {
 			return Ok(None);
 		};
-		let timing = self
-			.session
-			.state
-			.documents
-			.get(&shown.id)
-			.and_then(|document| {
-				document
-					.reports
-					.iter()
-					.find(|report| report.path == entry.path)
-			})
-			.map(|report| &report.timing);
+		let report =
+			self
+				.session
+				.state
+				.documents
+				.get(&shown.id)
+				.and_then(|document| {
+					document
+						.reports
+						.iter()
+						.find(|report| report.path == entry.path)
+				});
+		let timing = report.map(|report| &report.timing);
 		let reviewed = source
 			.reviewed
 			.as_ref()
@@ -497,7 +507,12 @@ impl App<'_> {
 			source_sentry_git::PathCommits::default()
 		} else {
 			repository
-				.path_commits(&entry.path, since, PAST)
+				.source_commits(
+					&entry.path,
+					report.map_or(&[], |report| report.history.as_slice()),
+					since,
+					PAST,
+				)
 				.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 		};
 		// What the newest commit holds tells whether the working tree changes
@@ -566,18 +581,27 @@ impl App<'_> {
 		mut open: Open,
 		key: Key,
 	) -> Result<Flow, Failure> {
+		if key == Key::Interrupt {
+			return Ok(Flow::Quit);
+		}
+		if let Overlay::DocumentChanged(id, answer) = open.overlay {
+			return self.resolve_text_change(
+				&id,
+				*answer,
+				matches!(key, Key::Char('y' | 'Y')),
+			);
+		}
 		let scrolls = open.overlay.scrolls();
 		let page = open.page();
 
 		match (&mut open.overlay, key) {
-			(_, Key::Interrupt) => return Ok(Flow::Quit),
 			(Overlay::All(batch), Key::Char('y' | 'Y' | 'i' | 'I')) => {
 				// `i` includes the documents not due yet. When nothing the key
 				// would take is due, the box stays; only `i` or `r` changes that.
 				let later = matches!(key, Key::Char('i' | 'I'));
 				if batch.counts(later, batch.with_rereads).0 > 0 {
 					let chosen = batch.chosen(later, batch.with_rereads);
-					return self.record_all(chosen);
+					return self.record_all(chosen, later);
 				}
 			}
 			// Includes the documents that can only be recorded by a reread,
@@ -593,7 +617,7 @@ impl App<'_> {
 					.into_iter()
 					.map(|(id, compared)| (id, compared, reread))
 					.collect();
-				return self.record_all(chosen);
+				return self.record_all(chosen, true);
 			}
 			(Overlay::Reviewer(name), Key::Char(character)) => name.push(character),
 			(Overlay::Reviewer(name), Key::Backspace) => {

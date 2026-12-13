@@ -132,7 +132,7 @@ pub enum DiagnosticKind {
 	DuplicateVersion,
 	/// A series member whose version does not parse as its kind.
 	InvalidVersion,
-	/// Tracked paths in one directory whose names differ only in case. A
+	/// Tracked siblings with the same Unicode lowercase spelling. A
 	/// warning.
 	CaseCollision,
 	/// A config cannot be loaded, so nothing was evaluated. Reported by
@@ -183,6 +183,8 @@ pub enum DiagnosticKind {
 	/// attributes ask git to normalize it. An operational error,
 	/// reported by evaluation.
 	CrlfInIndex,
+	/// A conflicted source keeps CRLF from stage 2 of the index.
+	CrlfInUnmergedIndex,
 	/// A clock whose search reached a shallow clone's boundary before
 	/// concluding. An operational error, reported by evaluation.
 	ShallowHistory,
@@ -234,7 +236,7 @@ impl DiagnosticKind {
 			Self::BrokenSeal => "broken-seal",
 			Self::UnsupportedFilter => "unsupported-filter",
 			Self::UnsupportedLfsExtension => "unsupported-lfs-extension",
-			Self::CrlfInIndex => "crlf-in-index",
+			Self::CrlfInIndex | Self::CrlfInUnmergedIndex => "crlf-in-index",
 			Self::ShallowHistory => "shallow-history",
 			Self::FutureDated => "future-dated",
 			Self::DateOutOfRange => "date-out-of-range",
@@ -252,6 +254,7 @@ impl DiagnosticKind {
 			Self::UnsupportedFilter
 			| Self::UnsupportedLfsExtension
 			| Self::CrlfInIndex
+			| Self::CrlfInUnmergedIndex
 			| Self::ShallowHistory
 			| Self::FutureDated
 			| Self::DateOutOfRange => Severity::Operational,
@@ -371,6 +374,29 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+	/// The explanation of a CRLF disagreement, with the source path and
+	/// renormalization command spelled for this invocation. A conflicted
+	/// file needs a `stage_resolution` command first.
+	#[must_use]
+	pub fn crlf_in_index_message(
+		path: &str,
+		stage_resolution: Option<&str>,
+		renormalize: &str,
+	) -> String {
+		let remedy = match stage_resolution {
+			Some(stage) => format!(
+				"Resolve the conflict, stage the resolution with `{stage}`, then run `{renormalize}`"
+			),
+			None => format!("Run `{renormalize}`"),
+		};
+		format!(
+			"Cannot canonicalize {path}: the index holds it with CRLF line endings \
+			 although its attributes ask git to normalize them, so `git \
+			 hash-object` and `git add` disagree; no oid was guessed. {remedy} \
+			 and commit the result"
+		)
+	}
+
 	/// A schedule error at its written cadence or reread schedule, or at its
 	/// resolved setting. A location whose field ends in `reread` names a
 	/// reread schedule. Calendar overflow remains operational; other schedule
@@ -389,6 +415,13 @@ impl Diagnostic {
 		};
 
 		let (kind, message) = match error {
+			ScheduleError::OutOfRange if reread => (
+				DiagnosticKind::DateOutOfRange,
+				format!(
+					"{error}, so the reread deadline could not be computed and the \
+					 evaluation is incomplete. Check the reread schedule's dates"
+				),
+			),
 			ScheduleError::OutOfRange => (
 				DiagnosticKind::DateOutOfRange,
 				format!(

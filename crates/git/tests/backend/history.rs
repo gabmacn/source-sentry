@@ -469,3 +469,32 @@ fn the_path_of_a_commit_list_is_never_a_pattern() {
 		[]
 	);
 }
+
+/// A first-parent drift start can be a merge that takes the branch's file
+/// unchanged. The history includes that merge and the branch's edit.
+#[test]
+fn the_commit_list_includes_the_merge_that_brought_the_source_change() {
+	let repo = TestRepo::init();
+	repo.write("file.txt", "old\n");
+	repo.commit_all("Base");
+	let main = repo.git(&["branch", "--show-current"]);
+	repo.git(&["switch", "-c", "feature"]);
+	repo.write("file.txt", "new\n");
+	let edit = repo.commit_all("Change file on feature");
+	repo.git(&["switch", &main]);
+	repo.write("notes.txt", "unrelated\n");
+	repo.commit_all("Change notes on main");
+	repo.git(&["merge", "--no-ff", "-m", "Merge feature", "feature"]);
+	let merge = repo.head();
+
+	let history = repo
+		.open()
+		.path_commits(&path("file.txt"), Some(&merge), 10)
+		.unwrap();
+	let ids: Vec<_> = history
+		.commits
+		.iter()
+		.map(|commit| commit.id.as_str())
+		.collect();
+	assert_eq!(ids, [merge.0.hex(), edit.0.hex()]);
+}

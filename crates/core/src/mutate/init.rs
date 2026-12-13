@@ -158,7 +158,7 @@ pub fn init<S: Snapshot>(
 	let after = verify(&repo, &plan)?;
 	let registered = pending
 		.into_iter()
-		.map(|pending| confirm(&after, pending))
+		.map(|pending| confirm(configs, &after, pending))
 		.collect::<Result<_, _>>()?;
 	Ok(Planned {
 		plan,
@@ -167,4 +167,39 @@ pub fn init<S: Snapshot>(
 			carried,
 		},
 	})
+}
+
+/// Checks that the candidates in a plan from [`init`] remain unclaimed and
+/// that its original writes introduce no errors in a fresh snapshot.
+///
+/// Discover `inventory` from that snapshot in the same scope as the original
+/// adoption. The check does not add newly available candidates or change the
+/// declarations the user approved.
+///
+/// # Errors
+///
+/// Fails with [`MutateError::NotACandidate`] when a selected document is no
+/// longer an unclaimed candidate, or as the planner does when the overlay
+/// would introduce errors or the backend fails.
+pub fn recheck_init<S: Snapshot>(
+	snapshot: &S,
+	inventory: &Inventory,
+	planned: &Planned<InitSummary>,
+) -> Result<(), MutateError> {
+	let repo = Repo::new(snapshot, inventory)?;
+	let candidates: BTreeSet<_> = inventory
+		.unclaimed
+		.iter()
+		.map(|candidate| &candidate.path)
+		.collect();
+	for registered in &planned.summary.registered {
+		if let DocumentId::Local(path) = &registered.document
+			&& !candidates.contains(path)
+		{
+			return Err(MutateError::NotACandidate { path: path.clone() });
+		}
+	}
+
+	verify(&repo, &planned.plan)?;
+	Ok(())
 }

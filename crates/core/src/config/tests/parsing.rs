@@ -6,7 +6,7 @@ use super::{
 	only_error, repository_error,
 };
 use crate::config::{ConfigErrorKind, ConfigKind};
-use crate::model::Position;
+use crate::model::{Outcome, Position};
 use crate::testing::path;
 
 #[test]
@@ -372,6 +372,102 @@ fn a_quoted_number_or_boolean_is_not_one() {
 }
 
 #[test]
+fn explicit_scalar_tags_take_precedence_over_quoting_in_configs() {
+	let configs = load(&[
+		(
+			REPOSITORY,
+			"version: !!int '1'\nowners: [!!str 12, !!str yes]\n\
+			 define: {contexts: {default: {fallback: !!str warn}}}\n",
+		),
+		(
+			"docs/source-sentry.yaml",
+			"root: !!bool 'true'\nschedule: {grace: !!int '2', cadence: !!null 'null'}\n",
+		),
+	]);
+	let docs = path("docs");
+	let defaults = configs.settings(&docs).defaults;
+	assert_eq!(configs.version().value, 1);
+	assert!(configs.is_root(&docs));
+	assert_eq!(defaults.owners.unwrap().value, ["12", "yes"]);
+	assert_eq!(defaults.grace.unwrap().value, 2);
+	assert_eq!(defaults.cadence.unwrap().value, None);
+	assert_eq!(
+		configs.contexts()["default"].context.fallback,
+		Outcome::Warn
+	);
+}
+
+#[test]
+fn enum_fields_check_the_resolved_type_of_explicitly_tagged_scalars() {
+	for (yaml, setting) in [
+		(
+			"define: {contexts: {default: {fallback: !!int 'warn'}}}",
+			"define.contexts.default.fallback",
+		),
+		(
+			"define: {contexts: {default: {fallback: warn, rules: [{facts: [!!bool 'stale'], outcome: fail}]}}}",
+			"define.contexts.default.rules[0].facts[0]",
+		),
+		(
+			"rules: {default: [{facts: [stale], outcome: !!null 'fail'}]}",
+			"rules.default[0].outcome",
+		),
+		(
+			"documents: {adapters: [{match: '*.md', adapter: !!int 'opaque'}]}",
+			"documents.adapters[0].adapter",
+		),
+		(
+			"series: {audit: {pattern: 'v(?P<version>[0-9]+)[.]md', version-kind: !!float 'integer', lifecycle: living}}",
+			"series.audit.version-kind",
+		),
+	] {
+		let error = only_error(&[(REPOSITORY, &format!("version: 1\n{yaml}\n"))]);
+		assert_eq!(error.setting.as_deref(), Some(setting), "{error:?}");
+	}
+}
+
+#[test]
+fn enum_fields_accept_explicit_text_and_existing_mapping_forms() {
+	for fallback in ["!!str warn", "!!binary d2Fybg==", "{warn: null}"] {
+		let configs = load(&[(
+			REPOSITORY,
+			&format!(
+				"version: 1\ndefine: {{contexts: {{default: {{fallback: {fallback}}}}}}}\n"
+			),
+		)]);
+		assert_eq!(
+			configs.contexts()["default"].context.fallback,
+			Outcome::Warn
+		);
+	}
+}
+
+#[test]
+fn invalid_enum_scalars_suggest_accepted_names() {
+	let fallback = only_error(&[(
+		REPOSITORY,
+		"version: 1\ndefine: {contexts: {default: {fallback: 1}}}\n",
+	)]);
+	assert_eq!(
+		fallback.correction.as_deref(),
+		Some("Use `pass`, `notice`, `warn` or `fail`")
+	);
+
+	let adapter =
+		directory_error("documents: {adapters: [{match: '*.md', adapter: 12}]}\n");
+	assert_eq!(
+		adapter.correction.as_deref(),
+		Some("Use `md-utf8` or `opaque`")
+	);
+
+	let fact =
+		directory_error("rules: {default: [{facts: [true], outcome: fail}]}\n");
+	let correction = fact.correction.unwrap();
+	assert!(correction.contains("`stale`"), "{correction}");
+	assert!(!correction.contains("`fresh`"), "{correction}");
+}
+
+#[test]
 fn a_version_is_a_whole_number() {
 	for written in ["1.10", "'1'", "-1"] {
 		let error = only_error(&[(REPOSITORY, &format!("version: {written}\n"))]);
@@ -396,6 +492,26 @@ fn a_version_is_a_whole_number() {
 			value: "1.5".to_owned()
 		}
 	);
+}
+
+#[test]
+fn legacy_booleans_in_text_fields_must_be_quoted() {
+	for spelling in ["yes", "NO", "On", "off", "Y", "n"] {
+		let error = directory_error(&format!("owners: [legal, {spelling}]\n"));
+		assert_eq!(error.setting.as_deref(), Some("owners[1]"));
+		assert_eq!(
+			error.correction,
+			Some(format!("Quote it: use '{spelling}'"))
+		);
+	}
+
+	load(&[
+		(REPOSITORY, BASE),
+		(
+			"docs/source-sentry.yaml",
+			"# yes\nroot: true\nowners: ['yes', \"On\", turn-off, !!str no]\n",
+		),
+	]);
 }
 
 #[test]
@@ -482,7 +598,47 @@ fn errors_inside_model_types_name_the_full_setting() {
 }
 
 #[test]
-fn the_time_zone_is_a_non_empty_string() {
+fn explicitly_empty_grace_is_invalid() {
+	for written in ["schedule: {grace: null}\n", "schedule:\n  grace:\n"] {
+		let error = directory_error(written);
+		assert_eq!(error.setting.as_deref(), Some("schedule.grace"));
+		assert_eq!(error.kind, ConfigErrorKind::EmptyValue);
+	}
+
+	let error = directory_error(
+		"series:\n  audit:\n    pattern: '(?P<version>\\d+)\\.md'\n    \
+		 version-kind: integer\n    lifecycle: records-only\n    schedule: {grace: ~}\n",
+	);
+	assert_eq!(
+		error.setting.as_deref(),
+		Some("series.audit.schedule.grace")
+	);
+	assert_eq!(error.kind, ConfigErrorKind::EmptyValue);
+}
+
+#[test]
+fn context_rule_errors_name_the_written_field_path() {
+	for (rule, field) in [
+		("{facts: [true], outcome: fail}", "facts[0]"),
+		(
+			"{classes: [1], facts: [stale], outcome: fail}",
+			"classes[0]",
+		),
+		("{facts: [stale], outcome: true}", "outcome"),
+	] {
+		let written = format!(
+			"version: 1\ndefine: {{contexts: {{value: {{fallback: warn, rules: [{rule}]}}}}}}\n"
+		);
+		let error = only_error(&[(REPOSITORY, &written)]);
+		assert_eq!(
+			error.setting,
+			Some(format!("define.contexts.value.rules[0].{field}"))
+		);
+	}
+}
+
+#[test]
+fn the_time_zone_is_an_exact_iana_name() {
 	let number = repository_error("time-zone: 1\n");
 	assert_eq!(number.setting.as_deref(), Some("time-zone"));
 	assert_eq!(
@@ -492,9 +648,14 @@ fn the_time_zone_is_a_non_empty_string() {
 	let empty = repository_error("time-zone: ''\n");
 	assert_eq!(empty.kind, ConfigErrorKind::EmptyValue);
 	// The zone itself is the schedule module's to validate.
-	let configs =
-		load(&[(REPOSITORY, &format!("{BASE}time-zone: 'Mars/Olympus'\n"))]);
-	assert_eq!(configs.time_zone().value, "Mars/Olympus");
+	for name in ["Mars/Olympus", "europe/madrid", "+01:00"] {
+		let error = repository_error(&format!("time-zone: '{name}'\n"));
+		assert_eq!(error.setting.as_deref(), Some("time-zone"));
+		assert!(matches!(
+			error.kind,
+			ConfigErrorKind::InvalidTimeZone { .. }
+		));
+	}
 }
 
 #[test]

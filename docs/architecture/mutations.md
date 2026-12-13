@@ -2,7 +2,7 @@
 
 `crates/core/src/mutate/` implements every state-changing operation (`attest`, `seal`, `retire`, `track`, `track --from`, `untrack`, `rename`, `init`, `migrate`) plus the read-only `diff` helper that shares source selection with `attest`.
 
-Every mutation function in `crates/core` is a **pure planner**: it reads a `Snapshot` (plus `History` for `diff` and `rename`) and an `Inventory`, validates preconditions, computes any target file bytes in memory, verifies planned writes, and returns `Planned<Summary> { plan: WritePlan, summary }`. Nothing touches disk until `GitRepository::apply` executes the plan.
+Every mutation function in `crates/core` is a **pure planner**: it reads a `Snapshot` (plus `History` for `diff` and `rename`) and an `Inventory`, validates preconditions, computes any target file bytes in memory, verifies planned writes, and returns `Planned<Summary> { plan: WritePlan, summary }`. Once the command has approval, `GitRepository::apply_checked` stages the original plan. Before committing, the command validates the decision with a fresh snapshot. The check binds the relevant declarations, source membership, canonical values and required absences the planner used. A save after the corresponding input is checked is an ordinary later edit.
 
 `crates/core/src/review.rs` and `crates/core/src/review/` hold the rules of interactive review, which decide what a `review` session presents and records through `attest`; see [Interactive review rules](#interactive-review-rules-review). The prompts, keys and screens stay in the CLI ([`cli-and-review.md`](cli-and-review.md#interactive-review-architecture)).
 
@@ -15,7 +15,7 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/mod.rs` | Public facade, `Planned<T>`, and write-plan contract documentation. |
 | `crates/core/src/mutate/repo.rs` | Shared `Repo` reader, `Placement`, `Placed` (a document with its placement, admitting only an on-file local document or a `LockfileEntry::{Local, Remote}`), `checked_reviewer` (rejecting blank names, control chars, and `@`), `default_reviewer` (`source-sentry.reviewer` before `user.name`, a blank value counting as unset), and lockfile path helpers, which check owner names with `model::is_owner_name`. |
 | `crates/core/src/mutate/edits.rs` | In-memory `Edits` accumulator (`Loaded<T>`, `Fate`, and `Frontmatter`, whose `Carried` edit keeps the former path of frontmatter that travelled with its file): serializes, round-trip parses, drops unchanged files, marks newly emptied lockfiles for deletion, attaches each write's `Precondition` (absent, or present with its expected OID and `BytesHash`), and emits `WritePlan`. |
-| `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, refusing any newly introduced fatal diagnostic. |
+| `crates/core/src/mutate/verify.rs` | Post-plan verification (`Overlay<'a, S>` implementing `Snapshot`, `verify`): reloads configs and re-runs discovery across every touched project, and checks dependencies across project boundaries. A newly introduced fatal diagnostic refuses the plan. |
 | `crates/core/src/mutate/error.rs` | Exhaustive, actionable refusal enum `MutateError` and expectation `Mismatch`, each message written once against a `RenderContext` (`error/context.rs`) that decides how paths and suggested commands are shown. |
 | `crates/core/src/mutate/expectation.rs` | Reviewer approval bindings (`Expectation::{Present, Absent}`, `FromStr`, `Expectation::describe`, `compare`). |
 | `crates/core/src/mutate/select.rs` | Shared source selection and observation (`Selection`, `Observed`, `SourceState`, `select`, `observe`) used by both `diff` and `attest`. Each selected name is a `Name`: given by a person, matching a source of either kind by its declared or rooted spelling, or declared, matching its exact spelling and kind alone. |
@@ -64,7 +64,7 @@ Mutating commands that edit files follow a common six-stage pattern with command
 Not every command runs every step:
 
 - Commands that record no actor (`track`, `untrack`, `track_from`, `init`) skip `checked_reviewer` while still using `Edits` and `verify::verify`.
-- `migrate` currently validates schema 1 lockfiles directly through the adapters and returns an empty `WritePlan` without invoking `Edits` or `verify::verify`.
+- `migrate` currently validates schema 1 lockfiles through the adapters and checks discovery's diagnostics for their written schedules. It returns an empty `WritePlan` without invoking `Edits` or `verify::verify`.
 
 ### Narrow `TOLERATED` diagnostic gating
 
@@ -82,9 +82,11 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 - **Round-trip parsing (`Edits::finish`):** Every serialized lockfile is immediately parsed again and compared with the complete canonical lockfile, including all declaration and tombstone values. Rewritten frontmatter is parsed again with `frontmatter::read_in_project` and checked for exact `Declaration` equality. A mismatch aborts with `MutateError::RoundTrip`.
 - **Automatic lockfile deletion:** An existing lockfile transitioned to empty (`documents.is_empty() && retired.is_empty()`) becomes a `PlannedDelete`. A pre-existing empty lockfile (`original == current`) is left untouched (`Fate::Keep`), and a newly created empty lockfile is never emitted.
 - **Dual optimistic locks:** Existing targets attach both their canonical git `ObjectId` (failing with `MutateError::NotCanonical` if non-canonical) and raw `BytesHash`.
-- **Overlay re-discovery (`verify::verify`):** Wraps `repo.snapshot` in `Overlay<'a, S>` (applying planned writes and hiding planned deletes), reloads `ConfigSet::load_project`, and re-runs `claims::discover` on the starting project plus every other project touched by `plan.writes` or `plan.deletes`. To detect regressions, `introduced(before, after)` counts fatal discovery diagnostics per key `(DiagnosticKind, Option<DocumentId>, Option<RepoPath>)`—ignoring file location for document-scoped diagnostics (so declaration moves do not false-positive) and comparing counts per key rather than full diagnostic contents—and refuses any excess in `after` with `MutateError::WouldIntroduce`.
+- **Overlay re-discovery (`verify::verify`):** Wraps `repo.snapshot` in `Overlay<'a, S>` (applying planned writes and hiding planned deletes), reloads and validates the configs, and re-runs `claims::discover` on the starting project and each project touched by a planned write or deletion. It also builds dependency graphs for the original and planned snapshots from the claims of all readable projects. For projects outside the plan, it reads the settings needed for source discovery and uses their claims for the graph. To detect regressions, `introduced(before, after)` counts fatal diagnostics per key `(DiagnosticKind, Option<DocumentId>, Option<RepoPath>)` and refuses any excess in `after` with `MutateError::WouldIntroduce`. The key for document diagnostics follows the document across placement changes.
 
-> **Scope of overlay re-discovery.** Re-running `ConfigSet::load_project` and `claims::discover` catches config load failures and newly observed fatal discovery diagnostics (such as double claims, dependency cycles, or authority errors) in the starting and touched projects without duplicating discovery rules inside every command. Because it compares fatal discovery counts only in those projects, evaluation-only invariants—such as broken seals or living-series heads after an on-file rename—must still be enforced by command-specific post-checks (such as `rename::validate::integrity`).
+> The combined dependency graph catches newly introduced cycles and on-file sources across project boundaries. Evaluation-only invariants such as broken seals or living-series heads after an on-file rename are enforced by command-specific post-checks such as `rename::validate::integrity`.
+
+A plan introduces a dependency cycle when it adds an edge whose two documents can reach each other after the write. The refusal shows a cycle containing that edge, including when the documents already belonged to a cyclic group.
 
 ## Command-specific mechanics and invariants
 
@@ -99,7 +101,8 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 ### `seal` and `retire`
 
 - `seal` requires a local lockfile entry (refusing remotes, on-file declarations, already-sealed records, any fatal diagnostic, and the living head of a `Living` series) and stores `Seal { at, by, oid }` with the document's canonical OID. Once sealed, `attest`, `diff`, `track` (extend), and `untrack` all refuse with `MutateError::Sealed`.
-- `retire` moves a local or remote lockfile entry into `retired[key]` as `Retired { retired, seal, completed }` (refusing on-file declarations and living heads), preserving seals and living-series completions. `insert_tombstone` maintains non-decreasing `retired.at` order via `partition_point` so repeated path reuse stays ordered even if system clocks move backwards. The document file itself is never deleted.
+- `retire` moves a local or remote lockfile entry into `retired[key]` (refusing on-file declarations and living heads). A tombstone keeps seals and living-series completions, and a local tombstone also carries any `renamed` list. `insert_tombstone` maintains non-decreasing `retired.at` order via `partition_point` so repeated path reuse stays ordered even if system clocks move backwards. The document file itself is never deleted.
+- When a present record's canonical OID differs from its seal, `RetireSummary` carries the current OID so the CLI can show both IDs in the plan before applying or previewing the retirement.
 
 ### `track`, `succession`, `init`, and `relocate` (`track --from`)
 
@@ -111,17 +114,17 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 
 ### `rename` (`rename.rs`, `rename/sources.rs`, `rename/validate.rs`)
 
-- Runs strictly **after** `git mv` (`old` absent from snapshot, `new` tracked and present). Loads **all** repository projects (`all_projects`) so cross-project dependents are updated in the same atomic plan.
-- **Explicit `HEAD` provenance for on-file declarations:** Because the file already moved before `rename` runs, `origin` reads `old`'s committed frontmatter at `HEAD` via `history.blobs_at` + `history.blob` and requires the arrived frontmatter at `new` to match it identically (with no committed frontmatter at `new` in `HEAD`). No content-similarity heuristic is ever used.
+- Runs after the file has moved. The old file must be absent from the snapshot and the new file must be present and tracked by Git. Either `git mv` or a filesystem move followed by `git add -N` satisfies this requirement. Loads **all** repository projects (`all_projects`) so cross-project dependents are updated in the same atomic plan.
+- **Explicit `HEAD` provenance for on-file declarations:** Because the file already moved before `rename` runs, `origin` reads `old`'s committed frontmatter at `HEAD` via `history.blobs_at` and `history.blob` when its adapter carries declarations. The arrived frontmatter at `new` must match it identically, and `new` must have no independent declaration at `HEAD`.
 - Appends `Rename { at, by, from }`, rebases the moved document's own sources/members/provenance, and updates every dependent across all projects:
   - Matching path sources are rewritten preserving `:/`, `/`, or relative spelling style.
-  - Matching reviewed pattern members are rewritten if the pattern still matches `new` (refusing `RenameMemberConflict` if `new` is already reviewed in that pattern); otherwise left untouched and reported as `RenameSourceKind::UnmatchedPattern` so the next `check` surfaces the change.
+  - Reviewed pattern members are rewritten if the pattern still matches `new`. If `new` already has a review in that pattern, the command refuses with `RenameMemberConflict`. An unmatched member stays in the declaration. The preview identifies it as `UnmatchedPattern` for live documents and `UnmatchedSealedPattern` for sealed records.
 - Lockfile tombstones at `old` remain at `old`.
 - **Post-verify integrity (`validate::integrity`):** Verifies sealed records still match `new`'s canonical OID (`BrokenSeal`) and ensures no `Living` series is left headless, with a missing head, or with a sealed head (`MissingHead` / `SealedHead`).
 
 ### `migrate`
 
-Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future unknown schemas produce `UnknownSchema` rather than parse errors; validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`. An owner lockfile whose name breaks `model::is_owner_name` is refused with `InvalidOwnerName` before it is read, as discovery refuses it, rather than reported current.
+Reads `schema` from raw JSON (`schema_of`) before full adapter parsing. If that value cannot select the current schema, migration checks for duplicate keys before reporting `UnknownSchema` or `UnreadableSchema`. It validates schema 1 lockfiles and returns an empty `WritePlan` with `SchemaReport`. An owner lockfile whose name breaks `model::is_owner_name` is refused with `InvalidOwnerLockfileName` before it is read.
 
 ## Interactive review rules (`review`)
 
@@ -136,7 +139,7 @@ Reads `schema` from raw JSON (`schema_of`) before full adapter parsing so future
 | `crates/core/src/review/undo.rs` | Taking an answer back: `Restore::capture` keeps each written file's contents before and after, `Restore::then` joins the writes of an answer given to several documents and marks files changed in between as interleaved, and `Restore::plan` builds the restoring `WritePlan`, refusing (`Unrestorable::Changed`) a file that is no longer as the answer left it, that the answer created, or that has no canonical oid. |
 
 - **What the frontend keeps.** Facts as people read them, the reasons shown when a document returns, the confirmation of an answer given to every document (`Batch`), the closing summary, and applying plans (including mapping `ApplyError::Stale` to a refusal) stay in the CLI.
-- **The two bulk re-checks.** Before each write of an answer given to several documents, the line mode records a document only while it is still in the queue (`queue`), and the full screen only while it still takes the answer (`takes`). Both rules live here; each mode calls its own.
+- **Bulk eligibility checks.** Before each write of an answer given to several documents, the line mode records a document only while it is still in the queue (`queue`), and the full screen only while it still takes the answer (`takes`). Each mode uses its own rule again in the pre-commit validator. A due-only approval also requires the item to remain due.
 
 ## Design rationale
 

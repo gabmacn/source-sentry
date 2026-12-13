@@ -17,7 +17,7 @@ use source_sentry_core::model::{DocumentId, Outcome};
 pub(super) use self::boxes::{Kept, Listed, Mode, Open, Overlay, Past};
 pub(super) use self::picks::Picks;
 pub(super) use self::shown::Shown;
-use self::shown::{declaration, reports, text};
+use self::shown::reports;
 pub(super) use self::sidebar::Sidebar;
 use super::super::changes::Row;
 use super::super::session::Session;
@@ -497,7 +497,12 @@ impl<'a> App<'a> {
 			{
 				Some("Comparing…")
 			}
-			(Some(Overlay::All(..) | Overlay::Picked(..)), Key::Char('y' | 'Y'))
+			(
+				Some(
+					Overlay::All(..) | Overlay::Picked(..) | Overlay::DocumentChanged(..),
+				),
+				Key::Char('y' | 'Y'),
+			)
 			| (Some(Overlay::All(..)), Key::Char('i' | 'I')) => Some("Recording…"),
 			(Some(Overlay::Contexts(_)), Key::Enter) => Some("Evaluating…"),
 			(Some(Overlay::Log(_)), Key::Char('u' | 'U')) => Some("Taking back…"),
@@ -544,9 +549,9 @@ impl<'a> App<'a> {
 	/// an earlier one stays loaded while this one finds the same evidence
 	/// for it, so that everything its pane shows and an answer would record
 	/// is unchanged: its sources and what they were attested at, its facts,
-	/// its declaration with each source's review, and its own text, which no
-	/// evaluation reads, so it is read again. A caller drops what was written
-	/// or edited beforehand.
+	/// its declaration and placement, and its own text, which no evaluation
+	/// reads, so it is read again. A caller drops what was written or edited
+	/// beforehand.
 	fn rebuild(&mut self) -> Result<(), Failure> {
 		self.sidebar.open = self.session.pending()?;
 		let workspace = self.session.workspace;
@@ -565,8 +570,8 @@ impl<'a> App<'a> {
 				(Some(_), None) | (None, Some(_)) => false,
 			};
 			evaluated
-				&& shown.record.as_ref() == declaration(state, id)
-				&& shown.text == text(workspace, id)
+				&& shown.declaration_is_current(state)
+				&& shown.text_is_current(workspace)
 		});
 		let mut listed: BTreeSet<&Id> = self.sidebar.open.iter().collect();
 		let mut others = Vec::new();
@@ -611,7 +616,7 @@ impl<'a> App<'a> {
 	/// returns to the sidebar. Every way of changing the document on display
 	/// comes here, and a held answer belongs to the document it was given
 	/// for, so it is withdrawn when another document, or another reading of
-	/// it, takes its place.
+	/// it, takes its place, or when its picked sources are cleared.
 	fn load(&mut self, cursor: Cursor) {
 		self.sidebar.cursor = cursor;
 		self.set_focus(Focus::Sidebar);
@@ -620,13 +625,14 @@ impl<'a> App<'a> {
 		}
 		self.file = 0;
 		self.scroll = (0, 0);
+		let had_picked_sources = !self.picks.sources.is_empty();
 		self.picks.sources.clear();
 		let shown = self.sidebar.current().cloned().map(|id| self.cached(&id));
 		let same = match (&self.shown, &shown) {
 			(Some(before), Some(now)) => Rc::ptr_eq(before, now),
 			(before, now) => before.is_none() && now.is_none(),
 		};
-		if !same {
+		if !same || had_picked_sources {
 			self.withdraw();
 		}
 		self.shown = shown;
@@ -645,7 +651,7 @@ impl<'a> App<'a> {
 	/// sidebar, until the reviewer acts while it is shown.
 	fn see_shown(&mut self) {
 		if let Some(shown) = &self.shown
-			&& let Some(compared) = shown.diff()
+			&& let Some(compared) = shown.comparison()
 		{
 			self.session.see(&shown.id, compared);
 		}

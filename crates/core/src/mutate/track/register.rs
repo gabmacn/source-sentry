@@ -17,7 +17,7 @@ use super::{
 };
 use crate::adapters::Adapter;
 use crate::claims::{Claim, Inventory, Location, ResolvedSource};
-use crate::config::ConfigSet;
+use crate::config::{ConfigSet, RootStatus};
 use crate::model::{DocumentId, RepoPath, SourceDecl};
 use crate::ports::Snapshot;
 
@@ -208,41 +208,54 @@ fn names(target: &Target, placement: &Placement) -> bool {
 /// [`MutateError::RoundTrip`] when discovery does not find the declaration
 /// where it was planned.
 pub(in crate::mutate) fn confirm(
+	before: &ConfigSet,
 	after: &Inventory,
 	pending: Pending,
 ) -> Result<Registered, MutateError> {
 	let claim = rediscovered(after, &pending.placed, &pending.declared_in)?;
+	let mut paths = Vec::new();
 	let mut matches = Vec::new();
 	for source in &claim.sources {
-		if let ResolvedSource::Pattern(pattern) = source {
-			let found: Vec<RepoPath> =
-				pattern.matches.iter().flatten().cloned().collect();
-			let declared = declared(claim, pattern.index);
+		match source {
+			ResolvedSource::Path(path) => paths.push(path.path.clone()),
+			ResolvedSource::Pattern(pattern) => {
+				let found: Vec<RepoPath> =
+					pattern.matches.iter().flatten().cloned().collect();
+				let declared = declared(claim, pattern.index);
 
-			// Not redundant with the check while planning. That check sees
-			// only the requested patterns, not those inherited from a
-			// predecessor, and verification refuses only fatal diagnostics,
-			// while a pattern that matches nothing is a warning.
-			if found.is_empty() && pending.new_patterns.contains(&declared) {
-				return Err(MutateError::EmptyPattern {
-					document: pending.placed.document(),
+				// Not redundant with the check while planning. That check sees
+				// only the requested patterns, not those inherited from a
+				// predecessor, and verification refuses only fatal diagnostics,
+				// while a pattern that matches nothing is a warning.
+				if found.is_empty() && pending.new_patterns.contains(&declared) {
+					return Err(MutateError::EmptyPattern {
+						document: pending.placed.document(),
+						pattern: declared,
+					});
+				}
+				matches.push(PatternMatches {
 					pattern: declared,
+					matches: found,
 				});
 			}
-			matches.push(PatternMatches {
-				pattern: declared,
-				matches: found,
-			});
 		}
 	}
+	let placement = pending.placed.placement();
+	let creates_root = pending.created
+		&& matches!(&placement, Placement::Lockfile { directory } if matches!(
+			before.root_status(directory), RootStatus::NotRoot | RootStatus::DirectoryConfig
+		));
+
 	Ok(Registered {
 		inherited: pending.inherited,
 		document: pending.placed.document(),
-		placement: pending.placed.placement(),
+		placement,
 		declared_in: pending.declared_in,
 		created: pending.created,
+		creates_root,
 		extended: pending.extended,
 		declaration: claim.declaration.clone(),
+		paths,
 		matches,
 	})
 }

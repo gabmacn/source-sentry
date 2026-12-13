@@ -181,8 +181,9 @@ while the required continue gate passes. Its `production` context goes
 further, and blocks a deploy while `docs/privacy.md` does not match
 `src/storage.py`. [`recipes/`](recipes/README.md) explains both.
 
-`source-sentry review` walks through every pending document on a terminal,
-showing each diff and recording each review in turn.
+`source-sentry review` shows the changes for pending documents and records
+reviews interactively. The full screen marks documents that are not due yet.
+Line mode offers them when you pass `--all` or name them explicitly.
 
 ## Using
 

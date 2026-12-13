@@ -18,7 +18,7 @@
 //! 5. **Facts.** It gives each claim its facts and next deadline, propagates
 //!    `upstream-stale`, marks `awaiting-seal`, evaluates series cadences and
 //!    lists unclaimed files.
-//! 6. **Judgement.** It judges every subject under the context, and records
+//! 6. **Judgement.** It judges every evaluable subject under the context, and records
 //!    every outcome and every fatal diagnostic in the summary.
 
 mod clocks;
@@ -41,9 +41,10 @@ use jiff::Timestamp;
 
 pub use self::model::{
 	AppliedContext, AppliedRule, CompletionState, DocumentState, DocumentSubject,
-	Evaluation, Gates, LiveDocument, MemberCompletion, RecordCheck, RecordState,
-	RereadBase, RereadClock, RuleOrigin, SeriesCadence, SeriesKey, SeriesSubject,
-	SourceReport, SourceState, StartedClock, Subject, SubjectKind, Timing,
+	Evaluation, Gates, HistoricalSourcePath, LiveDocument, MemberCompletion,
+	RecordCheck, RecordState, RereadBase, RereadClock, RuleOrigin, SeriesCadence,
+	SeriesKey, SeriesSubject, SourceReport, SourceState, StartedClock, Subject,
+	SubjectKind, Timing,
 };
 use self::{
 	clocks::Requests,
@@ -159,7 +160,6 @@ fn check_within<S: Snapshot, H: History>(
 		at,
 		diagnostics: &mut diagnostics,
 		awaiting: &awaiting_seal,
-		rereads: coverage.rereads(),
 	};
 	let mut subjects: Vec<Subject> = documents
 		.into_iter()
@@ -203,6 +203,7 @@ fn check_within<S: Snapshot, H: History>(
 		context: applied,
 		subjects,
 		cited: Vec::new(),
+		dependencies: inventory.dependencies.clone(),
 		diagnostics,
 		summary,
 	})
@@ -390,6 +391,7 @@ pub fn unloadable(
 		context: None,
 		subjects: Vec::new(),
 		cited: Vec::new(),
+		dependencies: Vec::new(),
 		diagnostics,
 		summary,
 	}
@@ -443,22 +445,14 @@ fn judge_all(
 	summary
 }
 
-/// Whether a subject is judged: every subject except a record whose seal is
-/// broken, whose file is missing or which cannot be hashed, for which an
-/// error stands in.
+/// Whether a subject can be judged. A document with an unavailable source
+/// or an invalid seal has a diagnostic in place of a judgement.
 fn is_judged(subject: &Subject) -> bool {
-	!matches!(
-		&subject.kind,
-		SubjectKind::Document(DocumentSubject {
-			state: DocumentState::Record(RecordCheck {
-				state: RecordState::Broken { .. }
-					| RecordState::Missing
-					| RecordState::Unhashable,
-				..
-			}),
-			..
-		})
-	)
+	match subject.document().map(|document| &document.state) {
+		Some(DocumentState::Live(live)) => !live.has_unavailable_sources(),
+		Some(DocumentState::Record(record)) => record.state == RecordState::Intact,
+		None => true,
+	}
 }
 
 /// Adds `awaiting-seal` to every unsealed claim of each of `members`. An
@@ -474,11 +468,13 @@ fn mark_awaiting_seal(
 		.collect();
 	for subject in subjects {
 		if let SubjectKind::Document(document) = &mut subject.kind
-			&& matches!(document.state, DocumentState::Live(_))
+			&& let DocumentState::Live(live) = &document.state
 			&& members.contains(&document.document)
 		{
 			document.awaiting_seal = Some(key.clone());
-			subject.facts.insert(Fact::AwaitingSeal);
+			if !live.has_unavailable_sources() {
+				subject.facts.insert(Fact::AwaitingSeal);
+			}
 		}
 	}
 }

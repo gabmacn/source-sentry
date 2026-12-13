@@ -424,8 +424,28 @@ fn validate_fields(
 	if !declaration.renamed.is_empty() && matches!(scope, Scope::Remote(_)) {
 		return Err(not_allowed("renamed", "remote documents cannot be renamed"));
 	}
-	for (index, rename) in declaration.renamed.iter().enumerate() {
-		let field = at.key("renamed").index(index).key("from");
+	validate_renames(&declaration.renamed, scope, &at.key("renamed"))?;
+
+	if let Some(index) = declaration
+		.owners
+		.iter()
+		.position(|owner| owner.trim().is_empty())
+	{
+		return Err(DeclarationError::BlankOwner {
+			at: at.key("owners").index(index).into_string(),
+		});
+	}
+	Ok(())
+}
+
+/// Checks each former path in a live or retired document's rename list.
+fn validate_renames(
+	renamed: &[Rename],
+	scope: Scope<'_>,
+	at: &FieldPath,
+) -> Result<(), DeclarationError> {
+	for (index, rename) in renamed.iter().enumerate() {
+		let field = at.index(index).key("from");
 		let invalid = |reason| DeclarationError::InvalidRename {
 			at: field.to_string(),
 			reason,
@@ -450,15 +470,6 @@ fn validate_fields(
 				"a former document path cannot name a Source Sentry lockfile",
 			));
 		}
-	}
-	if let Some(index) = declaration
-		.owners
-		.iter()
-		.position(|owner| owner.trim().is_empty())
-	{
-		return Err(DeclarationError::BlankOwner {
-			at: at.key("owners").index(index).into_string(),
-		});
 	}
 	Ok(())
 }
@@ -515,8 +526,8 @@ fn validate_sources<S: Borrow<SourceDecl>>(
 	Ok(checked)
 }
 
-/// Checks that a tombstone may appear where `scope` says: a remote document's
-/// tombstone carries no seal. `at` is the path of the tombstone itself.
+/// Checks a tombstone's site restrictions and former paths. `at` is the path
+/// of the tombstone itself.
 pub(super) fn validate_retired(
 	retired: &Retired,
 	scope: Scope<'_>,
@@ -535,6 +546,17 @@ pub(super) fn validate_retired(
 			site: Site::RemoteLockfile,
 			reason: "remote documents cannot be part of a series",
 		});
+	}
+	if let Some(renamed) = &retired.renamed {
+		let field = at.key("renamed");
+		if matches!(scope, Scope::Remote(_)) {
+			return Err(DeclarationError::NotAllowed {
+				at: field.into_string(),
+				site: Site::RemoteLockfile,
+				reason: "remote documents cannot be renamed",
+			});
+		}
+		validate_renames(renamed, scope, &field)?;
 	}
 	Ok(())
 }

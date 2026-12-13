@@ -1,10 +1,11 @@
 //! Documents used as sources of other documents, and cycles among them.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
 	Claim, Dependency, Diagnostic, DiagnosticKind, Location, Mode, ResolvedSource,
 };
+use crate::graph::{components, cycle_starting_with};
 use crate::model::{DocumentId, RepoPath};
 
 /// How a local document is claimed, as far as its use as a source matters.
@@ -27,6 +28,17 @@ pub(crate) fn dependencies(
 	claims: &[Claim],
 	diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Dependency> {
+	let edges = dependency_edges(claims, diagnostics);
+	report_cycles(claims, &edges, None, diagnostics);
+	edges.into_iter().collect()
+}
+
+/// Finds dependency edges and reports on-file sources. Cycle checks can use
+/// the edges directly to compare two snapshots.
+pub(crate) fn dependency_edges(
+	claims: &[Claim],
+	diagnostics: &mut Vec<Diagnostic>,
+) -> BTreeSet<Dependency> {
 	let mut tracking: BTreeMap<&RepoPath, Tracking> = BTreeMap::new();
 	for claim in claims {
 		let DocumentId::Local(path) = &claim.document else {
@@ -72,8 +84,7 @@ pub(crate) fn dependencies(
 			}
 		}
 	}
-	report_cycles(claims, &edges, diagnostics);
-	edges.into_iter().collect()
+	edges
 }
 
 /// The paths a source names now: its path, or its pattern's matches.
@@ -110,18 +121,27 @@ fn on_file_source(
 	.about(DocumentId::Local(upstream.clone()))
 }
 
-/// Reports one cycle for each group of documents that depend on each other,
-/// and says so when the group holds other cycles too.
-fn report_cycles(
+/// Reports one cycle for each mutually dependent group. When `before` is
+/// supplied, reports only cycles that use a new edge and shows that edge
+/// in the witness.
+pub(crate) fn report_cycles(
 	claims: &[Claim],
 	edges: &BTreeSet<Dependency>,
+	before: Option<&BTreeSet<Dependency>>,
 	diagnostics: &mut Vec<Diagnostic>,
 ) {
 	let graph = Graph::new(edges);
+	let new_edges = before.map(|before| {
+		edges
+			.difference(before)
+			.map(|edge| (&edge.dependent, &edge.upstream))
+			.collect()
+	});
 	for Cycle {
 		documents: cycle,
+		members,
 		more,
-	} in graph.cycles()
+	} in graph.cycles(new_edges.as_ref())
 	{
 		let Some(first) = cycle.first() else {
 			continue;
@@ -136,7 +156,11 @@ fn report_cycles(
 		let Some(first_location) = location(first) else {
 			continue;
 		};
-		let related = cycle.iter().skip(1).filter_map(location).collect();
+		let related = members
+			.iter()
+			.filter(|member| *member != first)
+			.filter_map(location)
+			.collect();
 		let names: Vec<String> = cycle
 			.iter()
 			.map(|document| format!("`{document}`"))
@@ -163,9 +187,10 @@ fn report_cycles(
 /// One cycle of a group of documents that depend on each other.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Cycle {
-	/// The cycle's documents, starting at the group's smallest document,
-	/// which is listed once.
+	/// The witness's documents, without repeating the starting document.
 	documents: Vec<DocumentId>,
+	/// Every document in the strongly connected component.
+	members: Vec<DocumentId>,
 	/// Whether the group holds more dependencies than the cycle uses, so
 	/// that at least one other cycle runs through it.
 	more: bool,
@@ -213,24 +238,31 @@ impl Graph {
 	}
 
 	/// One cycle through each strongly connected component of two or more
-	/// documents, starting and ending at its smallest document, which is
-	/// listed once. Found with Kosaraju's algorithm, iteratively, so that a
+	/// documents, starting at the smallest document or with a new edge
+	/// when requested. Found with Kosaraju's algorithm, iteratively, so a
 	/// long chain of documents cannot overflow the stack.
 	///
 	/// A component whose only cycle is the one found has as many edges
 	/// among its members as the cycle has documents; any further edge closes
 	/// another cycle.
-	fn cycles(&self) -> Vec<Cycle> {
+	fn cycles(
+		&self,
+		new_edges: Option<&BTreeSet<(&DocumentId, &RepoPath)>>,
+	) -> Vec<Cycle> {
 		let mut cycles = Vec::new();
-		for component in self.components() {
+		for component in components(&self.successors, &self.predecessors) {
 			if component.len() < 2 {
 				continue;
 			}
 			let members: BTreeSet<usize> = component.iter().copied().collect();
-			let Some(&start) = members.first() else {
+			let Some((start, steps)) = self.cycle_start(&members, new_edges) else {
 				continue;
 			};
-			let cycle = self.cycle_through(start, &members);
+			let Some(cycle) =
+				cycle_starting_with(&self.successors, start, steps, &members)
+			else {
+				continue;
+			};
 			let edges: usize = members
 				.iter()
 				.map(|&node| {
@@ -246,89 +278,37 @@ impl Graph {
 					.into_iter()
 					.map(|node| self.documents[node].clone())
 					.collect(),
+				members: members
+					.into_iter()
+					.map(|node| self.documents[node].clone())
+					.collect(),
 			});
 		}
 		cycles.sort();
 		cycles
 	}
 
-	/// The strongly connected components.
-	fn components(&self) -> Vec<Vec<usize>> {
-		let count = self.documents.len();
-		let mut visited = vec![false; count];
-		let mut order = Vec::with_capacity(count);
-		for start in 0..count {
-			if visited[start] {
-				continue;
-			}
-			visited[start] = true;
-			let mut stack = vec![(start, 0)];
-			while let Some(top) = stack.last_mut() {
-				let node = top.0;
-				if let Some(&next) = self.successors[node].get(top.1) {
-					top.1 += 1;
-					if !visited[next] {
-						visited[next] = true;
-						stack.push((next, 0));
-					}
-				} else {
-					order.push(node);
-					stack.pop();
-				}
-			}
-		}
-		let mut assigned = vec![false; count];
-		let mut components = Vec::new();
-		for &start in order.iter().rev() {
-			if assigned[start] {
-				continue;
-			}
-			assigned[start] = true;
-			let mut component = Vec::new();
-			let mut stack = vec![start];
-			while let Some(node) = stack.pop() {
-				component.push(node);
-				for &previous in &self.predecessors[node] {
-					if !assigned[previous] {
-						assigned[previous] = true;
-						stack.push(previous);
-					}
-				}
-			}
-			components.push(component);
-		}
-		components
-	}
-
-	/// A shortest cycle from `start` back to itself within `members`, a
-	/// strongly connected component, without repeating `start` at the end.
-	fn cycle_through(
+	/// The start of a witness and the first edge it may take. A new cycle
+	/// exists exactly when a new edge has both ends in the same component.
+	fn cycle_start(
 		&self,
-		start: usize,
 		members: &BTreeSet<usize>,
-	) -> Vec<usize> {
-		let mut parents: BTreeMap<usize, usize> = BTreeMap::new();
-		let mut queue = VecDeque::from([start]);
-		while let Some(node) = queue.pop_front() {
-			for &next in &self.successors[node] {
-				if next == start {
-					let mut cycle = vec![node];
-					let mut current = node;
-					while let Some(&parent) = parents.get(&current) {
-						cycle.push(parent);
-						current = parent;
-					}
-					cycle.reverse();
-					return cycle;
-				}
-				if members.contains(&next) && !parents.contains_key(&next) {
-					parents.insert(next, node);
-					queue.push_back(next);
+		new_edges: Option<&BTreeSet<(&DocumentId, &RepoPath)>>,
+	) -> Option<(usize, &[usize])> {
+		let Some(new_edges) = new_edges else {
+			let &start = members.first()?;
+			return Some((start, &self.successors[start]));
+		};
+		for &start in members {
+			for next in &self.successors[start] {
+				if members.contains(next)
+					&& let DocumentId::Local(path) = &self.documents[*next]
+					&& new_edges.contains(&(&self.documents[start], path))
+				{
+					return Some((start, std::slice::from_ref(next)));
 				}
 			}
 		}
-		// Unreachable for a strongly connected component; listing its members
-		// still names every document involved.
-		members.iter().copied().collect()
+		None
 	}
 }

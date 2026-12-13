@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 
-use super::history::{Query, drifts, starts};
+use super::history::{Query, SourceDrift, drifts, starts};
 use super::model::{StartedClock, Timing};
 use super::scopes::schedule_diagnostic;
 use crate::claims::{Claim, Diagnostic, DiagnosticKind, Location};
@@ -27,7 +27,7 @@ use crate::ports::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Slot {
 	/// The answer to a drift question.
-	Drift(usize),
+	Drift { position: usize, obligation: usize },
 	/// The answer to a new obligation or completion question.
 	Start(usize),
 }
@@ -36,46 +36,57 @@ pub(super) enum Slot {
 #[derive(Debug, Default)]
 pub(super) struct Requests {
 	drift: Vec<SourceQuery>,
-	/// For each drift question, the query that reads its source's
-	/// declaration when the source is a renamed or a retired document.
-	lineages: Vec<Option<Query>>,
+	/// An obligation slot for each drift question. Its predicate supplies
+	/// the lineage and, for narrowed patterns, the membership to date.
+	drift_obligations: Vec<usize>,
 	/// Each drift question's position, by path and attested oid. The current
 	/// state follows from the path, which the snapshot either has or lacks,
 	/// and so does the lineage, which the evaluated inventory gives the path.
 	drift_positions: BTreeMap<(RepoPath, ObjectId), usize>,
-	starts: Vec<Query>,
+	starts: Vec<(Query, Option<usize>)>,
 }
 
 impl Requests {
 	/// Asks when the source at `path`, attested at `attested` and now at
-	/// `current`, or absent when `current` is `None`, drifted. `lineage`
-	/// reads the source's declaration when it is a renamed or a retired
-	/// document, whose earlier paths the search then follows.
+	/// `current`, or absent when `current` is `None`, drifted. The
+	/// obligation supplies any rename lineage and limits the start of
+	/// dated drift to the lifetime of the obligation.
 	pub(super) fn drift(
 		&mut self,
 		path: &RepoPath,
 		attested: &ObjectId,
 		current: Option<&ObjectId>,
-		lineage: Option<Query>,
+		obligation: Query,
 	) -> Slot {
-		let key = (path.clone(), attested.clone());
-		if let Some(&position) = self.drift_positions.get(&key) {
-			return Slot::Drift(position);
+		let slot = self.starts.len();
+		let mut new_drift = || {
+			let position = self.drift.len();
+			self.drift.push(SourceQuery {
+				path: path.clone(),
+				attested: attested.clone(),
+				current: current.cloned(),
+			});
+			self.drift_obligations.push(slot);
+			position
+		};
+		let position = if obligation.condition.is_excluded_member() {
+			// A separate citation can still match this path and must date
+			// actual file edits independently of the pattern exclusion.
+			new_drift()
+		} else {
+			let key = (path.clone(), attested.clone());
+			*self.drift_positions.entry(key).or_insert_with(new_drift)
+		};
+		self.starts.push((obligation, Some(position)));
+		Slot::Drift {
+			position,
+			obligation: slot,
 		}
-		self.drift.push(SourceQuery {
-			path: path.clone(),
-			attested: attested.clone(),
-			current: current.cloned(),
-		});
-		self.lineages.push(lineage);
-		let position = self.drift.len() - 1;
-		self.drift_positions.insert(key, position);
-		Slot::Drift(position)
 	}
 
 	/// Asks when `query`'s condition started to hold.
 	pub(super) fn start(&mut self, query: Query) -> Slot {
-		self.starts.push(query);
+		self.starts.push((query, None));
 		Slot::Start(self.starts.len() - 1)
 	}
 
@@ -91,29 +102,61 @@ impl Requests {
 		revision: &Revision,
 		at: Timestamp,
 	) -> Result<Answers, BackendError> {
-		let answers = Answers {
-			drift: drifts(history, revision, at, &self.drift, &self.lineages)?,
-			starts: starts(history, revision, at, &self.starts)?,
-		};
+		let drift = drifts(
+			history,
+			revision,
+			at,
+			&self.drift,
+			self
+				.drift_obligations
+				.iter()
+				.map(|&slot| self.starts.get(slot).map(|(query, _)| query)),
+		)?;
+		let questions: Vec<_> = self
+			.starts
+			.iter()
+			.enumerate()
+			.filter_map(|(slot, (query, position))| {
+				let cutoff = match position {
+					None => None,
+					Some(position) => match drift.get(*position) {
+						Some(SourceDrift {
+							timing: Ok(Drift::Started(start)),
+							..
+						}) => Some(&start.commit),
+						_ => return None,
+					},
+				};
+				Some((slot, query, cutoff))
+			})
+			.collect();
+		let searched = starts(
+			history,
+			revision,
+			at,
+			questions.iter().map(|&(_, query, cutoff)| (query, cutoff)),
+		)?;
 		// Both functions promise one answer per question; this keeps a broken
 		// promise from surfacing later as a missing answer.
-		if answers.drift.len() != self.drift.len()
-			|| answers.starts.len() != self.starts.len()
-		{
+		if drift.len() != self.drift.len() || searched.len() != questions.len() {
 			return Err(BackendError::new(
 				BackendErrorKind::Git,
 				"the history walk answered a different number of clock questions \
 				 than were asked",
 			));
 		}
-		Ok(answers)
+		let mut starts = vec![Ok(ObligationStart::NotStarted); self.starts.len()];
+		for ((slot, _, _), outcome) in questions.into_iter().zip(searched) {
+			starts[slot] = outcome;
+		}
+		Ok(Answers { drift, starts })
 	}
 }
 
 /// Every question's answer.
 #[derive(Debug, Default)]
 pub(super) struct Answers {
-	drift: Vec<Result<Drift, ClockError>>,
+	drift: Vec<SourceDrift>,
 	starts: Vec<Result<ObligationStart, ClockError>>,
 }
 
@@ -133,6 +176,19 @@ pub(super) enum Answer<'a> {
 }
 
 impl Answers {
+	/// Paths the drift clock followed for a renamed source.
+	pub(super) fn source_history(
+		&self,
+		slot: Slot,
+	) -> &[super::HistoricalSourcePath] {
+		match slot {
+			Slot::Drift { position, .. } => {
+				self.drift.get(position).map_or(&[], |source| &source.paths)
+			}
+			Slot::Start(_) => &[],
+		}
+	}
+
 	/// The answer in `slot`, which must come from the [`Requests`] that
 	/// produced these answers.
 	pub(super) fn get(&self, slot: Slot) -> Answer<'_> {
@@ -142,14 +198,18 @@ impl Answers {
 			          answered, and it checks that each question has its answer"
 		)]
 		match slot {
-			Slot::Drift(position) => {
+			Slot::Drift {
+				position,
+				obligation,
+			} => {
 				match self
 					.drift
 					.get(position)
+					.map(|source| &source.timing)
 					.expect("a drift answer per question")
 				{
 					Ok(Drift::Fresh) => Answer::Fresh,
-					Ok(Drift::Started(start)) => Answer::Started(start),
+					Ok(Drift::Started(_)) => self.get(Slot::Start(obligation)),
 					Ok(Drift::NotStarted) => Answer::NotStarted,
 					Ok(Drift::TimingUnknown) => Answer::Unknown,
 					Err(error) => Answer::Failed(error),

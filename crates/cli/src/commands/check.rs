@@ -3,20 +3,19 @@
 use std::fmt::Write as _;
 
 use source_sentry_core::claims::{
-	Diagnostic, DiagnosticKind, Outside, discover, outside_the_index,
+	Diagnostic, DiagnosticKind, Outside, discover,
+	outside_the_index_with_declarations,
 };
 use source_sentry_core::config::{ConfigSet, LoadError};
 use source_sentry_core::evaluate::{
-	Evaluation, Subject, SubjectKind, check, unloadable,
+	Evaluation, SubjectKind, check, unloadable,
 };
 use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
 use source_sentry_core::policy::{ErrorKind, Threshold};
-use source_sentry_core::ports::Snapshot;
+use source_sentry_core::ports::{BackendErrorKind, Snapshot};
 use source_sentry_core::report::{CheckReport, to_project_json};
-use source_sentry_git::GitRepository;
 
 use crate::cli::{CheckArgs, EvaluationArgs, Format};
-use crate::commands::valid_contexts;
 use crate::describe;
 use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
@@ -35,9 +34,13 @@ pub(super) fn run(
 	printer: Printer,
 ) -> Result<u8, Failure> {
 	// A JSON report is written even when the configs cannot load.
-	let report_invalid = args.format == Format::Json;
+	let invalid = if args.format == Format::Json {
+		InvalidConfig::JsonReport
+	} else {
+		InvalidConfig::HumanReport
+	};
 	let (evaluation, configs) =
-		evaluate_with_configs(workspace, &args.evaluation, report_invalid)?;
+		evaluate_with_configs(workspace, &args.evaluation, invalid)?;
 	let threshold = Threshold::from(args.fail_on);
 	match args.format {
 		Format::Json => {
@@ -69,7 +72,9 @@ pub(super) fn run(
 						.repository
 						.untracked_files()
 						.map_err(|error| Failure::backend_in(workspace, &error))?;
-					outside_the_index(&untracked, configs)
+					outside_the_index_with_declarations(&untracked, configs, |path| {
+						workspace.repository.read_working_file(path).ok().flatten()
+					})
 				}
 				_ => Vec::new(),
 			};
@@ -95,44 +100,22 @@ pub(super) fn run(
 	Ok(evaluation.exit_code(threshold).code())
 }
 
-/// Evaluates `snapshot`, the one that `args` selects, at `--at` or now,
-/// under `--context`, for a command that is not a gate: an invalid context
-/// stops it, as any other configuration error does.
-///
-/// # Errors
-///
-/// Exit 3 when the configs cannot load or a context is invalid, and 4 when
-/// the snapshot cannot be read.
-pub(super) fn evaluate_in<S: Snapshot>(
-	workspace: &Workspace,
-	snapshot: &S,
-	args: &EvaluationArgs,
-) -> Result<Evaluation, Failure> {
-	let at = args.at.unwrap_or_else(super::now);
-
-	let (evaluation, configs) = evaluate_snapshot(
-		workspace,
-		snapshot,
-		&workspace.repository,
-		at,
-		&args.context,
-		false,
-	)?;
-
-	if let Some(configs) = &configs {
-		valid_contexts(workspace, configs)?;
-	}
-	Ok(evaluation)
+/// How the command presents configuration errors.
+#[derive(Clone, Copy)]
+enum InvalidConfig {
+	/// Include load errors in the JSON report.
+	JsonReport,
+	/// Print load errors directly. Evaluate what can be reported independently
+	/// of an invalid time zone.
+	HumanReport,
 }
 
-/// Evaluates the snapshot that `args` selects, as [`evaluate_in`] does, also
-/// returning the configs it loaded. With
-/// `report_invalid`, configs that cannot load give an evaluation that
-/// reports their errors (exit 3), and no configs, instead of a failure.
+/// Evaluates the snapshot that `args` selects, also returning any configs
+/// it loaded.
 fn evaluate_with_configs(
 	workspace: &Workspace,
 	args: &EvaluationArgs,
-	report_invalid: bool,
+	invalid: InvalidConfig,
 ) -> Result<(Evaluation, Option<ConfigSet>), Failure> {
 	let at = args.at.unwrap_or_else(super::now);
 	let repository = &workspace.repository;
@@ -140,40 +123,28 @@ fn evaluate_with_configs(
 		let snapshot = repository
 			.commit_snapshot(revision)
 			.map_err(|error| Failure::backend_in(workspace, &error))?;
-		evaluate_snapshot(
-			workspace,
-			&snapshot,
-			repository,
-			at,
-			&args.context,
-			report_invalid,
-		)
+		evaluate_snapshot(workspace, &snapshot, at, &args.context, invalid)
 	} else {
 		let snapshot = repository
 			.working_tree_snapshot()
 			.map_err(|error| Failure::backend_in(workspace, &error))?;
-		evaluate_snapshot(
-			workspace,
-			&snapshot,
-			repository,
-			at,
-			&args.context,
-			report_invalid,
-		)
+		evaluate_snapshot(workspace, &snapshot, at, &args.context, invalid)
 	}
 }
 
 fn evaluate_snapshot<S: Snapshot>(
 	workspace: &Workspace,
 	snapshot: &S,
-	repository: &GitRepository,
 	at: jiff::Timestamp,
 	context: &str,
-	report_invalid: bool,
+	invalid: InvalidConfig,
 ) -> Result<(Evaluation, Option<ConfigSet>), Failure> {
-	let configs = match ConfigSet::load_project(snapshot, &workspace.scope) {
+	let loaded = ConfigSet::load_for_check(snapshot, &workspace.scope);
+	let configs = match loaded {
 		Ok(configs) => configs,
-		Err(LoadError::Invalid(errors)) if report_invalid => {
+		Err(LoadError::Invalid(errors))
+			if matches!(invalid, InvalidConfig::JsonReport) =>
+		{
 			let mut evaluation = unloadable(snapshot.revision(), at, &errors);
 			evaluation.projects = source_sentry_core::config::project_roots(
 				&snapshot
@@ -188,19 +159,46 @@ fn evaluate_snapshot<S: Snapshot>(
 		}
 		Err(error) => return Err(Failure::load(workspace, &error)),
 	};
-	let inventory = discover(snapshot, &configs)
+	let evaluation = evaluate_loaded(workspace, snapshot, &configs, at, context)?;
+	Ok((evaluation, Some(configs)))
+}
+
+/// Evaluates the loaded project under `context`, with discovery hints for
+/// the CLI. The caller decides how to present configuration errors.
+///
+/// # Errors
+///
+/// Exit 4 when the inventory or evaluation cannot be read.
+pub(super) fn evaluate_loaded<S: Snapshot>(
+	workspace: &Workspace,
+	snapshot: &S,
+	configs: &ConfigSet,
+	at: jiff::Timestamp,
+	context: &str,
+) -> Result<Evaluation, Failure> {
+	let inventory = discover(snapshot, configs)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let mut evaluation = check(
 		snapshot,
-		repository,
-		&configs,
+		&workspace.repository,
+		configs,
 		&inventory,
 		at,
 		Some(context),
 	)
-	.map_err(|error| Failure::backend_in(workspace, &error))?;
-	add_hints(workspace, &configs, &mut evaluation);
-	Ok((evaluation, Some(configs)))
+	.map_err(|error| {
+		let mut failure = Failure::backend_in(workspace, &error);
+		if error.kind == BackendErrorKind::MissingObject {
+			failure.message.push_str(concat!(
+				". Fetch the full history with `git fetch --unshallow` in a ",
+				"shallow clone, set `fetch-depth: 0` in CI, or make a fresh ",
+				"full clone; `check` never fetches",
+			));
+		}
+		failure
+	})?;
+	add_hints(workspace, configs, &mut evaluation);
+	Ok(evaluation)
 }
 
 /// The human report, as `docs/cli.md` sketches it: the header, every subject
@@ -219,11 +217,9 @@ pub(super) fn render(
 	text.push('\n');
 
 	let mut shown = vec![false; evaluation.diagnostics.len()];
-	let mut listed: Vec<(&Subject, Outcome, Vec<&Diagnostic>)> = Vec::new();
+	let mut listed = Vec::new();
 	for subject in &evaluation.subjects {
-		let Some(outcome) = subject.outcome() else {
-			continue;
-		};
+		let outcome = subject.outcome();
 		let mut own = Vec::new();
 		if let SubjectKind::Document(document) = &subject.kind {
 			for (index, diagnostic) in evaluation.diagnostics.iter().enumerate() {
@@ -235,18 +231,23 @@ pub(super) fn render(
 				}
 			}
 		}
-		if outcome != Outcome::Pass
-			|| !own.is_empty()
-			|| matches!(&subject.kind, SubjectKind::Unclaimed(file) if file.inherit_from.is_some())
+		let reread =
+			outcome.and_then(|_| describe::reread_hint(workspace, subject));
+		if !own.is_empty()
+			|| (subject.document().is_some() && subject.facts.is_empty())
+			|| outcome.is_some_and(|outcome| outcome != Outcome::Pass)
+			|| reread.is_some()
+			|| (outcome.is_some()
+				&& matches!(&subject.kind, SubjectKind::Unclaimed(file) if file.inherit_from.is_some()))
 		{
-			listed.push((subject, outcome, own));
+			listed.push((subject, outcome, own, reread));
 		}
 	}
 	// The most severe first; the evaluation's order within each outcome.
-	listed.sort_by_key(|(_, outcome, _)| std::cmp::Reverse(*outcome));
+	listed.sort_by_key(|(_, outcome, _, _)| std::cmp::Reverse(*outcome));
 	let names: Vec<String> = listed
 		.iter()
-		.map(|(subject, _, _)| describe::subject_name(workspace, subject))
+		.map(|(subject, _, _, _)| describe::subject_name(workspace, subject))
 		.collect();
 	let width = names
 		.iter()
@@ -257,15 +258,18 @@ pub(super) fn render(
 	if !listed.is_empty() {
 		text.push('\n');
 	}
-	for ((subject, outcome, own), name) in listed.iter().zip(&names) {
+	let upstreams = describe::Upstreams::new(evaluation);
+	for ((subject, outcome, own, reread), name) in listed.iter().zip(&names) {
+		let label = outcome.map_or_else(String::new, |outcome| {
+			format!("{}  ", output::outcome_label(outcome))
+		});
 		let _ = writeln!(
 			text,
-			"{}  {}  {}",
-			output::outcome_label(*outcome),
+			"{label}{}  {}",
 			output::pad(&output::bold(name), name, width),
 			describe::facts(subject, evaluation.at)
 		);
-		let details = describe::changes(workspace, evaluation, subject)
+		let details = describe::changes(workspace, &upstreams, subject)
 			.into_iter()
 			.chain(describe::deciding_rules(workspace, evaluation, subject));
 		for detail in details {
@@ -273,7 +277,7 @@ pub(super) fn render(
 		}
 		let hints = describe::inheritance_hint(workspace, subject)
 			.into_iter()
-			.chain(describe::reread_hint(workspace, subject));
+			.chain(reread.iter().cloned());
 		for hint in hints {
 			let _ = writeln!(text, "      {hint}");
 		}
@@ -429,6 +433,20 @@ fn add_hints(
 	evaluation: &mut Evaluation,
 ) {
 	for diagnostic in &mut evaluation.diagnostics {
+		if matches!(
+			diagnostic.kind,
+			DiagnosticKind::CrlfInIndex | DiagnosticKind::CrlfInUnmergedIndex
+		) {
+			let path = &diagnostic.location.file;
+			let stage = (diagnostic.kind == DiagnosticKind::CrlfInUnmergedIndex)
+				.then(|| workspace.git_stage_resolution(path));
+			diagnostic.message = Diagnostic::crlf_in_index_message(
+				&workspace.display_path(path),
+				stage.as_deref(),
+				&workspace.git_renormalize(path),
+			);
+		}
+
 		let Some(DocumentId::Local(path)) = &diagnostic.document else {
 			continue;
 		};
@@ -457,6 +475,15 @@ fn add_hints(
 				continue;
 			}
 			let from = diagnostic.location.file.parent().unwrap_or(RepoPath::ROOT);
+			// Both authority checks record the nearest lockfile when they find
+			// one. A move across projects can only use one in the destination.
+			let to = diagnostic
+				.related
+				.iter()
+				.filter_map(|location| location.file.parent())
+				.find(|directory| directory.starts_with(&project))
+				.unwrap_or(project);
+
 			diagnostic.message = format!(
 				"`{}` is declared outside its project. Run `{} track {} --from {} --to {}` to move the declaration into its project",
 				workspace.display_path(path),
@@ -468,7 +495,7 @@ fn add_hints(
 				)),
 				crate::quote::shell_word(&format!(
 					"lockfile:{}",
-					workspace.display_path(&project)
+					workspace.display_path(&to)
 				))
 			);
 		}

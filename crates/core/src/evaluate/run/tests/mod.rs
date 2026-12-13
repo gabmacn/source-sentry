@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{Evaluation, Subject, Timing, check};
 use crate::claims::{DiagnosticKind, discover};
 use crate::config::ConfigSet;
-use crate::model::{DocumentId, Fact, Outcome};
+use crate::model::{DocumentId, Fact, Outcome, RepoPath};
 use crate::policy::ExitCode;
 use crate::ports::CommitId;
 use crate::testing::{FakeHistory, FakeSnapshot, fake_oid, path};
@@ -130,7 +130,7 @@ fn evaluate(
 	at: Timestamp,
 	context: Option<&str>,
 ) -> Evaluation {
-	let configs = match ConfigSet::load(snapshot) {
+	let configs = match ConfigSet::load_for_check(snapshot, &RepoPath::ROOT) {
 		Ok(configs) => configs,
 		Err(error) => panic!("expected valid configs, got:\n{error}"),
 	};

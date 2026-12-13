@@ -9,12 +9,17 @@
 //! [`resolve_filter`] gives the deciding line with its state, or says that
 //! the reading could not tell.
 
+mod checkout;
 mod origin;
 mod wildmatch;
 
+pub(crate) use checkout::AttributeCheckout;
 pub(crate) use origin::{
 	FilterLine, OriginContext, locate_filter, resolve_filter,
 };
+
+/// Git ignores attribute lines this long or longer.
+const MAX_LINE_LENGTH: usize = 2048;
 
 use source_sentry_core::ports::{BackendError, BackendErrorKind, RepoPath};
 

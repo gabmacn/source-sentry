@@ -65,6 +65,14 @@ fn human_output_that_cannot_be_written_exits_4() {
 }
 
 #[test]
+fn help_and_version_that_cannot_be_written_exit_4() {
+	let repo = TestRepo::init();
+	for args in [&["--help"][..], &["check", "--help"], &["--version"]] {
+		assert_write_failure(&repo.run_without_reader(args));
+	}
+}
+
+#[test]
 fn output_that_is_read_keeps_the_commands_exit_code() {
 	let repo = stale_guide();
 	let run =
@@ -72,4 +80,20 @@ fn output_that_is_read_keeps_the_commands_exit_code() {
 	assert!(matches!(run.code, 1 | 2), "{}", run.stdout);
 	assert_eq!(run.json()["exit-code"], run.code, "{}", run.stdout);
 	assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn a_write_requires_its_plan_to_be_printed() {
+	let repo = TestRepo::init();
+	repo.write("docs/source-sentry.yaml", "root: true\n");
+	let index = std::fs::read(repo.path().join(".git/index")).unwrap();
+
+	let run = repo.run_without_reader(&["init", "--all", "--yes"]);
+
+	assert_write_failure(&run);
+	assert!(!repo.exists("docs/source-sentry.lock"));
+	assert_eq!(
+		std::fs::read(repo.path().join(".git/index")).unwrap(),
+		index
+	);
 }

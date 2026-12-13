@@ -1,12 +1,13 @@
 //! The boxes over the screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use source_sentry_core::model::Outcome;
 
+use super::super::super::session::Comparison;
 use super::super::super::state::{Key as Id, Named as _};
 use super::super::super::{Batch, BulkReread};
 use super::super::app::{App, Kept, Listed, Overlay, Past, Shown, Target};
@@ -135,22 +136,12 @@ pub(super) fn overlay_box(
 		Overlay::Log(said) => log_box(app, said.as_deref(), pen, area),
 		Overlay::History(past, at) => history_box(past, *at, pen, area),
 		Overlay::All(batch) => batch_box(app, batch, pen, area),
+		Overlay::BatchProblems(summary) => {
+			whole_box(app, pen, area, "Review batch", summary);
+		}
+		Overlay::DocumentChanged(id, _) => document_changed_box(app, id, pen, area),
 		Overlay::Picked(comparisons, unseen, reread) => {
-			let ask = format!(
-				"Record the {}, including {unseen} you have not seen?",
-				crate::describe::count(
-					comparisons.len(),
-					"picked document",
-					"picked documents"
-				)
-			);
-			let title = if *reread {
-				"Record the picked, each reread in full"
-			} else {
-				"Record the picked"
-			};
-			let keys = [("y", "record them all"), ("n", "go back, the default")];
-			all_box(app, comparisons, (title, &ask), None, &keys, pen, area);
+			picked_box(app, comparisons, unseen, *reread, pen, area);
 		}
 		Overlay::Reviewer(name) => {
 			let inside = frame(pen, area, 60, 8, "Reviewer");
@@ -230,6 +221,63 @@ pub(super) fn overlay_box(
 	}
 }
 
+/// The confirmation for recording an answer after the document was edited.
+fn document_changed_box(app: &App, id: &Id, pen: &mut Pen, area: Rect) {
+	let inside = frame(pen, area, 66, 8, "Document changed");
+	let name = fit_path(&id.display(app.workspace()), inside.width);
+	pen.text(inside.x, inside.y, &name, strong(), inside.width);
+	pen.text(
+		inside.x,
+		inside.y + 1,
+		"The document changed after it was shown.",
+		text(),
+		inside.width,
+	);
+	pen.text(
+		inside.x,
+		inside.y + 2,
+		"Record the answer anyway?",
+		strong(),
+		inside.width,
+	);
+	pen.keys(
+		inside.x,
+		inside.bottom() - 1,
+		&[("y", "record anyway"), ("Esc", "go back")],
+	);
+}
+
+/// The confirmation before recording the explicitly picked documents.
+fn picked_box(
+	app: &App,
+	comparisons: &[(Id, Comparison)],
+	unseen: &BTreeSet<Id>,
+	reread: bool,
+	pen: &mut Pen,
+	area: Rect,
+) {
+	let ask = format!(
+		"Record the {}, including {} you have not seen?",
+		crate::describe::count(
+			comparisons.len(),
+			"picked document",
+			"picked documents"
+		),
+		unseen.len()
+	);
+	let title = if reread {
+		"Record the picked, each reread in full"
+	} else {
+		"Record the picked"
+	};
+	let keys = [("y", "record them all"), ("n", "go back, the default")];
+	let listed: Vec<_> = comparisons
+		.iter()
+		.map(|(id, _)| (id, unseen.contains(id)))
+		.collect();
+	all_box(app, &listed, (title, &ask), None, &keys, pen, area);
+}
+
 /// The confirmation of `a`: the due documents, recorded by `y`, and those
 /// not due yet, which `i` includes.
 fn batch_box(app: &App, batch: &Batch, pen: &mut Pen, area: Rect) {
@@ -263,7 +311,12 @@ fn batch_box(app: &App, batch: &Batch, pen: &mut Pen, area: Rect) {
 			format!("Left out, as they can only be recorded as reread: {named}.")
 		}
 	});
-	let listed: Vec<_> = batch.due.iter().chain(&batch.later).cloned().collect();
+	let listed: Vec<_> = batch
+		.due
+		.iter()
+		.chain(&batch.later)
+		.map(|(id, _)| (id, batch.unseen_documents.contains(id)))
+		.collect();
 	let mut keys = Vec::new();
 	if due > 0 {
 		keys.push(("y", "record the due ones"));
@@ -305,7 +358,7 @@ struct Rereads<'a> {
 /// A box with a path or a name whole, wrapped where a row had to cut it,
 /// and scrolled when its rows do not all fit above its keys.
 fn whole_box(app: &App, pen: &mut Pen, area: Rect, title: &str, whole: &str) {
-	let lines = wrap(whole, 66);
+	let lines: Vec<_> = whole.lines().flat_map(|line| wrap(line, 66)).collect();
 	let rows = count(lines.len()).saturating_add(6);
 	let inside = frame(pen, area, 72, rows, title);
 	let list = Rect::new(
@@ -679,7 +732,7 @@ fn keys_box(pen: &mut Pen, area: Rect) {
 /// are recorded. The list scrolls when they do not all fit.
 fn all_box(
 	app: &App,
-	comparisons: &[(Id, source_sentry_core::mutate::DocumentDiff)],
+	comparisons: &[(&Id, bool)],
 	(title, ask): (&str, &str),
 	rereads: Option<&Rereads<'_>>,
 	keys: &[(&str, &str)],
@@ -700,7 +753,7 @@ fn all_box(
 		inside.width,
 		inside.height.saturating_sub(5),
 	);
-	scrolled(app, pen, list, comparisons, |pen, (id, compared), line| {
+	scrolled(app, pen, list, comparisons, |pen, &(id, unseen), line| {
 		let y = line.y;
 		if let Some(document) = app.session.state.documents.get(id) {
 			let label = Style::new()
@@ -714,7 +767,6 @@ fn all_box(
 				4,
 			);
 		}
-		let seen = app.session.has_seen(id, compared);
 		let later = !app.session.is_due(id);
 		pen.text(
 			line.x + 8,
@@ -726,11 +778,11 @@ fn all_box(
 		let end = pen.right(
 			line.right(),
 			y,
-			if seen { "seen" } else { "not seen" },
-			if seen {
-				dim()
-			} else {
+			if unseen { "not seen" } else { "seen" },
+			if unseen {
 				Style::new().fg(outcome_color(Outcome::Warn))
+			} else {
+				dim()
 			},
 		);
 		let end = if later {

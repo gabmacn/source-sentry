@@ -96,7 +96,7 @@ fn write_out(text: &str) {
 }
 
 /// Keeps `error` unless an earlier write already failed.
-fn keep_failure(error: io::Error) {
+pub(crate) fn keep_failure(error: io::Error) {
 	let mut failed = FAILED_WRITE
 		.lock()
 		.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -111,6 +111,17 @@ fn keep_failure(error: io::Error) {
 /// Exit 4, with what could not be written and why, when a write to
 /// standard output or its flush failed.
 pub(crate) fn finish(code: u8) -> Result<u8, Failure> {
+	flush_out()?;
+	Ok(code)
+}
+
+/// Ensures output is written before proceeding, reporting the first failed
+/// write to standard output or a failed flush.
+///
+/// # Errors
+///
+/// Exit 4 when standard output could not be written.
+pub(crate) fn flush_out() -> Result<(), Failure> {
 	if let Err(error) = io::stdout().flush() {
 		keep_failure(error);
 	}
@@ -120,7 +131,7 @@ pub(crate) fn finish(code: u8) -> Result<u8, Failure> {
 		.take();
 	match failed {
 		Some(error) => Err(write_failure(&error)),
-		None => Ok(code),
+		None => Ok(()),
 	}
 }
 

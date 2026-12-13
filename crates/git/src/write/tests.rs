@@ -1,5 +1,6 @@
 use std::{
 	cell::RefCell,
+	fs,
 	path::{Path, PathBuf},
 	process::Command,
 	rc::Rc,
@@ -14,7 +15,7 @@ use tempfile::TempDir;
 use super::{
 	commit::Left,
 	inspect::Original,
-	stage::{Backup, STAGED_NAME_BYTES, StagedFile, shortened},
+	stage::{Backup, STAGED_NAME_BYTES, StagedFile, Step, shortened},
 	*,
 };
 
@@ -45,6 +46,36 @@ pub(super) fn after_first_step() {
 	let hook = AFTER_FIRST_STEP.with(|slot| slot.borrow_mut().take());
 	if let Some(hook) = hook {
 		hook();
+	}
+}
+
+thread_local! {
+	/// Runs once just before the next staged file is flushed on this thread.
+	static BEFORE_STAGED_FILE_SYNC: RefCell<Option<Box<dyn FnOnce()>>> =
+		const { RefCell::new(None) };
+}
+
+/// Runs the hook set for this point, if any.
+pub(super) fn before_staged_file_sync() {
+	let hook = BEFORE_STAGED_FILE_SYNC.with(|slot| slot.borrow_mut().take());
+	if let Some(hook) = hook {
+		hook();
+	}
+}
+
+type AbsentPlacementHook = Box<dyn FnOnce(&Path)>;
+
+thread_local! {
+	/// Runs once after the next absence check and just before placement.
+	static BEFORE_ABSENT_PLACEMENT: RefCell<Option<AbsentPlacementHook>> =
+		const { RefCell::new(None) };
+}
+
+/// Runs the hook set for this point, if any.
+pub(super) fn before_absent_placement(target: &Path) {
+	let hook = BEFORE_ABSENT_PLACEMENT.with(|slot| slot.borrow_mut().take());
+	if let Some(hook) = hook {
+		hook(target);
 	}
 }
 
@@ -185,6 +216,144 @@ fn creation() -> PlannedWrite {
 	}
 }
 
+/// Creates a file as another program could, after the final absence check.
+fn occupy_path_before_placement(name: &'static str) {
+	BEFORE_ABSENT_PLACEMENT.with(|slot| {
+		*slot.borrow_mut() = Some(Box::new(move |target| {
+			assert_eq!(target.file_name().unwrap(), name);
+			assert!(!target.exists());
+			fs::write(target, b"saved by another program\n").unwrap();
+		}));
+	});
+}
+
+#[test]
+fn a_file_appearing_at_final_creation_is_kept() {
+	let (_root, work) = repository(&[("a.md", b"original a\n")]);
+	let plan = WritePlan {
+		writes: vec![rewrite(&work, "a.md", b"planned a\n"), creation()],
+		deletes: Vec::new(),
+	};
+	occupy_path_before_placement("new.md");
+
+	let repository = GitRepository::open(&work).unwrap();
+	let result = repository.apply(&plan);
+
+	assert_eq!(
+		fs::read_to_string(work.join("new.md")).unwrap(),
+		"saved by another program\n",
+		"apply result: {result:?}"
+	);
+	assert!(
+		matches!(result, Err(ApplyError::ChangedDuringVerification(path)) if path.as_str() == "new.md")
+	);
+	assert_eq!(fs::read(work.join("a.md")).unwrap(), b"original a\n");
+	assert_eq!(names(&work), [".git", "a.md", "new.md"]);
+	assert_eq!(
+		repository.working_tree_snapshot().unwrap().paths().unwrap(),
+		[RepoPath::new("a.md").unwrap()]
+	);
+}
+
+#[test]
+fn a_directory_appearing_before_the_creation_recheck_is_a_stale_plan() {
+	let (_root, work) = repository(&[("a.md", b"original a\n")]);
+	let plan = WritePlan {
+		writes: vec![rewrite(&work, "a.md", b"planned a\n"), creation()],
+		deletes: Vec::new(),
+	};
+	let occupied = work.join("new.md");
+
+	let result = apply_after_first_step(&work, &plan, move || {
+		fs::create_dir(&occupied).unwrap();
+	});
+
+	assert!(
+		matches!(&result, Err(ApplyError::ChangedDuringVerification(path)) if path.as_str() == "new.md"),
+		"apply result: {result:?}"
+	);
+	assert!(work.join("new.md").is_dir());
+	assert_eq!(fs::read(work.join("a.md")).unwrap(), b"original a\n");
+	assert_eq!(names(&work), [".git", "a.md", "new.md"]);
+}
+
+#[test]
+fn a_directory_present_before_the_plan_keeps_its_own_refusal() {
+	let (_root, work) = repository(&[("a.md", b"original a\n")]);
+	fs::create_dir(work.join("new.md")).unwrap();
+	let plan = WritePlan {
+		writes: vec![creation()],
+		deletes: Vec::new(),
+	};
+
+	let result = GitRepository::open(&work).unwrap().apply(&plan);
+
+	assert!(
+		matches!(
+			&result,
+			Err(ApplyError::Unwritable { path, reason: Unwritable::NotAFile })
+				if path.as_str() == "new.md"
+		),
+		"apply result: {result:?}"
+	);
+}
+
+#[test]
+fn a_file_appearing_at_final_restoration_is_kept() {
+	let (_root, work) =
+		repository(&[("gone.lock", b"original lock\n"), ("b.md", b"original b\n")]);
+	let plan = WritePlan {
+		writes: vec![rewrite(&work, "b.md", b"planned b\n")],
+		deletes: vec![PlannedDelete {
+			path: RepoPath::new("gone.lock").unwrap(),
+			expected: oid(&work, "gone.lock"),
+			read_hash: read_hash(&work, "gone.lock"),
+		}],
+	};
+	occupy_path_before_placement("gone.lock");
+	let second = work.join("b.md");
+
+	let result = apply_after_first_step(&work, &plan, move || {
+		fs::write(second, b"saved b\n").unwrap();
+	});
+
+	assert_eq!(
+		fs::read_to_string(work.join("gone.lock")).unwrap(),
+		"saved by another program\n",
+		"apply result: {result:?}"
+	);
+	let ApplyError::RollbackFailed {
+		path,
+		source,
+		unrestored,
+		changed,
+	} = result.unwrap_err()
+	else {
+		panic!("expected a rollback failure");
+	};
+	assert_eq!(path.as_str(), "b.md");
+	assert_eq!(unrestored, Vec::<RepoPath>::new());
+	assert_eq!(changed, [RepoPath::new("gone.lock").unwrap()]);
+	assert_eq!(fs::read(work.join("b.md")).unwrap(), b"saved b\n");
+	let backups: Vec<_> = names(&work)
+		.into_iter()
+		.filter(|name| name.ends_with(".source-sentry.bak"))
+		.collect();
+	assert_eq!(backups.len(), 1);
+	let backup = work.join(&backups[0]);
+	// Windows may print the repository root with `/` and in its long form,
+	// so the named path is compared as a file rather than as text.
+	let message = source.to_string();
+	let named = message
+		.strip_prefix("backup kept at ")
+		.unwrap_or_else(|| panic!("unexpected message: {message}"));
+	assert_eq!(
+		fs::canonicalize(named).unwrap(),
+		fs::canonicalize(&backup).unwrap()
+	);
+	assert_eq!(fs::read(backup).unwrap(), b"original lock\n");
+}
+
 #[test]
 fn a_save_after_a_step_is_kept_when_a_later_step_fails() {
 	for creates in [false, true] {
@@ -231,6 +400,43 @@ fn a_save_after_a_step_is_kept_when_a_later_step_fails() {
 			assert_eq!(fs::read(work.join("a.md")).unwrap(), b"original a\n");
 		}
 	}
+}
+
+#[test]
+fn a_save_during_rollback_staging_is_kept() {
+	let (_root, work) =
+		repository(&[("a.md", b"original a\n"), ("b.md", b"original b\n")]);
+	let first = rewrite(&work, "a.md", b"planned a\n");
+	let error = apply_failing_second_step(&work, first, |target| {
+		let target = target.to_path_buf();
+		BEFORE_STAGED_FILE_SYNC.with(|slot| {
+			*slot.borrow_mut() = Some(Box::new(move || {
+				assert_eq!(fs::read(&target).unwrap(), b"planned a\n");
+				fs::write(target, b"saved during rollback\n").unwrap();
+			}));
+		});
+	})
+	.unwrap_err();
+
+	assert_eq!(
+		fs::read(work.join("a.md")).unwrap(),
+		b"saved during rollback\n"
+	);
+	match error {
+		ApplyError::RollbackFailed {
+			path,
+			unrestored,
+			changed,
+			..
+		} => {
+			assert_eq!(path, RepoPath::new("b.md").unwrap());
+			assert_eq!(unrestored, Vec::<RepoPath>::new());
+			assert_eq!(changed, [RepoPath::new("a.md").unwrap()]);
+		}
+		other => panic!("expected a path left changed, got {other:?}"),
+	}
+	assert_eq!(fs::read(work.join("b.md")).unwrap(), b"original b\n");
+	assert_eq!(names(&work), [".git", "a.md", "b.md"]);
 }
 
 #[test]
@@ -859,24 +1065,19 @@ fn a_failure_at_any_step_restores_everything() {
 		let directory = tempfile::tempdir().unwrap();
 		let steps = plan_steps(directory.path());
 		let mut calls = 0;
-		let result = commit(steps, &mut |_| Ok(()), &mut |from, to| {
+		let result = commit(steps, &mut |_| Ok(()), &mut |placement, from, to| {
 			calls += 1;
 			if calls == failing {
 				Err(io::Error::other("injected"))
 			} else {
-				fs::rename(from, to)
+				placement.place(from, to)
 			}
 		});
-		let Interrupted {
-			taken,
-			failed,
-			rest,
-			..
-		} = *result.unwrap_err();
+		let Interrupted { taken, rest, .. } = *result.unwrap_err();
 		assert_eq!(taken.len(), failing - 1);
-		assert_eq!(rest.len(), 4 - failing);
+		assert_eq!(rest.len(), 5 - failing);
 		assert_eq!(roll_back(taken), Left::default());
-		drop((failed, rest));
+		drop(rest);
 
 		let read = |name: &str| fs::read(directory.path().join(name)).unwrap();
 		assert_eq!(read("gone.lock"), b"gone", "failing step {failing}");
@@ -894,13 +1095,86 @@ fn a_failure_at_any_step_restores_everything() {
 fn success_removes_the_backups() {
 	let directory = tempfile::tempdir().unwrap();
 	let steps = plan_steps(directory.path());
-	let taken =
-		commit(steps, &mut |_| Ok(()), &mut |from, to| fs::rename(from, to))
-			.unwrap();
+	let taken = commit(steps, &mut |_| Ok(()), &mut Placement::place).unwrap();
 	drop(taken);
 
 	assert_eq!(names(directory.path()), ["a.md", "new.md"]);
 	assert_eq!(fs::read(directory.path().join("a.md")).unwrap(), b"new a");
+}
+
+#[test]
+fn a_link_is_rolled_back_when_removing_its_staged_name_fails() {
+	let directory = tempfile::tempdir().unwrap();
+	let steps = vec![write_step(directory.path(), "new.md", None, b"new")];
+	let interrupted =
+		commit(steps, &mut |_| Ok(()), &mut |placement, from, to| {
+			placement.place(from, to)?;
+			assert_eq!(fs::read(to).unwrap(), b"new");
+			fs::remove_file(from).unwrap();
+			fs::create_dir(from).unwrap();
+			Ok(())
+		})
+		.unwrap_err();
+
+	let error = abort_commit(*interrupted, &CreatedDirectories::default());
+	assert!(
+		matches!(error, ApplyError::WriteFailed { path, .. } if path.as_str() == "new.md")
+	);
+	assert!(!directory.path().join("new.md").exists());
+}
+
+#[test]
+fn a_link_failure_keeps_its_cause_and_leaves_the_target_absent() {
+	let directory = tempfile::tempdir().unwrap();
+	let refused = |cause: &dyn Fn() -> io::Error| {
+		let steps = vec![write_step(directory.path(), "new.md", None, b"new")];
+		let interrupted = commit(steps, &mut |_| Ok(()), &mut |placement, _, _| {
+			assert!(matches!(placement, Placement::Link));
+			Err(cause())
+		})
+		.unwrap_err();
+		let error = abort_commit(*interrupted, &CreatedDirectories::default());
+		assert_eq!(names(directory.path()), Vec::<String>::new());
+		let ApplyError::WriteFailed { source, .. } = error else {
+			panic!("expected a write failure");
+		};
+		source
+	};
+
+	let source = refused(&|| {
+		io::Error::new(io::ErrorKind::PermissionDenied, "permission denied")
+	});
+	assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+	assert_eq!(
+		source.to_string(),
+		"cannot create a hard link: permission denied"
+	);
+
+	let unsupported = if cfg!(target_os = "macos") {
+		Some(45)
+	} else if cfg!(all(
+		target_os = "linux",
+		any(target_arch = "aarch64", target_arch = "x86_64")
+	)) {
+		Some(95)
+	} else if cfg!(windows) {
+		Some(1)
+	} else {
+		None
+	};
+	if let Some(code) = unsupported {
+		let source = refused(&|| io::Error::from_raw_os_error(code));
+		assert!(
+			source
+				.to_string()
+				.starts_with("the volume does not support hard links:")
+		);
+		let native = std::error::Error::source(&source)
+			.unwrap()
+			.downcast_ref::<io::Error>()
+			.unwrap();
+		assert_eq!(native.raw_os_error(), Some(code));
+	}
 }
 
 #[test]
@@ -925,9 +1199,7 @@ fn temporary_names_repeat_at_most_a_bounded_part_of_the_target_name() {
 fn steps_whose_targets_changed_since_are_left_as_they_are() {
 	let directory = tempfile::tempdir().unwrap();
 	let steps = plan_steps(directory.path());
-	let taken =
-		commit(steps, &mut |_| Ok(()), &mut |from, to| fs::rename(from, to))
-			.unwrap();
+	let taken = commit(steps, &mut |_| Ok(()), &mut Placement::place).unwrap();
 	let write = |name: &str, contents: &[u8]| {
 		fs::write(directory.path().join(name), contents).unwrap();
 	};
@@ -935,14 +1207,11 @@ fn steps_whose_targets_changed_since_are_left_as_they_are() {
 	write("a.md", b"saved a");
 	write("new.md", b"saved new");
 
+	let left = roll_back(taken);
+	assert_eq!(left.unrestored, Vec::<RepoPath>::new());
 	assert_eq!(
-		roll_back(taken),
-		Left {
-			unrestored: Vec::new(),
-			changed: ["new.md", "a.md", "gone.lock"]
-				.map(|name| RepoPath::new(name).unwrap())
-				.into(),
-		}
+		left.changed,
+		["new.md", "a.md", "gone.lock"].map(|name| RepoPath::new(name).unwrap())
 	);
 	let read = |name: &str| fs::read(directory.path().join(name)).unwrap();
 	assert_eq!(read("gone.lock"), b"saved again");
@@ -955,10 +1224,12 @@ fn steps_whose_targets_changed_since_are_left_as_they_are() {
 		.filter(|name| name.ends_with(".source-sentry.bak"))
 		.collect();
 	assert_eq!(backups.len(), 1);
+	let backup = directory.path().join(&backups[0]);
 	assert_eq!(
-		fs::read(directory.path().join(&backups[0])).unwrap(),
-		b"gone"
+		left.backup_notes,
+		[format!("backup kept at {}", backup.display())]
 	);
+	assert_eq!(fs::read(backup).unwrap(), b"gone");
 }
 
 #[test]
@@ -993,49 +1264,49 @@ fn rollback_failures_name_both_kinds_of_path() {
 fn a_restore_that_fails_is_reported() {
 	let directory = tempfile::tempdir().unwrap();
 	let steps = vec![delete_step(directory.path(), "gone.lock", b"gone")];
-	let taken =
-		commit(steps, &mut |_| Ok(()), &mut |from, to| fs::rename(from, to))
-			.unwrap();
-	// The backup disappears, so the deleted file cannot be renamed back.
+	let taken = commit(steps, &mut |_| Ok(()), &mut Placement::place).unwrap();
+	// The backup disappears, so the deleted file cannot be linked back.
 	let Taken::Deleted { backup, .. } = &taken[0] else {
 		panic!("expected a delete step");
 	};
-	fs::remove_file(backup.path()).unwrap();
+	let backup = backup.path().to_path_buf();
+	fs::remove_file(&backup).unwrap();
 
-	assert_eq!(
-		roll_back(taken),
-		Left {
-			unrestored: vec![RepoPath::new("gone.lock").unwrap()],
-			changed: Vec::new(),
-		}
-	);
+	let left = roll_back(taken);
+	assert_eq!(left.unrestored, [RepoPath::new("gone.lock").unwrap()]);
+	assert_eq!(left.changed, Vec::<RepoPath>::new());
+	let [note] = left.backup_notes.as_slice() else {
+		panic!("expected one backup note");
+	};
+	assert!(note.starts_with(&format!(
+		"cannot restore from backup {}: cannot create a hard link:",
+		backup.display()
+	)));
 }
 
 #[test]
 fn a_backup_whose_path_is_taken_meanwhile_is_kept() {
 	let directory = tempfile::tempdir().unwrap();
 	let steps = vec![delete_step(directory.path(), "gone.lock", b"gone")];
-	let taken =
-		commit(steps, &mut |_| Ok(()), &mut |from, to| fs::rename(from, to))
-			.unwrap();
+	let taken = commit(steps, &mut |_| Ok(()), &mut Placement::place).unwrap();
 	// Something now occupies the deleted path with a directory, which is
 	// left as it is.
 	fs::create_dir(directory.path().join("gone.lock")).unwrap();
 	fs::write(directory.path().join("gone.lock").join("inner"), b"x").unwrap();
 
-	assert_eq!(
-		roll_back(taken),
-		Left {
-			unrestored: Vec::new(),
-			changed: vec![RepoPath::new("gone.lock").unwrap()],
-		}
-	);
+	let left = roll_back(taken);
+	assert_eq!(left.unrestored, Vec::<RepoPath>::new());
+	assert_eq!(left.changed, [RepoPath::new("gone.lock").unwrap()]);
 	let backups: Vec<String> = names(directory.path())
 		.into_iter()
 		.filter(|name| name.ends_with(".source-sentry.bak"))
 		.collect();
 	assert_eq!(backups.len(), 1);
 	let backup = directory.path().join(&backups[0]);
+	assert_eq!(
+		left.backup_notes,
+		[format!("backup kept at {}", backup.display())]
+	);
 	assert_eq!(fs::read(backup).unwrap(), b"gone");
 }
 
@@ -1066,8 +1337,8 @@ fn an_unverifiable_target_explains_its_reason() {
 		messages,
 		[
 			"cannot verify docs/a.rs: unsupported clean filter lfs \
-			 (.gitattributes:1). Evaluate committed blobs with --rev, or use a \
-			 supported conversion",
+			 (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate \
+			 committed blobs, or use a supported conversion",
 			"cannot verify docs/a.rs: its Git LFS pointer uses extensions, which \
 			 are not supported",
 			"cannot verify docs/a.rs: the index holds it with CRLF line endings \
@@ -1076,5 +1347,70 @@ fn an_unverifiable_target_explains_its_reason() {
 			"cannot verify docs/a.rs: it is a submodule, and submodules are not \
 			 supported",
 		]
+	);
+}
+
+/// A read input changed during staging. The validator observes the save
+/// while the original target, the index and the delete are still untouched.
+#[test]
+fn a_pre_commit_refusal_discards_every_staged_step() {
+	let (_root, work) = repository(&[
+		("input.md", b"original input\n"),
+		("delete.md", b"original target\n"),
+	]);
+	let plan = WritePlan {
+		writes: vec![PlannedWrite {
+			path: RepoPath::new("new/subdir/created.md").unwrap(),
+			precondition: Precondition::Absent,
+			contents: b"planned output\n".to_vec(),
+		}],
+		deletes: vec![PlannedDelete {
+			path: RepoPath::new("delete.md").unwrap(),
+			expected: oid(&work, "delete.md"),
+			read_hash: read_hash(&work, "delete.md"),
+		}],
+	};
+	let input = RepoPath::new("input.md").unwrap();
+	let approved = oid(&work, "input.md");
+	let changed = work.join("input.md");
+	BEFORE_STAGED_FILE_SYNC.with(|slot| {
+		*slot.borrow_mut() = Some(Box::new(move || {
+			fs::write(changed, "saved input\n").unwrap();
+		}));
+	});
+
+	let repository = GitRepository::open(&work).unwrap();
+	let result = repository.apply_checked(&plan, |fresh| {
+		assert!(work.join("new/subdir").is_dir());
+		assert_eq!(
+			fs::read(work.join("delete.md")).unwrap(),
+			b"original target\n"
+		);
+		assert!(!work.join("new/subdir/created.md").exists());
+		let actual = fresh.canonical_oids(std::slice::from_ref(&input)).unwrap();
+		assert_ne!(actual, [Canonical::Oid(approved)]);
+		Err(input)
+	});
+
+	assert!(
+		matches!(result, Err(CheckedApplyError::Check(path)) if path.as_str() == "input.md")
+	);
+	assert_eq!(fs::read(work.join("input.md")).unwrap(), b"saved input\n");
+	assert_eq!(
+		fs::read(work.join("delete.md")).unwrap(),
+		b"original target\n"
+	);
+	assert!(!work.join("new").exists());
+	assert!(
+		!names(&work)
+			.iter()
+			.any(|name| name.contains(".source-sentry."))
+	);
+	assert_eq!(
+		repository.working_tree_snapshot().unwrap().paths().unwrap(),
+		[
+			RepoPath::new("delete.md").unwrap(),
+			RepoPath::new("input.md").unwrap()
+		],
 	);
 }

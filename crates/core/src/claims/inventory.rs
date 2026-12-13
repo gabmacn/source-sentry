@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Diagnostic, Location, Version};
+use super::{Diagnostic, DiagnosticKind, Location, Version};
 use crate::config::Series;
 use crate::model::{Declaration, DocumentId, RepoPath, Retired};
 use crate::ports::Revision;
@@ -162,6 +162,22 @@ impl Inventory {
 		)
 	}
 
+	/// The error from the unreadable local lockfile whose authority covers
+	/// `path`, if discovery could not read its declarations.
+	#[must_use]
+	pub fn unreadable_local_lockfile(
+		&self,
+		path: &RepoPath,
+	) -> Option<&Diagnostic> {
+		let lockfile = self.lockfile_for(path).filter(|file| !file.parsed)?;
+		self.diagnostics.iter().find(|diagnostic| {
+			matches!(
+				diagnostic.kind,
+				DiagnosticKind::InvalidLockfile | DiagnosticKind::InvalidSchedule
+			) && diagnostic.location.file == lockfile.path
+		})
+	}
+
 	/// The series that `path` belongs to, with its membership, when it is a
 	/// member of exactly one.
 	#[must_use]
@@ -267,8 +283,9 @@ pub struct LockfileInfo {
 	pub kind: LockfileKind,
 	/// Whether it parsed. When it did not, none of its documents or
 	/// tombstones appear in the inventory, an
-	/// [`InvalidLockfile`](super::DiagnosticKind::InvalidLockfile)
-	/// diagnostic says why, and a mutation must not rewrite it.
+	/// [`InvalidLockfile`](super::DiagnosticKind::InvalidLockfile) or
+	/// [`InvalidSchedule`](super::DiagnosticKind::InvalidSchedule) diagnostic
+	/// says why, and a mutation must not rewrite it.
 	pub parsed: bool,
 }
 

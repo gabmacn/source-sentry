@@ -23,6 +23,16 @@ that version's section, so a release cannot be made without one.
 
 ## [Unreleased]
 
+### Added
+
+- `review --plain --force` records answers even when a document's text
+  changed after its question was asked, saying so for each.
+- Local lockfile tombstones can carry an optional `renamed` list. `retire`
+  preserves this history so a rename and retirement committed together keep
+  the series credit and the drift dates of documents that cite the retired
+  path. The schema remains 1. Older readers reject tombstones that contain
+  the new field.
+
 ### Changed
 
 - Source Sentry refuses an owner lockfile,
@@ -68,6 +78,68 @@ that version's section, so a release cannot be made without one.
   paths through a `report::Rebase` trait, which every report type
   implements field by field; `to_project_json` requires it.
   `ImpactReport` now serializes its documents with plain `Serialize` too.
+- Configs, presets and frontmatter honour supported explicit YAML scalar
+  tags before checking field types. For example, `!!str 123` is text and
+  `!!int '2'` is an integer. Fields such as a context's `fallback` check
+  the resolved type before looking up the name.
+- Bare YAML 1.1 boolean spellings such as `yes` and `off` must be quoted or
+  tagged as strings when used as text in configs, presets and frontmatter
+  declarations.
+- An explicit `grace: null` is refused in a config or declaration. Omit
+  `grace` to inherit it, or write a whole number of days.
+- Cadence and reread rules enforce the written form of numeric recurrence
+  values. `INTERVAL` and `BYMONTH` reject signs, and numeric list values
+  must fit their fields' digit limits. For example, `BYMONTH=001` is refused.
+- `check --at` and `explain --at` require an RFC 3339 instant with seconds
+  and a UTC offset. Fractions longer than nine digits are truncated to
+  nanoseconds.
+- `explain --context` rejects an unknown context with exit 3 even when the
+  subject is a plain source. It still lists citations when available.
+- `attest` checks selected source versions and pattern membership again
+  before writing, with or without `--expect`. If either changed after the
+  preview, it exits 2 and asks you to run it again for a fresh preview.
+- `untrack --source` can repair a declaration that names its own lockfile
+  as a source, while keeping the other sources and their reviews.
+- `review` honours `NO_COLOR` even with `--color always`.
+
+- In a source pattern, a brace alternative that is a whole `**` component
+  now matches as the standalone pattern would, including zero directories:
+  `input/{**,a}/leaf.rs` also selects `input/leaf.rs` and deeper leaves.
+  Empty, `.` and `..` components inside an alternative are resolved as
+  they are in a standalone pattern, after the declaration's own base
+  directory is chosen, so a leading `/` in an alternative does not change
+  that base, and an empty alternative matches as its standalone spelling:
+  `{,a}b.txt` selects `b.txt` and `ab.txt`. A declaration is reported as
+  invalid when any alternative would be refused written alone: one that
+  leaves the repository, puts `..` after a wildcard, names the repository
+  root, or leaves an empty pattern, as in `/{,leaf.txt}`. Typed patterns
+  get the same invalid-pattern error and exit 3 whether written relative
+  or rooted. Existing declarations may match additional files or be
+  reported as invalid, and a declaration whose alternative contains a
+  bracket class spanning `/` may lose matches.
+- A source pattern ending with `/`, also through one of its brace
+  alternatives (including an empty one, as in `dir/{,leaf.txt}`), is
+  reported as an invalid pattern, also in existing
+  declarations, instead of silently selecting the file without the
+  slash. Remove the slash to name a file, or use a glob such as
+  `dir/**` for the files beneath a directory.
+- Under an explicit `!!null` tag, configs, presets and frontmatter accept
+  only a conventional null spelling (`null`, `Null`, `NULL`, `~` or
+  empty). Files with other text after `!!null` were accepted before and
+  are now refused with exit 3.
+- Repeated `-C` options apply in order, as in Git, instead of being
+  refused, and an error names the step that fails.
+- An explicit `--dry-run` prints its plan under `--quiet`, including when
+  nothing would change.
+- Dry runs add advisory notes for an ignored path, a sparse-checkout
+  exclusion or a temporary index that would stop the write, and still
+  exit 0.
+- Errors for a write target that changed after the preview now tell you to
+  run the command again for a fresh preview. The exit status is unchanged.
+- Commands that create a file, such as a new lockfile, place it with a
+  hard link so that it never replaces another file. On a volume that
+  cannot make hard links, such as exFAT, these writes are refused with an
+  error naming the limitation.
 
 ### Fixed
 
@@ -80,6 +152,252 @@ that version's section, so a release cannot be made without one.
   target before the refusal.
 - The git commands that find the repository ignore replacement refs, as
   every other git command Source Sentry runs already did.
+
+- Working-tree source hashes use nested Git attributes kept only in the
+  index, including the stage-2 version during a merge conflict.
+- Line-ending checks use Git's effective conversion rules, including for
+  literal attribute values such as `text=set`. They compare encoded files
+  after Git decodes them, so an encoded file with no CRLF disagreement can
+  be reviewed.
+- The CRLF repair commands target the selected repository, including with
+  `-C`, and stage only the named file even if its name contains Git pathspec
+  characters. For an unresolved merge, the advice shows how to stage the
+  resolution before renormalising it.
+- The advice for an unsupported clean filter in `diff` names the command
+  `source-sentry check --rev HEAD`, which reads committed blobs.
+- Repeated imports of the same preset count each written class or context
+  definition once. Separate definitions of the same name still conflict.
+- Preset diagnostics show the import chain for a broken preset or missing
+  import. When several import cycles share presets, the diagnostic shows
+  one example per group and warns that other cycles may remain.
+- Type errors in context rules name the fields as written. For settings
+  that take a fixed set of names, the advice lists valid names when the
+  supplied value has the wrong scalar type.
+- An invalid context in a project loaded only for a citation stays out of
+  the citing project's gate. Errors in the cited project's settings that
+  govern discovery or evaluation still apply.
+- An invalid IANA time zone is reported before planning a write or
+  explaining a document.
+- A move validates policy contexts in every project it writes and reports
+  pre-existing configuration problems as such.
+- Write plans refuse new dependency cycles across projects and new
+  cross-project citations of on-file documents, including when a rename or
+  a move of the declaration would introduce them.
+- Config patterns follow Git's matching rules for runs of three or more
+  stars that form a whole path component and for escaped trailing slashes.
+  Character classes in config and source patterns stay within a single
+  path component.
+- Case-collision warnings describe the possible filesystem collision found
+  by comparing names in Unicode lowercase.
+- Frontmatter declarations can be read and updated after sibling keys
+  with YAML anchors or tags. Declaration-like text inside multiline
+  siblings stays part of those values even when unrelated YAML is invalid.
+  Blank lines that contribute to a scalar's value are preserved.
+- `check` and `migrate` diagnose bare `.lock` and `.yaml` files directly in
+  a project's `.source-sentry/remotes/` directory as having an empty owner
+  name.
+- Local lockfiles reject owner lockfiles as document keys.
+- Lockfile diagnostics report a missing or unsupported schema before
+  checking schema-specific fields, and identify unknown fields whose
+  values are arrays. `migrate` diagnoses duplicate schema keys regardless
+  of their order.
+- `migrate` names an invalid owner lockfile and exits 3. It also validates
+  the cadence and reread schedules written in local and owner lockfiles.
+- `attest`, `seal` and `retire` report an unreadable local lockfile when
+  it prevents them from finding the document's declaration. Adoption
+  previews also point out unreadable lockfiles before suggesting
+  registration.
+- The suggested `track --from/--to` command for a stranded declaration
+  points to the nearest lockfile with authority over the document.
+- Commands that need a remote document's declaration point to the project
+  where it is already tracked.
+- `track` identifies the submodule containing a requested source, including
+  when a source pattern's literal directory prefix confines it to the
+  submodule.
+- `init` and `track` announce a new documentation root only when the plan
+  creates one.
+- The working-tree `check` lists untracked documents with on-file
+  declarations even outside documentation roots. Its staging advice for
+  untracked metadata covers only files Source Sentry uses.
+- `untrack`'s usage error explains how to stop tracking a lockfile document
+  with `retire` or an on-file document by removing its `source-sentry` key.
+- `rename` accepts a directory at the former file's path, or a file where
+  the former path's parent directory stood.
+- `rename` honours the old path's configured adapter when reading a
+  committed on-file declaration.
+- The `rename` preview explains that a sealed record keeps its reviewed
+  pattern member as historical evidence when the renamed file moves out of
+  the pattern.
+- `seal` refuses to write if the record's canonical content changed after
+  the plan was made.
+- When a present record's current object ID differs from its seal, `retire`
+  shows both IDs in the plan, including in a dry run.
+- `init` rechecks adoption candidates after confirmation and refuses the
+  plan if a candidate gained a declaration or ceased to be eligible.
+- Write commands stop before changing files if the plan or confirmation
+  question cannot be shown.
+- Help and version requests exit 4 if the requested text cannot be written.
+- A source's drift clock starts no earlier than the commit that introduced
+  the source or pattern membership.
+- Before the first commit, drift has unknown timing when the attested
+  version is absent from history.
+- An unattested citation keeps its original introduction date when the
+  cited document is renamed, including across projects. Citing documents
+  also keep their drift dates when a retired source is tracked again.
+- A reviewed pattern member keeps its earlier drift date when it moves out
+  of the pattern after a rename, including when the removed member is the
+  only source from another project.
+- Removing a pending source with `untrack` can complete a living-series
+  entry when the sources it keeps are attested at their current contents.
+- `check` and `explain` advise how to obtain full Git history when a
+  required object is missing.
+- The human output of `attest` and the last reread shown by `explain`
+  display review times in the configured project time zone.
+- Yearly schedules with negative `BYWEEKNO` count from the end of the
+  week-numbering year to which the week belongs, including weeks that span
+  New Year.
+- Weekly `BYSETPOS` applies to the full week containing `dtstart` before
+  the schedule discards dates earlier than its start.
+- Invalid schedule start dates are reported as `invalid-schedule` at the
+  written `dtstart` field. A reread deadline outside the supported calendar
+  points to the reread schedule.
+- A `future-reread` error is reported even for a document cited from another
+  project. For historical checks, the advice explains how to select an
+  earlier snapshot with `--rev` or an evaluation instant at or after the
+  recorded reread with `--at`.
+- Documents with missing or unhashable sources receive no judgement even
+  if other sources are due. Human `check` reports show them as `not judged`
+  and list unjudged records with their seal errors.
+- For each document waiting on upstream review, the human `check` report
+  names each due upstream document once and gives its deadline when known,
+  even when several citation paths lead to it.
+- `check` shows the `attest --reread` command when a reread is all a document
+  needs, even under a context that gives the document a passing outcome.
+- `explain` reports dependency cycles and invalid citations of on-file
+  documents for each participating document.
+- `explain` reports errors that prevent a series completion from being
+  dated, with the same error exit code as `check`.
+- `explain` says there are no source files to show when a declared pattern
+  has no members.
+- The heading of `diff` counts each changed file once, even when several
+  sources name it.
+- When `diff` cannot read the attested version, it shows any current text
+  against an empty baseline and explains when the current file is missing,
+  empty or binary.
+- `review` presents a document again when a pattern gains a member just
+  after the review was written. It also refreshes the comparison if an
+  unreviewed pattern loses its last member before confirmation.
+- For documents with the same outcome, `review` presents upstream documents
+  first across project boundaries, including when only a reread is due.
+- When a line-mode `review` batch fails, it names the document where it
+  stopped and counts the reviews it already recorded.
+- The full-screen `review` distinguishes an exhausted queue from finished
+  work when a document still needs attention, such as a scheduled reread.
+- `review` refuses an answer if the file changes before it can save the
+  exact bytes needed to take the answer back.
+- The full-screen `review` history includes merges that brought in source
+  changes and follows a renamed source through its recorded former paths.
+- Bash completes subcommand options again. PowerShell and Elvish complete
+  them after global options such as `-C` and after a document path.
+- A failed `-C` names the directory you asked to change to.
+- Help for `--quiet` describes the errors, requested output and terminal
+  interactions it keeps.
+- Help for `rename` explains that a filesystem move followed by `git add -N`
+  meets its tracked-path requirement.
+- The README explains that full-screen `review` marks pending documents
+  whose review day is still ahead. Line mode offers them with `--all` or
+  when you name them explicitly.
+- The command reference explains that `migrate` covers local and owner
+  lockfiles in the starting project and runs separately in nested projects.
+- The command reference explains that `impact` checks positional arguments
+  for directories and takes paths from standard input and Git as given.
+  The agent skill describes `impact`'s partial result and exit 3 when an
+  error can hide a document.
+- The configuration guide explains how presets supply classes and contexts
+  and which settings a lockfile declaration can hold.
+- The lockfile documentation clarifies that live declarations in owner
+  lockfiles can contain an empty `renamed` list.
+- The schedule guide documents the maximum `INTERVAL` of 65,535 and the
+  400-year search for the next occurrence.
+- The JSON report guide explains that configuration, integrity and operational
+  errors fail both gates. The example gives the correct field and repair
+  advice for an empty source pattern.
+- A pattern member removed by narrowing the pattern in a commit is dated
+  from that commit, and earlier drift is kept, instead of staying
+  provisionally fresh.
+- Writes that would add a document to an existing dependency cycle are
+  refused, and the refusal shows a cycle containing the new citation.
+- `explain` reports a dependency cycle for every document that takes part in
+  it, not only for those on the shortest cycle shown.
+- A configuration error in a project consulted only for the history of a
+  removed pattern member no longer fails the citing project's check.
+- The human report names a due upstream document and its known deadline even
+  when the citation between them cannot be judged.
+- Bash completion offers the intended command's options when an earlier
+  argument, such as a directory given to `-C`, has a command's name.
+- A bare `.source-sentry/remotes/.lock` or `.yaml` is refused as a key in a
+  local lockfile, consistent with its treatment as an owner file with an
+  empty name.
+- Help and usage errors are plain under `--color never`.
+- A wrong `dtstart` value is reported as `invalid-schedule` however it is
+  written, including bare numbers and Boolean spellings.
+
+- `check` reports a remote identity whose live entry and tombstones, or
+  whose tombstones, are in owner lockfiles of different projects.
+- An `--at` value outside the supported range gets its own usage error
+  naming the supported UTC bounds, instead of being called invalid
+  RFC 3339. The command reference documents the range.
+- `check` says an upstream document is `overdue, timing unknown` on a
+  dependant's line when that is why it is due, instead of showing a future
+  date taken from another source.
+- `explain` on a plain source whose project config is invalid also lists
+  the direct citations it could read from other projects and names the
+  project that made the search incomplete. The error and exit 3 are
+  unchanged.
+- When a bulk answer fails in line-mode `review`, the output names the
+  reviews in that batch that were recorded, those that failed and those
+  not attempted.
+- In full-screen `review`, a held answer is withdrawn whenever the selected
+  sources change, including by a drag that starts on a blank area.
+- Retirement plans, including dry runs, explain why a record could not be
+  compared with its seal, and still let you retire it.
+- In a repository that stores refs as `reftable`, commands say that only
+  Git's default `files` ref storage is supported, instead of showing the
+  Git library's message.
+- Rollback no longer overwrites an edit saved while it prepares to restore
+  a rewritten file.
+- Creating a file, or putting back a deleted file during rollback, never
+  replaces a file that another program created at that path meanwhile.
+  The command exits 4 and asks for a fresh preview, also when a directory
+  has appeared there, or names the backup that holds the original bytes.
+- `attest` and `untrack` ask for a fresh preview if a living-series entry's
+  completion decision or retained source state changes during
+  confirmation, instead of recording a completion that no longer holds.
+- The command reference documents that `check`'s note on files outside
+  Git's index names up to ten paths and counts the rest, explains how to
+  move a whole project directory, and states that YAML dates are text
+  (`!!str` is allowed, `!!timestamp` is not).
+- `init`, `track` (also with `--from`), `untrack`, `rename`, `retire`,
+  `seal`, `attest` and `review` check again, just before writing, the facts
+  their approved plan relied on, such as a pattern's members, a source's
+  content or a path that had to be free. If one has changed, they write
+  nothing, exit 4 and ask for a fresh preview; interactive `review`
+  refreshes instead, also when the question's declaration or its existing
+  review was edited or removed, or a source, the document or the
+  configuration changed, meanwhile. The checks that `init`, `attest` and
+  `untrack` already made right after confirmation run first and keep their
+  exit 2. An edit that does not affect the plan, such as an equivalent
+  configuration change, is accepted.
+- `review` refuses an undo whose written file no longer matches the answer
+  it would restore, and keeps the answer, instead of ending the session.
+- `review` no longer silently records an answer for a document whose text
+  changed after its question was shown: line mode refuses the answer and
+  asks again (or records it under `--force`), and full-screen mode asks
+  whether to record it anyway or go back to read the document.
+- When an item of a bulk `review` answer fails, both modes name the
+  failing document and continue recording the remaining eligible reviews.
+- `review` documents that a save to the lockfile by another program just
+  before the write makes it ask the question again.
 
 ## [0.2.0] - 2026-11-22
 

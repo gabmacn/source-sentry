@@ -96,11 +96,10 @@ fn asked(app: &App) -> (String, &'static str, &'static [Answer<'static>]) {
 			"A sealed record.",
 			&[],
 		),
-		(None, _, _) => (
-			"Nothing is left to review.".to_owned(),
-			"Nothing is left.",
-			&[("q", "close", "close")],
-		),
+		(None, _, _) => {
+			let message = super::empty_message(app);
+			(message.to_owned(), message, &[("q", "close", "close")])
+		}
 	}
 }
 

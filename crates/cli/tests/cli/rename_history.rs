@@ -149,6 +149,54 @@ fn rename_history_keeps_sealed_and_living_series_credit() {
 	}
 }
 
+#[test]
+fn renaming_and_retiring_in_one_commit_keeps_series_credit() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\nseries:\n  audits:\n    pattern: '(?:original|renamed)-(?P<version>\\d+)\\.md'\n    version-kind: integer\n    lifecycle: records-only\n    schedule:\n      grace: 0\n      cadence:\n        dtstart: 2026-01-01\n        rrule: FREQ=MONTHLY\n",
+	);
+	repo.write("original-1.md", "# Audit\n");
+	repo
+		.run(&["track", "original-1.md", "--lockfile", ".", "--yes"])
+		.expect_code(0);
+	repo.run(&["seal", "original-1.md", "--yes"]).expect_code(0);
+	repo.commit_at("2026-01-01T12:00:00Z");
+
+	repo.git(&["mv", "original-1.md", "renamed-1.md"]);
+	repo
+		.run(&["rename", "original-1.md", "renamed-1.md", "--yes"])
+		.expect_code(0);
+	let file = "source-sentry.lock";
+	let renamed: Value = serde_json::from_str(&repo.read(file)).unwrap();
+	repo
+		.run(&["retire", "renamed-1.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-02-01T12:00:00Z");
+
+	let explained =
+		repo.run(&["explain", "audits", "--at", "2026-02-02T12:00:00Z"]);
+	explained.expect_code(0);
+	assert!(
+		explained.stdout.contains("counted from 2026-01-01"),
+		"{}",
+		explained.stdout
+	);
+	assert!(
+		explained.stdout.contains(
+			"cadence date 2026-01-01, last day 2026-01-01: credited to renamed-1.md"
+		),
+		"{}",
+		explained.stdout
+	);
+	let retired: Value = serde_json::from_str(&repo.read(file)).unwrap();
+	assert_eq!(retired["schema"], 1);
+	assert_eq!(
+		retired["retired"]["renamed-1.md"][0]["renamed"],
+		renamed["documents"]["renamed-1.md"]["renamed"]
+	);
+}
+
 /// Rooted provenance and rebased source obligations survive project changes.
 #[test]
 fn rename_history_reexpresses_existing_provenance_across_projects() {
@@ -309,6 +357,47 @@ fn rename_history_reexpresses_provenance_in_a_stranded_declaration_repair() {
 	let lock: Value =
 		serde_json::from_str(&repo.read("product/source-sentry.lock")).unwrap();
 	assert_eq!(lock["documents"]["new.md"]["renamed"][0]["from"], "/old.md");
+}
+
+#[test]
+fn moving_a_tombstone_into_a_new_project_reexpresses_its_rename_chain() {
+	let repo = TestRepo::init();
+	repo.write("product/old.md", "# Guide\n");
+	repo
+		.run(&["track", "product/old.md", "--lockfile", ".", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-01-02T12:00:00Z");
+	repo.git(&["mv", "product/old.md", "product/new.md"]);
+	repo
+		.run(&["rename", "product/old.md", "product/new.md", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["retire", "product/new.md", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "product/new.md", "--lockfile", ".", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-02-01T12:00:00Z");
+
+	repo.write("product/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo
+		.run(&[
+			"track",
+			"product/new.md",
+			"--from",
+			"lockfile:.",
+			"--to",
+			"lockfile:product",
+			"--yes",
+		])
+		.expect_code(0);
+
+	let lock: Value =
+		serde_json::from_str(&repo.read("product/source-sentry.lock")).unwrap();
+	assert_eq!(
+		lock["retired"]["new.md"][0]["renamed"][0]["from"],
+		"/old.md"
+	);
 }
 
 /// Re-expressing sources preserves their independent declaration clocks,
@@ -538,6 +627,50 @@ fn rename_history_keeps_the_clocks_of_citing_documents_after_retirement() {
 	assert_eq!(after["deadline"], before["deadline"]);
 	assert_eq!(after["facts"], json!(["stale"]));
 	assert_eq!(retired["diagnostics"], json!([]));
+}
+
+#[test]
+fn renaming_and_retiring_in_one_commit_keeps_the_citing_documents_drift_date() {
+	let repo = TestRepo::init();
+	repo.write("procedure.md", "# Original procedure\n");
+	repo.write("cite.md", "# Overview\n");
+	for args in [
+		&["track", "procedure.md", "--lockfile", ".", "--yes"][..],
+		&[
+			"track",
+			"cite.md",
+			"--source",
+			"procedure.md",
+			"--grace",
+			"5",
+			"--yes",
+		],
+		&["attest", "cite.md", "--yes"],
+	] {
+		repo.run(args).expect_code(0);
+	}
+	repo.commit_at("2026-08-01T12:00:00Z");
+	repo.write("procedure.md", "# Updated procedure\n");
+	repo.commit_at("2026-08-03T12:00:00Z");
+
+	repo.git(&["mv", "procedure.md", "current.md"]);
+	repo
+		.run(&["rename", "procedure.md", "current.md", "--yes"])
+		.expect_code(0);
+	repo.run(&["retire", "current.md", "--yes"]).expect_code(0);
+	repo.commit_at("2026-08-12T12:00:00Z");
+
+	let report = repo
+		.run(&["check", "--format", "json", "--at", "2026-08-13T12:00:00Z"])
+		.json();
+	let cited = document(&report, "cite.md");
+	assert_eq!(cited["sources"][0]["path"], "current.md");
+	assert_eq!(
+		cited["sources"][0]["clock"]["since"],
+		"2026-08-03T12:00:00Z"
+	);
+	assert_eq!(cited["deadline"]["due"], "2026-08-08");
+	assert_eq!(cited["facts"], json!(["stale", "due", "overdue"]));
 }
 
 /// A document that cites a document of another project keeps its clock,

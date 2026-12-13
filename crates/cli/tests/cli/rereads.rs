@@ -141,6 +141,59 @@ fn the_command_to_copy_records_a_reread() {
 	assert_eq!(facts(&report), ["fresh"]);
 }
 
+/// Confirmation and explanation both display reviews in the configured zone.
+#[test]
+fn review_instants_are_shown_in_the_project_zone() {
+	let repo = TestRepo::init();
+	let schedule = json!({"reread": monthly()});
+	host(
+		&repo,
+		"time-zone: America/New_York\n",
+		&reread_at("2026-08-05T02:00:01Z", &schedule),
+	);
+	repo.commit_at("2026-08-05T12:00:00Z");
+
+	let explain = repo.run(&["explain", "docs/host.md", "--at", AT]);
+	explain.expect_code(0);
+	assert!(
+		explain
+			.stdout
+			.contains("last reread at 2026-08-04 22:00:01 EDT by QA"),
+		"{}",
+		explain.stdout
+	);
+
+	let attest = repo.run(&[
+		"attest",
+		"docs/host.md",
+		"--reread",
+		"--reviewer",
+		"QA",
+		"--yes",
+	]);
+	attest.expect_code(0);
+	let lock: Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	let at: jiff::Timestamp = lock["documents"]["docs/host.md"]["reviewed"]["at"]
+		.as_str()
+		.unwrap()
+		.parse()
+		.unwrap();
+	let local = at.in_tz("America/New_York").unwrap();
+	let format = if local.second() == 0 {
+		"%Y-%m-%d %H:%M %Z"
+	} else {
+		"%Y-%m-%d %H:%M:%S %Z"
+	};
+	assert!(
+		attest
+			.stdout
+			.contains(&format!("Reviewed by QA at {}", local.strftime(format))),
+		"{}",
+		attest.stdout
+	);
+}
+
 /// Attesting the sources of a document leaves its last reread, and so its
 /// reread deadline, as they were, and the command to copy is not printed
 /// while a source is stale.
@@ -347,6 +400,38 @@ fn a_context_rule_can_fail_an_overdue_reread() {
 			"production",
 		])
 		.expect_code(0);
+}
+
+#[test]
+fn a_passing_reread_due_document_still_gets_its_command() {
+	let repo = TestRepo::init();
+	host(
+		&repo,
+		"define:\n  contexts:\n    allow:\n      fallback: pass\n",
+		&reread_at("2026-08-05T10:00:00Z", &json!({"reread": monthly()})),
+	);
+	repo.commit_at("2026-08-05T12:00:00Z");
+
+	let run = repo.run(&[
+		"check",
+		"--at",
+		"2026-09-01T12:00:00Z",
+		"--context",
+		"allow",
+	]);
+	run.expect_code(0);
+	assert!(
+		run.stdout.contains("pass  docs/host.md  reread-due"),
+		"{}",
+		run.stdout
+	);
+	assert!(
+		run
+			.stdout
+			.contains("source-sentry attest docs/host.md --reread"),
+		"{}",
+		run.stdout
+	);
 }
 
 /// `track --reread` writes a reread schedule as `--cadence` writes a

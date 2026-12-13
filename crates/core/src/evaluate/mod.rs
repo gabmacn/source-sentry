@@ -22,8 +22,8 @@ pub mod settings;
 
 pub use run::{
 	AppliedContext, AppliedRule, CompletionState, DocumentState, DocumentSubject,
-	Evaluation, Gates, LiveDocument, MemberCompletion, RecordCheck, RecordState,
-	RereadBase, RereadClock, RuleOrigin, SeriesCadence, SeriesKey, SeriesSubject,
-	SourceReport, SourceState, StartedClock, Subject, SubjectKind, Timing, check,
-	context_errors, unloadable,
+	Evaluation, Gates, HistoricalSourcePath, LiveDocument, MemberCompletion,
+	RecordCheck, RecordState, RereadBase, RereadClock, RuleOrigin, SeriesCadence,
+	SeriesKey, SeriesSubject, SourceReport, SourceState, StartedClock, Subject,
+	SubjectKind, Timing, check, context_errors, unloadable,
 };

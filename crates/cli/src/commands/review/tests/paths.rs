@@ -79,6 +79,7 @@ fn check_paths(case: &Value) {
 		context: "default".to_owned(),
 		reviewer: Some("Test Reviewer".to_owned()),
 		plain: false,
+		force: false,
 		all: false,
 	};
 	let mut script = Script::at(
@@ -142,4 +143,18 @@ fn check_paths(case: &Value) {
 			.unwrap()
 		)
 	)));
+}
+
+/// Naming a pending document makes it eligible even before it is due.
+#[test]
+fn a_named_document_is_presented_before_its_review_day() {
+	let repo = Repo::new(json!({
+		"docs/due.md": {},
+		"docs/later.md": {"schedule": {"grace": 3650}},
+	}));
+	let mut script = Script::answers(&repo, &[Answer::Quit]);
+	repo.run(&["docs/later.md"], &mut script).unwrap();
+
+	assert_eq!(script.shown, [local("docs/later.md")]);
+	assert!(script.displays[0].contains("unattested"));
 }

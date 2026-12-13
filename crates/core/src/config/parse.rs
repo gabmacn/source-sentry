@@ -8,9 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, Visitor};
+use serde::de::value::{MapAccessDeserializer, StrDeserializer};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_saphyr::Spanned;
 
 use super::error::{ConfigError, ConfigErrorKind};
@@ -213,28 +215,75 @@ pub(super) struct SeriesDefinition {
 /// Returns every mistake found in the file on its own: YAML and type errors
 /// (only the first one, because parsing stops there), keys this kind may not
 /// set, empty values, unsupported versions, invalid names and patterns, and
-/// rules that target `fresh`.
+/// rules that target `fresh`. When `policy` is disabled, context definitions
+/// and rules are read as YAML without applying their policy schema.
 pub(super) fn parse(
 	path: &RepoPath,
 	kind: ConfigKind,
 	bytes: &[u8],
+	policy: bool,
 ) -> Result<Parsed, Vec<ConfigError>> {
 	let Ok(text) = std::str::from_utf8(bytes) else {
 		return Err(vec![ConfigError::new(path, ConfigErrorKind::NotUtf8)]);
 	};
-	let raw = diagnose::deserialize::<RawFile>(path, kind, text)
-		.map_err(|error| vec![*error])?;
+	if policy {
+		parse_file(
+			path,
+			kind,
+			text,
+			std::convert::identity,
+			std::convert::identity,
+		)
+	} else {
+		parse_file(
+			path,
+			kind,
+			text,
+			|field| retain_rules_setting(&field),
+			|_: Field<de::IgnoredAny>| Field::Absent,
+		)
+	}
+}
+
+/// Parses each setting with the schema needed by the caller.
+fn parse_file<R, C>(
+	path: &RepoPath,
+	kind: ConfigKind,
+	text: &str,
+	rules: impl FnOnce(Field<R>) -> Field<RawRules>,
+	contexts: impl FnOnce(Field<C>) -> Field<RawContexts>,
+) -> Result<Parsed, Vec<ConfigError>>
+where
+	R: serde::de::DeserializeOwned,
+	C: serde::de::DeserializeOwned,
+{
+	let raw =
+		diagnose::deserialize(path, kind, text).map_err(|error| vec![*error])?;
 	let mut converter = Converter {
 		path,
 		kind,
 		errors: Vec::new(),
 		lines: crate::yaml::field_lines(text).unwrap_or_default(),
 	};
-	let parsed = converter.file(raw);
+	let parsed = converter.file(raw, rules, contexts);
 	if converter.errors.is_empty() {
 		Ok(parsed)
 	} else {
 		Err(converter.errors)
+	}
+}
+
+/// Preserves only whether scoped rules were written. This still lets the
+/// loader reject a `rules` setting where the configuration kind forbids it.
+fn retain_rules_setting(field: &Field<de::IgnoredAny>) -> Field<RawRules> {
+	match field {
+		Field::Absent => Field::Absent,
+		Field::Null(position) | Field::Value(Located { position, .. }) => {
+			Field::Value(Located {
+				value: BTreeMap::new(),
+				position: *position,
+			})
+		}
 	}
 }
 
@@ -295,8 +344,7 @@ pub(super) fn position_of(location: &serde_saphyr::Location) -> Position {
 /// by this text.
 pub(super) const BOOLEAN: &str = "`true` or `false`, without quotes";
 
-/// A boolean written as a YAML boolean, never as a quoted string such as
-/// `"true"`, which the parser would otherwise read as one.
+/// A YAML boolean, resolved from a plain scalar or an explicit boolean tag.
 #[derive(Debug)]
 struct StrictBool(bool);
 
@@ -372,15 +420,65 @@ impl<'de> Deserialize<'de> for StrictString {
 	}
 }
 
+/// What the enum name visitor expects. Diagnostics recognize numeric and
+/// boolean scalars by this text.
+pub(super) const ENUM_NAME: &str = "a text name";
+
+/// Reads a config enum using the scalar type selected by YAML. The parser's
+/// enum reader can pass through a scalar's text even when its tag makes it
+/// a number, boolean or null. The mapping form of a unit variant still works.
+#[derive(Debug)]
+struct EnumName<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for EnumName<T> {
+	fn deserialize<D: Deserializer<'de>>(
+		deserializer: D,
+	) -> Result<Self, D::Error> {
+		struct NameVisitor<T>(PhantomData<T>);
+
+		impl<'de, T: Deserialize<'de>> Visitor<'de> for NameVisitor<T> {
+			type Value = EnumName<T>;
+
+			fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+				formatter.write_str(ENUM_NAME)
+			}
+
+			fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+				T::deserialize(StrDeserializer::new(name)).map(EnumName)
+			}
+
+			fn visit_map<A: MapAccess<'de>>(
+				self,
+				mut map: A,
+			) -> Result<Self::Value, A::Error> {
+				let value = T::deserialize(MapAccessDeserializer::new(&mut map))?;
+				if map
+					.next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+					.is_some()
+				{
+					return Err(de::Error::invalid_length(2, &"one variant"));
+				}
+				Ok(EnumName(value))
+			}
+		}
+
+		deserializer.deserialize_any(NameVisitor(PhantomData))
+	}
+}
+
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct RawFile {
+#[serde(
+	rename_all = "kebab-case",
+	deny_unknown_fields,
+	bound(deserialize = "R: Deserialize<'de>, C: Deserialize<'de>")
+)]
+struct RawFile<R, C> {
 	#[serde(default)]
 	version: Field<WholeNumber>,
 	#[serde(default)]
 	time_zone: Field<StrictString>,
 	#[serde(default)]
-	define: Field<RawDefine>,
+	define: Field<RawDefine<C>>,
 	#[serde(default)]
 	root: Field<StrictBool>,
 	#[serde(default)]
@@ -396,27 +494,55 @@ struct RawFile {
 	#[serde(default)]
 	documents: Field<RawDocuments>,
 	#[serde(default)]
-	rules: Field<BTreeMap<String, Item<Vec<Item<Rule>>>>>,
+	rules: Field<R>,
 	#[serde(default)]
 	series: Field<BTreeMap<String, Item<RawSeries>>>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct RawDefine {
+#[serde(
+	rename_all = "kebab-case",
+	deny_unknown_fields,
+	bound(deserialize = "C: Deserialize<'de>")
+)]
+struct RawDefine<C> {
 	#[serde(default)]
 	classes: Field<BTreeMap<String, Item<Option<RawClass>>>>,
 	#[serde(default)]
-	contexts: Field<BTreeMap<String, Item<RawContext>>>,
+	contexts: Field<C>,
 }
+
+type RawRules = BTreeMap<String, Item<Vec<Item<RawRule>>>>;
+type RawContexts = BTreeMap<String, Item<RawContext>>;
 
 /// A context as written, keeping each rule's position.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct RawContext {
-	fallback: Outcome,
+	fallback: EnumName<Outcome>,
 	#[serde(default)]
-	rules: Vec<Item<Rule>>,
+	rules: Field<Vec<Item<RawRule>>>,
+}
+
+/// The rule fields whose names use the same YAML typing as context fallbacks.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct RawRule {
+	#[serde(default)]
+	classes: Vec<ClassName>,
+	facts: Vec<EnumName<Fact>>,
+	outcome: EnumName<Outcome>,
+}
+
+impl RawRule {
+	/// Unwraps the typed names into the model's rule.
+	fn into_rule(self) -> Rule {
+		Rule {
+			classes: self.classes,
+			facts: self.facts.into_iter().map(|fact| fact.0).collect(),
+			outcome: self.outcome.0,
+		}
+	}
 }
 
 #[derive(Debug, Deserialize)]
@@ -443,7 +569,7 @@ struct RawAdapter {
 	#[serde(default, rename = "match")]
 	pattern: Field<String>,
 	#[serde(default)]
-	adapter: Field<Adapter>,
+	adapter: Field<EnumName<Adapter>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,9 +578,9 @@ struct RawSeries {
 	#[serde(default)]
 	pattern: Field<String>,
 	#[serde(default)]
-	version_kind: Field<VersionKind>,
+	version_kind: Field<EnumName<VersionKind>>,
 	#[serde(default)]
-	lifecycle: Field<Lifecycle>,
+	lifecycle: Field<EnumName<Lifecycle>>,
 	#[serde(default)]
 	schedule: Field<StrictSchedule>,
 }
@@ -537,7 +663,12 @@ impl Converter<'_> {
 		None
 	}
 
-	fn file(&mut self, raw: RawFile) -> Parsed {
+	fn file<R, C>(
+		&mut self,
+		raw: RawFile<R, C>,
+		rules: impl FnOnce(Field<R>) -> Field<RawRules>,
+		contexts: impl FnOnce(Field<C>) -> Field<RawContexts>,
+	) -> Parsed {
 		let version_absent = matches!(raw.version, Field::Absent);
 		let version = self.top(raw.version, "version").map(|version| Located {
 			value: version.value.0,
@@ -547,7 +678,7 @@ impl Converter<'_> {
 		let time_zone = self.time_zone(raw.time_zone);
 		let define = self
 			.top(raw.define, "define")
-			.map(|define| self.define(define));
+			.map(|define| self.define(define, contexts));
 		let root = self.top(raw.root, "root").as_ref().map(StrictBool::located);
 		let inherit = self
 			.top(raw.inherit, "inherit")
@@ -571,7 +702,7 @@ impl Converter<'_> {
 			position: documents.position,
 			value: self.documents(documents.value),
 		});
-		let rules = self.top(raw.rules, "rules");
+		let rules = self.top(rules(raw.rules), "rules");
 		let rules = rules.map(|rules| Located {
 			position: rules.position,
 			value: self.rules(rules.value),
@@ -724,7 +855,11 @@ impl Converter<'_> {
 		})
 	}
 
-	fn define(&mut self, define: Located<RawDefine>) -> Define {
+	fn define<C>(
+		&mut self,
+		define: Located<RawDefine<C>>,
+		contexts: impl FnOnce(Field<C>) -> Field<RawContexts>,
+	) -> Define {
 		let mut checked = Define::default();
 		let classes = self.value(define.value.classes, "define.classes");
 		for (name, item) in classes.map(|classes| classes.value).unwrap_or_default()
@@ -747,29 +882,34 @@ impl Converter<'_> {
 				);
 			}
 		}
-		let contexts = self.value(define.value.contexts, "define.contexts");
+		let contexts =
+			self.value(contexts(define.value.contexts), "define.contexts");
 		for (name, Item(context)) in
 			contexts.map(|contexts| contexts.value).unwrap_or_default()
 		{
 			let setting = format!("define.contexts.{name}");
 			self.name(&name, "context name", &setting, context.position);
-			let mut rules = Vec::with_capacity(context.value.rules.len());
-			let mut positions = Vec::with_capacity(context.value.rules.len());
-			for (index, Item(rule)) in context.value.rules.into_iter().enumerate() {
-				if rule.value.facts.contains(&Fact::Fresh) {
+			let written_rules = self
+				.value(context.value.rules, &format!("{setting}.rules"))
+				.map_or_else(Vec::new, |rules| rules.value);
+			let mut rules = Vec::with_capacity(written_rules.len());
+			let mut positions = Vec::with_capacity(written_rules.len());
+			for (index, Item(rule)) in written_rules.into_iter().enumerate() {
+				let value = rule.value.into_rule();
+				if value.facts.contains(&Fact::Fresh) {
 					let field = format!("{setting}.rules[{index}].facts");
 					let position = self.position_of(&field).unwrap_or(rule.position);
 					self.fresh(&field, position);
 				}
 				positions.push(rule.position);
-				rules.push(rule.value);
+				rules.push(value);
 			}
 			checked.contexts.insert(
 				name,
 				Located {
 					value: DefinedContext {
 						context: Context {
-							fallback: context.value.fallback,
+							fallback: context.value.fallback.0,
 							rules,
 						},
 						rules: positions,
@@ -909,7 +1049,7 @@ impl Converter<'_> {
 				checked.push(Located {
 					value: AdapterMapping {
 						pattern,
-						adapter: adapter.value,
+						adapter: adapter.value.0,
 					},
 					position: mapping.position,
 				});
@@ -921,16 +1061,19 @@ impl Converter<'_> {
 		}
 	}
 
-	fn rules(
-		&mut self,
-		rules: BTreeMap<String, Item<Vec<Item<Rule>>>>,
-	) -> RuleMap {
+	fn rules(&mut self, rules: RawRules) -> RuleMap {
 		let mut checked = BTreeMap::new();
 		for (context, Item(list)) in rules {
 			let setting = format!("rules.{context}");
 			self.name(&context, "context name", &setting, list.position);
 			let mut kept = Vec::with_capacity(list.value.len());
-			for (index, Item(rule)) in list.value.into_iter().enumerate() {
+			for (index, Item(Located { position, value })) in
+				list.value.into_iter().enumerate()
+			{
+				let rule = Located {
+					position,
+					value: value.into_rule(),
+				};
 				if rule.value.facts.contains(&Fact::Fresh) {
 					let field = format!("{setting}[{index}].facts");
 					let position = self.position_of(&field).unwrap_or(rule.position);
@@ -1004,8 +1147,8 @@ impl Converter<'_> {
 					Located {
 						value: SeriesDefinition {
 							pattern,
-							version_kind: version_kind.value,
-							lifecycle: lifecycle.value,
+							version_kind: version_kind.value.0,
+							lifecycle: lifecycle.value.0,
 							cadence_position: self
 								.position_of(&format!("{setting}.schedule.cadence")),
 							schedule,

@@ -29,9 +29,6 @@ pub(in crate::evaluate::run) struct Finisher<'a> {
 	/// The series entries awaiting their seal, which `awaiting-seal`
 	/// already flags, so that no reread schedule applies to them.
 	pub(in crate::evaluate::run) awaiting: &'a BTreeSet<DocumentId>,
-	/// Whether reread schedules are evaluated, which they are not for the
-	/// documents another project cites.
-	pub(in crate::evaluate::run) rereads: bool,
 }
 
 impl Finisher<'_> {
@@ -89,6 +86,7 @@ impl Finisher<'_> {
 					.map(|pending| {
 						let mut report = pending.report;
 						if let Some(slot) = pending.slot {
+							report.history = self.answers.source_history(slot).to_vec();
 							let location = claim.location_of(pending.field);
 							report.timing = context.timing(
 								self.answers.get(slot),
@@ -140,9 +138,9 @@ impl Finisher<'_> {
 	/// reread schedule applies to it: it has none, it is a series entry
 	/// awaiting its seal, it is only cited by the project evaluated, or its
 	/// last reread is dated after the instant of evaluation, which is
-	/// reported. `recurrence` is its validated reread
-	/// schedule, or `None` when the schedule is invalid, which was reported
-	/// where it is written. `declared` answers its declaration's clock when
+	/// reported even when the document is only cited. `recurrence` is the
+	/// validated local reread schedule, or `None` for a cited document or an
+	/// invalid schedule. `declared` answers its declaration's clock when
 	/// it was never reread.
 	///
 	/// The count starts at the stored instant of its last reread, or, for a
@@ -157,8 +155,7 @@ impl Finisher<'_> {
 		recurrence: Option<&Recurrence>,
 		declared: Option<Answer<'_>>,
 	) -> Option<RereadClock> {
-		if !self.rereads
-			|| settings.reread.value.is_none()
+		if settings.reread.value.is_none()
 			|| self.awaiting.contains(&claim.document)
 		{
 			return None;
@@ -255,15 +252,18 @@ fn future_reread(
 		claim.location_of(format!("{}.reviewed", claim.field)),
 		format!(
 			"the last reread of `{}` is dated {reviewed}, after the instant of \
-			 evaluation, {at}. A reread dated in the future would postpone the \
-			 next one: correct `reviewed.at` to when the document was reread",
+			 evaluation, {at}. If `reviewed.at` is wrong, correct it to when the \
+			 document was reread. For a historical check, use `--rev` to select \
+			 a snapshot from before this reread, or use `--at` to evaluate at \
+			 or after the recorded time",
 			claim.document
 		),
 	)
 	.about(claim.document.clone())
 }
 
-/// A live document's own facts and its next deadline.
+/// A live document's own facts and its next deadline. A missing or
+/// unhashable source leaves it without facts.
 ///
 /// - An unattested document carries `unattested`, and its declaration's
 ///   clock is its only change clock.
@@ -284,7 +284,13 @@ fn live_facts(
 	live: &LiveDocument,
 	at: Timestamp,
 ) -> (BTreeSet<Fact>, Option<Deadline>) {
+	let changes: Vec<Deadline> = live.change_deadlines().collect();
+	let reread = live.reread_deadline().copied();
 	let mut facts = BTreeSet::new();
+	if live.has_unavailable_sources() {
+		return (facts, earliest(changes.into_iter().chain(reread)));
+	}
+
 	if live.unattested.is_some() {
 		facts.insert(Fact::Unattested);
 	} else {
@@ -305,10 +311,8 @@ fn live_facts(
 		}
 	}
 
-	let changes: Vec<Deadline> = live.change_deadlines().collect();
 	deadline_facts(&changes, at, [Fact::Due, Fact::Overdue], &mut facts);
 
-	let reread = live.reread_deadline().copied();
 	deadline_facts(
 		reread.as_slice(),
 		at,

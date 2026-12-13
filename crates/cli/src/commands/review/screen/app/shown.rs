@@ -1,15 +1,15 @@
 //! The document on display, as the evaluation and the comparison read it.
 
-use std::fs;
 use std::rc::Rc;
 
+use source_sentry_core::claims::Claim;
 use source_sentry_core::evaluate::SourceState as State;
-use source_sentry_core::model::{
-	Declaration, DocumentId, ObjectId, Outcome, RepoPath,
-};
-use source_sentry_core::mutate::DocumentDiff;
+use source_sentry_core::model::{ObjectId, Outcome, RepoPath};
 
 use super::super::super::changes::{self, Entry};
+use super::super::super::session::{
+	ComparedDeclaration, Comparison, DocumentText, document_text,
+};
 use super::super::super::state::{
 	Document, Key as Id, Named as _, Stamp, State as Evaluated,
 };
@@ -25,9 +25,9 @@ pub(in super::super) struct Shown {
 	pub(in super::super) name: String,
 	/// Why it joined or returned during the session.
 	pub(in super::super) reason: Option<String>,
-	/// Its declaration in the evaluation it was read under, with every
-	/// source's baseline and review.
-	pub(in super::super) record: Option<Declaration>,
+	/// Its declaration and placement in the evaluation it was read under.
+	record: Option<ComparedDeclaration>,
+	text_bytes: DocumentText,
 	/// Its lines, or why they cannot be shown.
 	pub(in super::super) text: Result<Vec<String>, String>,
 	/// What the evaluation and the comparison made of it.
@@ -80,7 +80,7 @@ pub(in super::super) struct Live {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct Compared {
 	/// The comparison that an answer approves.
-	pub(in super::super) diff: DocumentDiff,
+	pub(in super::super) comparison: Comparison,
 	/// Its changed files, in the order of the sources that declare them.
 	pub(in super::super) files: Vec<File>,
 	/// How many files its sources hold, changed or not.
@@ -102,10 +102,10 @@ pub(in super::super) struct File {
 impl Compared {
 	/// The changed files of `diff`, with how many files it holds and when a
 	/// source was last reviewed.
-	fn of(workspace: &Workspace, diff: DocumentDiff) -> Self {
+	fn of(workspace: &Workspace, comparison: Comparison) -> Self {
 		let mut files = Vec::new();
 		let mut total = 0;
-		for (owner, source) in diff.sources.iter().enumerate() {
+		for (owner, source) in comparison.diff.sources.iter().enumerate() {
 			total += source.entries.len();
 			for entry in source.entries.iter().filter(|entry| entry.is_changed()) {
 				files.push(File {
@@ -115,7 +115,8 @@ impl Compared {
 			}
 		}
 
-		let reviewed = diff
+		let reviewed = comparison
+			.diff
 			.sources
 			.iter()
 			.filter_map(|source| source.reviewed.as_ref())
@@ -128,7 +129,7 @@ impl Compared {
 				)
 			});
 		Self {
-			diff,
+			comparison,
 			files,
 			total,
 			reviewed,
@@ -137,6 +138,20 @@ impl Compared {
 }
 
 impl Shown {
+	/// Whether the text available for this question is still current.
+	pub(super) fn text_is_current(&self, workspace: &Workspace) -> bool {
+		self.text_bytes == document_text(workspace, &self.id)
+	}
+
+	/// Whether the latest evaluation saw the same declaration and placement.
+	pub(super) fn declaration_is_current(&self, state: &Evaluated) -> bool {
+		match (&self.record, claim(state, &self.id)) {
+			(Some(record), Some(claim)) => record.matches(claim),
+			(None, None) => true,
+			_ => false,
+		}
+	}
+
 	/// What the evaluation said of it, unless it is a sealed record.
 	pub(in super::super) fn live(&self) -> Option<&Live> {
 		match &self.reading {
@@ -181,8 +196,8 @@ impl Shown {
 	}
 
 	/// The comparison that an answer approves, when it could be compared.
-	pub(in super::super) fn diff(&self) -> Option<&DocumentDiff> {
-		self.compared().map(|compared| &compared.diff)
+	pub(in super::super) fn comparison(&self) -> Option<&Comparison> {
+		self.compared().map(|compared| &compared.comparison)
 	}
 
 	/// Why it could not be compared, if it could not.
@@ -258,32 +273,26 @@ pub(super) fn reports(document: &Document) -> Vec<Report> {
 		.collect()
 }
 
-/// The declaration of `id` in an evaluation's inventory.
-pub(super) fn declaration<'s>(
-	state: &'s Evaluated,
-	id: &Id,
-) -> Option<&'s Declaration> {
+/// The claim of `id` in an evaluation's inventory.
+fn claim<'s>(state: &'s Evaluated, id: &Id) -> Option<&'s Claim> {
 	state
 		.inventories
 		.get(&id.project)?
 		.claims
 		.iter()
 		.find(|claim| claim.document == id.document)
-		.map(|claim| &claim.declaration)
 }
 
 /// A document's lines as the pane shows them, or why they cannot be shown.
-pub(super) fn text(
-	workspace: &Workspace,
-	id: &Id,
-) -> Result<Vec<String>, String> {
-	match &id.document {
-		DocumentId::Local(path) => fs::read_to_string(workspace.file(path))
+fn text_lines(text: &DocumentText) -> Result<Vec<String>, String> {
+	match text {
+		Ok(Some(bytes)) => std::str::from_utf8(bytes)
 			.map(|text| text.lines().map(changes::expand_tabs).collect())
 			.map_err(|error| format!("The document cannot be read: {error}.")),
-		DocumentId::Remote(_) => {
+		Ok(None) => {
 			Err("A remote document is read in its source application.".to_owned())
 		}
+		Err(error) => Err(format!("The document cannot be read: {error}.")),
 	}
 }
 
@@ -301,15 +310,28 @@ impl App<'_> {
 	/// Loads a document: its comparison, its changed files and its text.
 	pub(super) fn read(&self, id: &Id) -> Shown {
 		let workspace = self.workspace();
+		let compared = self
+			.session
+			.state
+			.documents
+			.get(id)
+			.map(|_| self.session.compare_evaluated(id));
+		let text_bytes = match &compared {
+			Some(Ok(compared)) => compared.text.clone(),
+			_ => document_text(workspace, id),
+		};
 		let mut shown = Shown {
 			id: id.clone(),
 			name: id.display(workspace),
 			reason: self.session.reasons.get(id).cloned(),
-			record: declaration(&self.session.state, id).cloned(),
-			text: text(workspace, id),
+			record: claim(&self.session.state, id).map(ComparedDeclaration::of),
+			text: text_lines(&text_bytes),
+			text_bytes,
 			reading: Reading::Sealed,
 		};
-		let Some(document) = self.session.state.documents.get(id) else {
+		let (Some(document), Some(compared)) =
+			(self.session.state.documents.get(id), compared)
+		else {
 			return shown;
 		};
 
@@ -326,7 +348,7 @@ impl App<'_> {
 				.map(|path| workspace.display_path(path))
 				.collect(),
 		};
-		shown.reading = match self.session.compare_evaluated(id) {
+		shown.reading = match compared {
 			Ok(diff) => Reading::Compared {
 				live,
 				compared: Compared::of(workspace, diff),

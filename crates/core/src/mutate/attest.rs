@@ -61,6 +61,9 @@ pub struct AttestSummary {
 	/// The completion recorded for a `living` series entry, when this
 	/// attestation completes it.
 	pub completed: Option<Review>,
+	/// The state to recheck after approval when this is a living entry that
+	/// has yet to complete.
+	pub completion_check: Option<CompletionCheck>,
 }
 
 /// One attested source.
@@ -144,12 +147,6 @@ pub fn attest<S: Snapshot>(
 	}
 	repo.refuse_errors(&claim.document, TOLERATED)?;
 	let observed = observe(&repo, claim, &request.selection)?;
-	refuse_new_empty_patterns(claim, &observed)?;
-	if observed.sources.is_empty() && !request.reread {
-		return Err(MutateError::NothingToAttest {
-			document: claim.document.clone(),
-		});
-	}
 	let expectations = observed.expectations();
 	if let Some(given) = &request.expectations {
 		let mismatches = compare(&expectations, given);
@@ -159,6 +156,13 @@ pub fn attest<S: Snapshot>(
 				mismatches,
 			});
 		}
+	}
+
+	refuse_new_empty_patterns(claim, &observed)?;
+	if observed.sources.is_empty() && !request.reread {
+		return Err(MutateError::NothingToAttest {
+			document: claim.document.clone(),
+		});
 	}
 
 	let review = Review::new(request.at, reviewer);
@@ -173,7 +177,12 @@ pub fn attest<S: Snapshot>(
 	if request.reread {
 		declaration.reviewed = Some(review.clone());
 	}
-	let completed = completes(&repo, claim, &observed)?.then(|| review.clone());
+	let selected = observed.sources.iter().map(|source| source.index).collect();
+	let completion_check = CompletionCheck::capture(&repo, claim, selected)?;
+	let completed = completion_check
+		.as_ref()
+		.is_some_and(CompletionCheck::completes)
+		.then(|| review.clone());
 	if let Some(completed) = &completed {
 		declaration.completed = Some(completed.clone());
 	}
@@ -192,6 +201,7 @@ pub fn attest<S: Snapshot>(
 			review,
 			reread: request.reread,
 			completed,
+			completion_check,
 		},
 	})
 }
@@ -368,44 +378,97 @@ fn member_spelling(
 	}
 }
 
-/// Whether this attestation completes a `living` series entry: the document
-/// has no `completed` yet, is a member of a `living` series, and once the
-/// selected sources are recorded, every source is attested at its current
-/// oid, every current match of a pattern included and no former member
-/// outstanding. A pattern that matches nothing, has no members and was never
-/// reviewed is not attested, so it withholds completion.
-///
-/// # Errors
-///
-/// Fails when the backend fails.
-fn completes<S: Snapshot>(
+/// The retained sources and completion decision of a living-series plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionCheck {
+	document: DocumentId,
+	handled: BTreeSet<usize>,
+	state: CompletionState,
+}
+
+impl CompletionCheck {
+	/// Captures the completion decision, assuming the operation attests or
+	/// removes the original declaration indices in `handled`.
+	pub(super) fn capture<S: Snapshot>(
+		repo: &Repo<'_, S>,
+		claim: &Claim,
+		handled: BTreeSet<usize>,
+	) -> Result<Option<Self>, MutateError> {
+		Ok(completion_state(repo, claim, &handled)?.map(|state| Self {
+			document: claim.document.clone(),
+			handled,
+			state,
+		}))
+	}
+
+	/// Whether the approved operation would give the entry its first
+	/// completion marker.
+	pub(super) fn completes(&self) -> bool {
+		self.state.completes
+	}
+
+	/// Recomputes the completion decision with a fresh snapshot and its
+	/// inventory. The decision, per-source membership and canonical state
+	/// must all agree with the preview, even when it showed no completion.
+	/// The write plan still guards the bytes of the approved declaration.
+	/// # Errors
+	/// Fails when the backend cannot read the retained sources.
+	pub fn still_matches<S: Snapshot>(
+		&self,
+		snapshot: &S,
+		inventory: &Inventory,
+	) -> Result<bool, MutateError> {
+		let mut claims = inventory.claims_of(&self.document);
+		let (Some(claim), None) = (claims.next(), claims.next()) else {
+			return Ok(false);
+		};
+		let repo = Repo::new(snapshot, inventory)?;
+		Ok(
+			completion_state(&repo, claim, &self.handled)?.as_ref()
+				== Some(&self.state),
+		)
+	}
+}
+
+/// The decision and the source inputs it rests on. Canonical values are
+/// stored once per file, even when several sources cover it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CompletionState {
+	sources: Vec<ResolvedSource>,
+	canonical: BTreeMap<RepoPath, Canonical>,
+	completes: bool,
+}
+
+/// Evaluates a pending living entry after the caller attests or removes
+/// `handled`. A pattern must attest every current match and still needs
+/// review evidence when empty.
+fn completion_state<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	claim: &Claim,
-	observed: &Observed,
-) -> Result<bool, MutateError> {
-	if claim.declaration.completed.is_some() {
-		return Ok(false);
+	handled: &BTreeSet<usize>,
+) -> Result<Option<CompletionState>, MutateError> {
+	if claim.declaration.completed.is_some() || claim.is_sealed() {
+		return Ok(None);
 	}
 	let DocumentId::Local(path) = &claim.document else {
-		return Ok(false);
+		return Ok(None);
 	};
 	let living = repo
 		.inventory
 		.series_of(path)
 		.is_some_and(|(series, _)| series.series.lifecycle == Lifecycle::Living);
-	// A source that discovery could not resolve can never count as attested.
-	if !living || claim.sources.len() != claim.declaration.sources.len() {
-		return Ok(false);
+	if !living {
+		return Ok(None);
 	}
-	let selected: BTreeSet<usize> =
-		observed.sources.iter().map(|source| source.index).collect();
-	let rest: Vec<&ResolvedSource> = claim
+
+	let sources: Vec<_> = claim
 		.sources
 		.iter()
-		.filter(|source| !selected.contains(&source.index()))
+		.filter(|source| !handled.contains(&source.index()))
+		.cloned()
 		.collect();
 	let mut files = BTreeSet::new();
-	for source in &rest {
+	for source in &sources {
 		match source {
 			ResolvedSource::Path(source) if source.exists => {
 				files.insert(source.path.clone());
@@ -413,20 +476,24 @@ fn completes<S: Snapshot>(
 			ResolvedSource::Pattern(source) => {
 				files.extend(source.matches.iter().flatten().cloned());
 			}
-			ResolvedSource::Path(_) => return Ok(false),
+			ResolvedSource::Path(_) => {}
 		}
 	}
 	let files: Vec<RepoPath> = files.into_iter().collect();
-	let canonical = repo.canonical(&files)?;
-	let current: BTreeMap<RepoPath, ObjectId> = files
-		.into_iter()
-		.zip(canonical)
-		.filter_map(|(path, canonical)| match canonical {
-			Canonical::Oid(oid) => Some((path, oid)),
-			Canonical::Refused(_) => None,
-		})
-		.collect();
-	Ok(rest.iter().all(|source| is_fresh(claim, source, &current)))
+	let values = repo.canonical(&files)?;
+	let canonical = files.into_iter().zip(values).collect();
+
+	// A source that discovery could not resolve can never count as attested.
+	let completes = sources.len() + handled.len()
+		== claim.declaration.sources.len()
+		&& sources
+			.iter()
+			.all(|source| is_fresh(claim, source, &canonical));
+	Ok(Some(CompletionState {
+		sources,
+		canonical,
+		completes,
+	}))
 }
 
 /// Whether an unselected source is attested at its current oid. A pattern
@@ -434,11 +501,13 @@ fn completes<S: Snapshot>(
 fn is_fresh(
 	claim: &Claim,
 	source: &ResolvedSource,
-	current: &BTreeMap<RepoPath, ObjectId>,
+	current: &BTreeMap<RepoPath, Canonical>,
 ) -> bool {
 	let attested = |path: &RepoPath, attestation: Option<&Attestation>| {
-		attestation
-			.is_some_and(|attestation| current.get(path) == Some(&attestation.oid))
+		matches!(
+			(current.get(path), attestation),
+			(Some(Canonical::Oid(oid)), Some(attestation)) if *oid == attestation.oid
+		)
 	};
 	match source {
 		ResolvedSource::Path(source) => {

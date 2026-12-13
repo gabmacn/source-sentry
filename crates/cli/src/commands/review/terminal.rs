@@ -53,7 +53,7 @@ impl Interface for Terminal {
 	}
 
 	fn show(&mut self, workspace: &Workspace, view: &View) {
-		self.asked = workspace.display_document(&view.compared.document);
+		self.asked = workspace.display_document(&view.compared.diff.document);
 		output::data(&render::document(workspace, view, Paint::Styled, width()));
 	}
 

@@ -5,6 +5,10 @@ use std::fmt::Write as _;
 use source_sentry_core::model::SourceDecl;
 use source_sentry_core::mutate::{self, UntrackRequest, UntrackSummary};
 
+use super::apply::{
+	apply_checked, confirm_and_apply_with, recheck_completion, recheck_load,
+	recheck_mutation, same_plan,
+};
 use crate::cli::UntrackArgs;
 use crate::commands::load;
 use crate::describe;
@@ -25,8 +29,9 @@ pub(super) fn run(
 ) -> Result<u8, Failure> {
 	if args.ordered.is_empty() {
 		return Err(Failure::usage(
-			"name the sources to remove with --source or --pattern; to stop \
-			 tracking a document, use `retire`",
+			"name the sources to remove with --source or --pattern. To stop tracking \
+			 a lockfile document, use `retire`. For an on-file document, delete its \
+			 `source-sentry` key",
 		));
 	}
 	let snapshot = workspace
@@ -38,15 +43,40 @@ pub(super) fn run(
 	let request = UntrackRequest {
 		sources: workspace.removals(&inventory, &document, &args.ordered)?,
 		document,
+		at: super::now(),
+		recorder: super::person(workspace, None)?,
 	};
 	let planned = mutate::untrack(&snapshot, &inventory, &request)
 		.map_err(|error| Failure::mutate(workspace, &error))?;
-	super::apply::confirm_and_apply(
+	confirm_and_apply_with(
 		workspace,
 		&planned.plan,
 		&summary(workspace, &planned.summary),
 		args.confirm,
 		printer,
+		|| {
+			if let Some(check) = &planned.summary.completion_check {
+				let snapshot = workspace
+					.repository
+					.working_tree_snapshot()
+					.map_err(|error| Failure::backend_in(workspace, &error))?;
+				recheck_completion(workspace, &snapshot, check, "untrack")?;
+			}
+			apply_checked(workspace, &planned.plan, |fresh| {
+				let (_, inventory) = load(workspace, fresh).map_err(recheck_load)?;
+				let fresh = mutate::untrack(fresh, &inventory, &request)
+					.map_err(|error| recheck_mutation(workspace, &error))?;
+				same_plan(&planned, &fresh, || {
+					let document = workspace.display_document(&request.document);
+					if planned.summary.completion_check == fresh.summary.completion_check
+					{
+						format!("the declaration or source removals for {document} changed")
+					} else {
+						format!("the series completion inputs for {document} changed")
+					}
+				})
+			})
+		},
 	)
 }
 
@@ -66,6 +96,9 @@ fn summary(workspace: &Workspace, summary: &UntrackSummary) -> String {
 		let _ = writeln!(text, "  {kind}  `{declared}`");
 	}
 	let _ = writeln!(text, "{}", remaining(summary.declaration.sources.len()));
+	if summary.completed {
+		text.push_str("This completes the series entry.\n");
+	}
 	text
 }
 
@@ -77,7 +110,12 @@ fn remaining(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-	use super::remaining;
+	use std::fs;
+
+	use super::*;
+	use crate::cli::{Cli, Command};
+	use crate::commands::apply::tests::{Repo, save_before_commit_check};
+	use crate::exit;
 
 	/// One remaining source takes the singular verb.
 	#[test]
@@ -90,5 +128,46 @@ mod tests {
 	fn several_sources_remain() {
 		assert_eq!(remaining(2), "2 sources remain");
 		assert_eq!(remaining(0), "0 sources remain");
+	}
+
+	#[test]
+	fn a_save_after_the_completion_recheck_refuses_source_removal() {
+		let repo = Repo::new();
+		let lock = r#"{"schema":1,"documents":{"v1.md":{"sources":[{"path":"a.txt"},{"path":"b.txt"}]}},"retired":{}}"#;
+		repo.write("source-sentry.lock", lock);
+		repo.write(".source-sentry/source-sentry.yaml", "version: 1\nseries:\n  drafts:\n    pattern: 'v(?P<version>\\d+)\\.md'\n    version-kind: integer\n    lifecycle: living\n");
+		repo.write("v1.md", "# Draft\n");
+		repo.write("a.txt", "one\n");
+		repo.write("b.txt", "two\n");
+		repo.git(&["add", "--all"]);
+		let retained = repo.path("b.txt");
+		save_before_commit_check(move || fs::write(retained, "new\n").unwrap());
+
+		let matches = Cli::definition()
+			.try_get_matches_from([
+				"source-sentry",
+				"untrack",
+				"v1.md",
+				"--source",
+				"a.txt",
+				"--yes",
+			])
+			.unwrap();
+		let Command::Untrack(args) = Cli::from_matches(&matches).unwrap().command
+		else {
+			panic!("expected untrack")
+		};
+		let error = run(&repo.workspace(), &args, Printer::new(true)).unwrap_err();
+		assert_eq!(error.code, exit::OPERATIONAL);
+		assert!(
+			error.message.contains("series completion inputs for v1.md"),
+			"{}",
+			error.message
+		);
+		assert!(error.message.contains("fresh preview"), "{}", error.message);
+		assert_eq!(
+			fs::read_to_string(repo.path("source-sentry.lock")).unwrap(),
+			lock
+		);
 	}
 }

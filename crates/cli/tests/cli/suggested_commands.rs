@@ -115,11 +115,15 @@ fn the_on_file_seal_refusal_suggests_a_complete_move() {
 #[test]
 fn the_renormalize_advice_names_the_file() {
 	for (directory, repo_argument, expected) in [
-		("docs", None, "git add --renormalize -- ../src/a.rs"),
+		(
+			"docs",
+			None,
+			"git --literal-pathspecs add --renormalize -- ../src/a.rs",
+		),
 		(
 			"src",
 			Some("../docs"),
-			"git -C ../docs add --renormalize -- ../src/a.rs",
+			"git -C ../docs --literal-pathspecs add --renormalize -- ../src/a.rs",
 		),
 	] {
 		let repo = TestRepo::init();
@@ -146,6 +150,145 @@ fn the_renormalize_advice_names_the_file() {
 		repo.run_shell_in(directory, command).expect_code(0);
 		repo.run_in(directory, &args).expect_code(0);
 	}
+}
+
+#[test]
+fn renormalize_advice_does_not_stage_a_pathspec_match() {
+	let repo = TestRepo::init();
+	let source = "src/config[1].txt";
+	let sibling = "src/config1.txt";
+	repo.write(source, "old\r\n");
+	repo.write(sibling, "old\r\n");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/src/config[1].txt",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	std::fs::write(repo.path().join(".gitattributes"), "src/*.txt text=auto\n")
+		.unwrap();
+	std::fs::write(repo.path().join(source), "new\r\n").unwrap();
+	std::fs::write(repo.path().join(sibling), "also edited\r\n").unwrap();
+
+	let args = ["diff", "docs/guide.md"];
+	let refused = repo.run(&args);
+	refused.expect_code(4);
+	repo
+		.run_shell_in(".", quoted(&refused.stderr, "git "))
+		.expect_code(0);
+
+	assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), source);
+	repo.run(&args).expect_code(0);
+}
+
+#[test]
+fn check_renormalization_advice_uses_the_repository_selected_by_c() {
+	let repo = TestRepo::init();
+	repo.write("src/a.rs", "old\r\n");
+	repo
+		.run(&["track", "docs/guide.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	std::fs::write(repo.path().join(".gitattributes"), "* text=auto\n").unwrap();
+	std::fs::write(repo.path().join("src/a.rs"), "edited\r\n").unwrap();
+	let other = repo.path().join("other");
+	std::fs::create_dir(&other).unwrap();
+	repo
+		.git_at(&other, &["init", "--quiet"], &[])
+		.expect_code(0);
+
+	let args = ["-C", "..", "check"];
+	let refused = repo.run_in("other", &args);
+	refused.expect_code(4);
+	let command = quoted(&refused.stdout, "git -C ");
+	assert_eq!(
+		command,
+		"git -C .. --literal-pathspecs add --renormalize -- src/a.rs"
+	);
+
+	let json = repo.run_in("other", &["-C", "..", "check", "--format", "json"]);
+	json.expect_code(4);
+	assert!(json.stdout.contains(command));
+
+	repo.run_shell_in("other", command).expect_code(0);
+	assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "src/a.rs");
+	repo.run_in("other", &args).expect_code(1);
+}
+
+#[test]
+fn crlf_advice_stages_a_conflict_resolution_before_renormalizing() {
+	let repo = TestRepo::init();
+	repo.write("src/a.rs", "ours\r\n");
+	repo
+		.run(&["track", "docs/guide.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let ours = repo.git(&["rev-parse", ":src/a.rs"]);
+	let base = repo.git_input(&["hash-object", "-w", "--stdin"], "base\r\n");
+	let theirs = repo.git_input(&["hash-object", "-w", "--stdin"], "theirs\r\n");
+	let zero = "0".repeat(ours.len());
+	repo.git_input(
+		&["update-index", "--index-info"],
+		&format!(
+			"0 {zero}\tsrc/a.rs\n100644 {base} 1\tsrc/a.rs\n\
+			 100644 {ours} 2\tsrc/a.rs\n100644 {theirs} 3\tsrc/a.rs\n"
+		),
+	);
+	std::fs::write(repo.path().join(".gitattributes"), "* text=auto\n").unwrap();
+	std::fs::write(repo.path().join("src/a.rs"), "resolved\r\n").unwrap();
+
+	let refused = repo.run(&["diff", "docs/guide.md"]);
+	refused.expect_code(4);
+	let stage = "git --literal-pathspecs add -- src/a.rs";
+	let renormalize = "git --literal-pathspecs add --renormalize -- src/a.rs";
+	let steps =
+		format!("stage the resolution with `{stage}`, then run `{renormalize}`");
+	assert!(refused.stderr.contains(&steps), "{}", refused.stderr);
+	let check = repo.run(&["check"]);
+	check.expect_code(4);
+	assert!(check.stdout.contains(&steps), "{}", check.stdout);
+
+	repo.run_shell_in(".", stage).expect_code(0);
+	repo.run_shell_in(".", renormalize).expect_code(0);
+	assert_eq!(
+		repo.git(&["rev-parse", ":src/a.rs"]),
+		repo.git_input(&["hash-object", "--stdin"], "resolved\n")
+	);
+	repo.run(&["diff", "docs/guide.md"]).expect_code(0);
+}
+
+#[test]
+fn diff_names_the_command_that_can_check_a_commit_behind_a_filter() {
+	let repo = TestRepo::init();
+	repo
+		.run(&["track", "docs/guide.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.write("src/.gitattributes", "a.rs filter=demo\n");
+
+	let refused = repo.run_in("src", &["-C", "..", "diff", "docs/guide.md"]);
+	refused.expect_code(4);
+	assert!(
+		refused
+			.stderr
+			.contains("unsupported clean filter demo (src/.gitattributes:1)")
+	);
+	let command = quoted(&refused.stderr, "source-sentry ");
+	assert_eq!(command, "source-sentry -C .. check --rev HEAD");
+	repo.run_shell_in("src", command).expect_code(0);
 }
 
 /// A file that git does not track, in the way of a file the plan creates,

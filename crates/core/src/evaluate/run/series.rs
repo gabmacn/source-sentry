@@ -9,7 +9,7 @@ use jiff::Timestamp;
 
 use super::clocks::{Answer, Answers, Requests, Slot, clock_diagnostic};
 use super::documents::{add_former_sites, local_lockfile_site, sites};
-use super::history::{Condition, Query};
+use super::history::{Condition, Query, TombstoneLineage};
 use super::model::{
 	CompletionState, MemberCompletion, SeriesCadence, SeriesKey, SeriesSubject,
 	Subject, SubjectKind,
@@ -224,16 +224,25 @@ fn completion_queries(
 			tombstone.retired.completed.as_ref(),
 			&queries,
 		) {
+			let project =
+				crate::config::project_of(&inventory.projects, &tombstone.lockfile);
 			let mut sites = vec![local_lockfile_site(
-				crate::config::project_of(&inventory.projects, &tombstone.lockfile),
+				project.clone(),
 				tombstone.lockfile.clone(),
 			)];
 			add_former_sites(&document, inventory, &mut sites);
+			let renamed = tombstone.retired.renamed.clone().unwrap_or_default();
+			let lineage = if renamed.is_empty() {
+				TombstoneLineage::None
+			} else {
+				TombstoneLineage::Retirement(tombstone.retired.retired.clone())
+			};
 			queries.push((
 				Query {
-					project: inventory.project.clone(),
+					project,
 					projects: inventory.projects.clone(),
-					renamed: Vec::new(),
+					renamed,
+					tombstone: lineage,
 					document: document.clone(),
 					sites,
 					condition,
@@ -254,6 +263,7 @@ fn completion_queries(
 					project: inventory.project.clone(),
 					projects: inventory.projects.clone(),
 					renamed: claim.declaration.renamed.clone(),
+					tombstone: TombstoneLineage::None,
 					document: document.clone(),
 					sites: sites(claim, inventory, scopes),
 					condition,

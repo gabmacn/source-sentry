@@ -4,8 +4,8 @@
 //! - an object that repeats a key, which `serde_json` resolves silently by
 //!   keeping the last value, and which a careless merge can produce;
 //! - an array where the format has an object, which serde's derived structs
-//!   would read positionally. Arrays belong only under `classes`, `owners`,
-//!   `sources`, `members` and each key of `retired`.
+//!   would read positionally. The typed parser diagnoses unknown fields and
+//!   arrays in place of scalar values.
 
 use std::{collections::BTreeSet, fmt};
 
@@ -16,13 +16,6 @@ use serde::de::{
 use super::{LockfileError, position_of};
 use crate::adapters::declaration::FieldPath;
 
-/// The fields whose values are arrays.
-const ARRAY_FIELDS: [&str; 5] =
-	["classes", "owners", "renamed", "sources", "members"];
-
-/// The top-level fields whose values map keys to entries.
-const SECTIONS: [&str; 2] = ["documents", "retired"];
-
 /// Walks all of `bytes` as JSON.
 ///
 /// # Errors
@@ -32,12 +25,23 @@ const SECTIONS: [&str; 2] = ["documents", "retired"];
 /// of an object, and with [`LockfileError::Syntax`] when `bytes` are not a
 /// single JSON value.
 pub(super) fn check(bytes: &[u8]) -> Result<(), LockfileError> {
+	walk(bytes, true)
+}
+
+/// Checks JSON syntax and duplicate keys before the schema is known.
+pub(crate) fn check_json(bytes: &[u8]) -> Result<(), LockfileError> {
+	walk(bytes, false)
+}
+
+/// Walks one JSON value, applying schema 1's array rules when requested.
+fn walk(bytes: &[u8], check_arrays: bool) -> Result<(), LockfileError> {
 	let mut problem = None;
 	let mut deserializer = serde_json::Deserializer::from_slice(bytes);
 	let walked = Walk {
 		at: FieldPath::default(),
-		role: Role::Root,
+		role: Role::Object(Object::Root),
 		problem: &mut problem,
+		check_arrays,
 	}
 	.deserialize(&mut deserializer)
 	.and_then(|()| deserializer.end());
@@ -65,16 +69,28 @@ enum Problem {
 }
 
 /// What the value being walked is, as far as arrays are concerned.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Role {
-	/// The whole lockfile.
-	Root,
+	/// A struct written as an object.
+	Object(Object),
 	/// A section whose keys are documents; `retired` holds lists.
 	Section { retired: bool },
-	/// A field that holds an array.
-	ArrayField,
-	/// Anything else.
+	/// An array whose elements must be objects.
+	ArrayOf(Object),
+	/// A value with no object constraint to check here.
 	Other,
+}
+
+/// Object shapes that can have nested object fields in schema 1.
+#[derive(Clone, Copy)]
+enum Object {
+	Root,
+	Declaration,
+	Tombstone,
+	Source,
+	Member,
+	Schedule,
+	Leaf,
 }
 
 /// Visits one value at `at`.
@@ -82,24 +98,30 @@ struct Walk<'a> {
 	at: FieldPath,
 	role: Role,
 	problem: &'a mut Option<Problem>,
+	check_arrays: bool,
 }
 
 impl Walk<'_> {
 	/// The role of this object's field `key`.
 	fn child_role(&self, key: &str) -> Role {
-		match self.role {
-			Role::Root if SECTIONS.contains(&key) => Role::Section {
+		use Object::{
+			Declaration, Leaf, Member, Root, Schedule, Source, Tombstone,
+		};
+		match (self.role, key) {
+			(Role::Object(Root), "documents" | "retired") => Role::Section {
 				retired: key == "retired",
 			},
-			Role::Section { retired: true } => Role::ArrayField,
-			// A section's keys are documents, whatever their names, and the
-			// top level has no array fields.
-			Role::ArrayField | Role::Other if ARRAY_FIELDS.contains(&key) => {
-				Role::ArrayField
-			}
-			Role::Root | Role::Section { .. } | Role::ArrayField | Role::Other => {
-				Role::Other
-			}
+			(Role::Section { retired: true }, _) => Role::ArrayOf(Tombstone),
+			(Role::Section { retired: false }, _) => Role::Object(Declaration),
+			(Role::Object(Declaration | Tombstone), "renamed") => Role::ArrayOf(Leaf),
+			(Role::Object(Declaration), "sources") => Role::ArrayOf(Source),
+			(Role::Object(Declaration), "schedule") => Role::Object(Schedule),
+			(Role::Object(Source), "members") => Role::ArrayOf(Member),
+			(Role::Object(Declaration), "completed" | "reviewed" | "seal")
+			| (Role::Object(Tombstone), "completed" | "retired" | "seal")
+			| (Role::Object(Source | Member), "reviewed")
+			| (Role::Object(Schedule), "cadence" | "reread") => Role::Object(Leaf),
+			_ => Role::Other,
 		}
 	}
 }
@@ -147,18 +169,26 @@ impl<'de> Visitor<'de> for Walk<'_> {
 	}
 
 	fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-		if self.role != Role::ArrayField {
+		if self.check_arrays
+			&& matches!(self.role, Role::Object(_) | Role::Section { .. })
+		{
 			*self.problem = Some(Problem::Array {
 				at: self.at.to_string(),
 			});
 			return Err(A::Error::custom("expected an object, found an array"));
 		}
+
+		let role = match self.role {
+			Role::ArrayOf(object) => Role::Object(object),
+			_ => Role::Other,
+		};
 		let mut index = 0;
 		while seq
 			.next_element_seed(Walk {
 				at: self.at.index(index),
-				role: Role::Other,
+				role,
 				problem: &mut *self.problem,
+				check_arrays: self.check_arrays,
 			})?
 			.is_some()
 		{
@@ -187,6 +217,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
 				at,
 				role: self.child_role(&key),
 				problem: &mut *self.problem,
+				check_arrays: self.check_arrays,
 			})?;
 			seen.insert(key);
 		}

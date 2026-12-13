@@ -3,10 +3,9 @@
 use std::path::Path;
 
 use source_sentry_core::claims::{Claim, Inventory};
-use source_sentry_core::model::SourceGlob;
 use source_sentry_core::model::{
-	DocumentId, RepoPath, SourceDecl, rebase_path, rebase_pattern,
-	resolve_project_source,
+	DocumentId, PatternProblem, RebaseError, RepoPath, SourceDecl, SourceGlob,
+	rebase_path, rebase_pattern, resolve_project_source,
 };
 use source_sentry_core::mutate::{
 	Expectation, MutateError, Selection, SourceSpec,
@@ -20,6 +19,7 @@ impl Workspace {
 	/// Re-expresses a source typed in the current directory for `document`.
 	pub(crate) fn source_spec(
 		&self,
+		project: &RepoPath,
 		document: &DocumentId,
 		spec: &SourceSpec,
 	) -> Result<SourceSpec, Failure> {
@@ -44,20 +44,48 @@ impl Workspace {
 				.unwrap_or(declared.len());
 			let split = declared[..first].rfind('/').map_or(0, |index| index + 1);
 			let (prefix, suffix) = declared.split_at(split);
-			let base = self.source_path(Path::new(if prefix.is_empty() {
-				"."
-			} else {
-				prefix
-			}))?;
+			let base = self.source_path_in(
+				self.start(),
+				Path::new(if prefix.is_empty() { "." } else { prefix }),
+				project,
+			)?;
 			if declared.starts_with('/') || declared.starts_with(":/") {
 				return Ok(SourceSpec::Pattern(declared.clone()));
 			}
-			rebase_pattern(if suffix.is_empty() { "." } else { suffix }, &base, &to)
-				.map_err(|error| {
-				Failure::usage(format!("cannot rebase pattern `{declared}`: {error}"))
-			})?
+			if declared.ends_with('/') {
+				let error = PatternProblem::TrailingSlash;
+				return Err(Failure::usage(format!(
+					"cannot rebase pattern `{declared}`: {error}"
+				)));
+			}
+
+			// These brace errors are independent of the document's directory.
+			// Keep the spelling for declaration validation, since rebasing could
+			// turn an empty body into a trailing slash or hide the authored error.
+			if SourceGlob::has_trailing_slash(declared) {
+				declared.clone()
+			} else {
+				let suffix = if suffix.is_empty() { "." } else { suffix };
+				match rebase_pattern(suffix, &base, &to) {
+					Ok(rebased) => rebased,
+					Err(RebaseError::Glob(_))
+						if matches!(
+							SourceGlob::compile_relative(&base, suffix),
+							Err(PatternProblem::Empty)
+						) =>
+					{
+						declared.clone()
+					}
+					Err(error) => {
+						return Err(Failure::usage(format!(
+							"cannot rebase pattern `{declared}`: {error}"
+						)));
+					}
+				}
+			}
 		} else {
-			let path = self.source_path(Path::new(declared))?;
+			let path =
+				self.source_path_in(self.start(), Path::new(declared), project)?;
 			if declared.starts_with('/') || declared.starts_with(":/") {
 				declared.clone()
 			} else {
@@ -70,16 +98,7 @@ impl Workspace {
 			&& !rebased.starts_with('/')
 			&& !rebased.starts_with(":/")
 		{
-			format!(
-				"{}{rebased}",
-				if source_sentry_core::config::project_of(&self.projects, &self.scope)
-					.is_root()
-				{
-					"/"
-				} else {
-					":/"
-				}
-			)
+			format!("{}{rebased}", if project.is_root() { "/" } else { ":/" })
 		} else {
 			rebased
 		};

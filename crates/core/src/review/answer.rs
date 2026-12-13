@@ -2,7 +2,7 @@
 //! answer given to several at once takes, and what a recorded review
 //! suppresses.
 
-use super::queue::{Checkpoint, Document};
+use super::queue::{Checkpoint, Document, Stamp};
 use crate::mutate::{DocumentDiff, Expectation};
 
 /// Whether a plain yes for a document records a reread of it whole, as an
@@ -81,24 +81,31 @@ pub fn takes(
 }
 
 impl Checkpoint {
-	/// The checkpoint of a review of the whole of `document` that leaves it
-	/// needing review, as when it waits on an upstream document: the
-	/// evidence of the latest evaluation, with each source as `expectations`,
-	/// those the review was bound to, state it rather than as that
-	/// evaluation read it. A source changed after the review, even before the
-	/// evaluation, therefore presents the document again.
+	/// The checkpoint of a whole review that leaves `document` pending. It
+	/// uses the approved source paths and versions, so a new member or a
+	/// source changed after the write still presents the document again.
+	/// The write drops removed pattern members. An approved absence only
+	/// belongs in the checkpoint if the evaluation still reports that path.
 	#[must_use]
 	pub fn reviewed(document: &Document, expectations: &[Expectation]) -> Self {
-		let mut stamp = document.stamp.clone();
-		for expectation in expectations {
-			if let Some(state) = stamp.sources.get_mut(expectation.path()) {
-				*state = match expectation {
-					Expectation::Present { oid, .. } => Some(oid.clone()),
-					Expectation::Absent { .. } => None,
-				};
-			}
-		}
-		Self::Reviewed(stamp)
+		let sources = expectations
+			.iter()
+			.filter_map(|expectation| match expectation {
+				Expectation::Present { path, oid } => {
+					Some((path.clone(), Some(oid.clone())))
+				}
+				Expectation::Absent { path } => document
+					.stamp
+					.sources
+					.contains_key(path)
+					.then(|| (path.clone(), None)),
+			})
+			.collect();
+
+		Self::Reviewed(Stamp {
+			sources,
+			upstreams: document.stamp.upstreams.clone(),
+		})
 	}
 
 	/// Whether the checkpoint still stands after a new evaluation, whose

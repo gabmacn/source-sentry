@@ -9,8 +9,8 @@ use crate::model::{
 	SourceDecl,
 };
 use crate::mutate::{
-	AttestRequest, AttestedEntry, Expectation, Mismatch, MutateError, Selection,
-	attest,
+	AttestRequest, AttestedEntry, CompletionCheck, Expectation, Mismatch,
+	MutateError, Selection, SourceSpec, UntrackRequest, attest, untrack,
 };
 use crate::ports::{BytesHash, Canonical, Refusal, Snapshot as _};
 
@@ -379,6 +379,66 @@ fn a_fresh_pattern_with_members_lets_the_entry_complete() {
 		attested("/src/a.rs", SOURCE)
 	));
 	assert_eq!(complete_with_b(&tree), (Some(review()), Some(review())));
+}
+
+/// The previews for attesting and removing a source both depend on what
+/// the other sources currently cover, even if the entry stays incomplete.
+#[test]
+fn approval_rechecks_retained_source_contents_and_pattern_membership() {
+	let document = local("proposals/v1.md");
+	let mut attest_request = request(document.clone());
+	attest_request.selection = Selection::Sources(vec!["/src/b.rs".to_owned()]);
+	let untrack_request = UntrackRequest {
+		document,
+		sources: vec![SourceSpec::Path("/src/b.rs".to_owned())],
+		at: at(),
+		recorder: None,
+	};
+	let checks = |tree: &Tree| {
+		let attest =
+			attest(&tree.snapshot, &tree.inventory, &attest_request).unwrap();
+		let untrack =
+			untrack(&tree.snapshot, &tree.inventory, &untrack_request).unwrap();
+		[
+			attest.summary.completion_check.unwrap(),
+			untrack.summary.completion_check.unwrap(),
+		]
+	};
+	let tree = series_entry(&format!(
+		r#", {{"members": [{}], "pattern": "/src/[ac].rs", "reviewed": {REVIEW}}}"#,
+		attested("/src/a.rs", SOURCE)
+	));
+	let stale = Tree::of(tree.snapshot.clone().with_file("src/a.rs", b"changed"));
+	let stale_again = Tree::of(
+		stale
+			.snapshot
+			.clone()
+			.with_file("src/a.rs", b"changed again"),
+	);
+	let added =
+		Tree::of(tree.snapshot.clone().with_file("src/c.rs", b"new member"));
+	let removed = Tree::of(tree.snapshot.clone().without_file("src/a.rs"));
+	let other = Tree::of(tree.snapshot.clone().with_file("src/b.rs", b"handled"));
+	let matches = |check: &CompletionCheck, fresh: &Tree| {
+		check
+			.still_matches(&fresh.snapshot, &fresh.inventory)
+			.unwrap()
+	};
+
+	for check in checks(&tree) {
+		assert!(check.completes());
+		assert!(matches(&check, &tree));
+		assert!(matches(&check, &other));
+		assert!(!matches(&check, &stale));
+		assert!(!matches(&check, &added));
+		assert!(!matches(&check, &removed));
+	}
+	for check in checks(&stale) {
+		assert!(!check.completes());
+		assert!(matches(&check, &stale));
+		assert!(!matches(&check, &tree));
+		assert!(!matches(&check, &stale_again));
+	}
 }
 
 #[test]

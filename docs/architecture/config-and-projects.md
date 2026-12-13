@@ -1,6 +1,6 @@
 # Configuration and Projects
 
-`crates/core/src/config/` discovers project boundaries, parses and strictly validates every configuration file and preset for a snapshot, checks cross-file declarations and import graphs, and produces an infallible `ConfigSet` whose resolved settings carry complete `Origin` provenance.
+`crates/core/src/config/` discovers project boundaries, parses and strictly validates project configuration and presets, checks cross-file declarations and import graphs, and produces an infallible `ConfigSet` whose resolved settings carry complete `Origin` provenance. When a project is loaded only to evaluate a citation, its context definitions and scoped rules are consumed as YAML without applying the policy schema.
 
 For user-facing configuration rules, inheritance, and nested projects, see [`../how-it-works.md`](../how-it-works.md#configuration). For example configuration files, see [`../../structure/README.md`](../../structure/README.md).
 
@@ -14,7 +14,7 @@ For user-facing configuration rules, inheritance, and nested projects, see [`../
 | `crates/core/src/config/diagnose.rs` | Strict YAML deserialization (`deserialize`), `serde_path_to_error` setting rendering with `Spanned` `"value"` stripping (`render_setting`), source-text scalar extraction (through `yaml::scalar_at` and `yaml::tagged_scalar`), and actionable correction synthesis. |
 | `crates/core/src/config/parse.rs` | Single-file parsing and validation (`parse`, `ConfigKind`, `Parsed`, `Located<T>`, `Define`, `Documents`, `SeriesDefinition`, `AdapterMapping`, `RuleMap`, `Converter`) using spanned raw serde shapes (`RawFile`, `Field<T>`, `Item<T>`, `StrictBool`, `StrictString`). |
 | `crates/core/src/config/pattern.rs` | Compiles gitignore-style `PathPattern`s (translating character classes and literal braces to `globset`) and whole-path anchored `SeriesPattern` regexes (`VERSION_GROUP = "version"`). |
-| `crates/core/src/config/load.rs` | Multi-file snapshot loading (`ConfigSet::load`, `ConfigSet::load_project`), path discovery (`discover`), eager/lazy reading (`Files::read`), cross-file declaration checking (`Declarations`), iterative cycle detection (`find_cycles`), bounded import expansion (`expand`), and paired-config import enforcement (`check_paired_imports`). |
+| `crates/core/src/config/load.rs` | Multi-file snapshot loading (`ConfigSet::load`, `ConfigSet::load_project`), path discovery (`discover`), eager/lazy reading (`Files::read`), cross-file declaration checking (`Declarations`), iterative cycle detection (`report_cycles`), bounded import expansion (`expand`), and paired-config import enforcement (`check_paired_imports`). |
 | `crates/core/src/config/load/sharing.rs` | Outward cross-project preset lookup (`find_presets`), project definition assembly (`definitions`), defining-preset import-site and duplicate-definition validation (`validate`), and collection of unimported defining presets (`unimported`). |
 | `crates/core/src/config/resolve.rs` | Infallible resolution queries on `ConfigSet` (`settings`, `remote_settings`, `root_status`, `root_of`, `nested_roots`, `is_eligible`, `adapter`, `owns`, `is_declared_context`, `series_cadence_position`) and resolved types (`DirectorySettings`, `RemoteSettings`, `Origin` (`BuiltIn` or `Config(ConfigOrigin)`), `Resolved<T>`, `Scope`). |
 
@@ -48,12 +48,14 @@ ConfigSet::load_project(snapshot, start)
   │      • only project config may import a preset containing `define` (DefinitionImport)
   │      • no class or context may be defined twice across defining imports + project config (DuplicateDefinition)
   ├─ 6. Declarations::check  ─► verify every class & context reference is declared (`default` always declared)
-  ├─ 7. check_imports        ─► missing presets (with .yml hint) + iterative DFS cycle detection (find_cycles)
+  ├─ 7. check_imports        ─► missing presets (with .yml hint) + one cycle per strongly connected group
   ├─ 8. expand               ─► depth-first expansion preserving repetitions (MAX_IMPORT_DEPTH=32, MAX_EXPANDED_IMPORTS=4096)
   ├─ 9. check_paired_imports ─► forbid documents/rules/series in presets imported by paired remote configs
   └─10. Any errors? ─► sort by (file, position), dedup, return Err(LoadError::Invalid)
         Else        ─► infallible ConfigSet (including unimported defining presets for policy validation)
 ```
+
+Project loading validates an explicit time-zone name against the bundled IANA database. Gate reports defer that check to evaluation so they can report the facts that do not require deadlines.
 
 ### Single-file parsing (`diagnose.rs` + `parse.rs`)
 
@@ -62,7 +64,7 @@ Every YAML config file passes through:
 1. UTF-8 validation (`NotUtf8`).
 2. `diagnose::deserialize::<RawFile>` using `yaml::strict_options()` + `no_schema = true` wrapped in `serde_path_to_error`.
    - **Spanned-shape invariant:** Every field in `RawFile`, `RawDefine`, `RawDocuments`, `RawAdapter`, and `RawSeries` is wrapped in `Field<T>` (`Absent | Null(Position) | Value(Located<T>)`) and every map value / sequence element in `Item<T>` (`Spanned<T>`), stopping at unspanned model types (`Rule`, `Context`, `Schedule`, enums). `diagnose::render_setting` strips the synthetic `"value"` path segment introduced by `serde_saphyr::Spanned`.
-   - Type wrappers (`StrictBool`, `StrictString`, `WholeNumber`, `StrictSchedule`) reject quoted booleans/numbers and unquoted numbers in string fields.
+   - Type wrappers check the scalar type resolved by YAML, including supported explicit tags. Without a tag, a quoted scalar is text and a bare number or boolean has its own type.
 3. Semantic conversion (`Converter`):
    - Rejects keys forbidden for `ConfigKind` (`ForbiddenSetting`) and explicit empty/`null` values (`EmptyValue`, while allowing an empty file and `cadence: null` / `reread: null`).
    - Validates kebab-case names (`ClassName::new`) for classes, contexts, and series, rejects blank owners, and validates import names (`check_import`: no `.yaml`/`.yml`, no leading `/`, no `\`, no `.`/`..`).
@@ -74,9 +76,10 @@ Every YAML config file passes through:
 
 - **`PathPattern`** implements case-sensitive, gitignore-style globs anchored at `anchor: RepoPath`:
   - Leading `!` (negation) is allowed only in `documents.ignore`; leading `#` is rejected; `\!` and `\#` escape literals; unescaped trailing spaces are trimmed.
-  - Leading or interior `/` anchors to `anchor`; otherwise prepends `**/`. Trailing `/` sets `directory_only`.
-  - `translate` escapes `{` and `}` so braces remain literal (unlike source globs) and translates `[...]` character classes (including backslash escapes inside classes and all 12 ASCII POSIX classes) into `globset`'s escape-less grammar, explicitly rejecting unknown POSIX class names and reversed ranges like `[c-a]`.
-  - `matches(path)` strips `anchor` and matches the relative path (or any ancestor directory when `directory_only`).
+  - Leading or interior `/` anchors to `anchor`; otherwise prepends `**/`. An unescaped trailing `/` sets `directory_only`. An escaped trailing `/` matches no path.
+  - `translate` escapes `{` and `}` so braces remain literal, writes runs of two or more unescaped stars as `**`, and translates `[...]` character classes (including backslash escapes inside classes and all 12 ASCII POSIX classes) into `globset`'s escape-less grammar. It rejects unknown POSIX class names and reversed ranges like `[c-a]`.
+  - Config and source patterns share a matcher that excludes `/` from character classes as well as from `*` and `?`.
+  - `matches(path)` strips `anchor` and tests the relative path and its ancestor directories. A directory-only pattern tests only the ancestors.
 - **`SeriesPattern`** compiles `source` first for clean error diagnostics, then `^(?:{source})$` anchored at `Series::anchor`, requiring a named `version` capture group.
 
 ## Effective resolution and roots (`resolve.rs`)
@@ -115,7 +118,7 @@ Merge rules per setting:
 - **Why only the project config may import `define`-bearing presets.** Restricting `define` imports to `.source-sentry/source-sentry.yaml` keeps one authoritative definition site per project while still permitting shared classes and contexts across projects in a monorepo.
 - **Why `inherit: false` keeps built-ins and the project config.** A subdirectory should be able to opt out of accumulated ancestor directory policies cleanly without losing project-wide defaults or lockfile authority.
 - **Why `documents.include` replaces while `ignore` and `adapters` accumulate.** Replacing `include` lets a directory switch cleanly to a specialized set of extensions (such as YAML examples), while accumulating `ignore` and `adapters` with last-match-wins lets subdirectories narrow or refine broader rules. Allowing `!` exceptions to re-include files inside ignored directories intentionally departs from git's directory-pruning behaviour for ergonomic overrides.
-- **Why import expansion preserves repetitions and enforces depth/count bounds.** Preserving listed order and repeated imports keeps last-wins semantics predictable; bounding depth (`MAX_IMPORT_DEPTH = 32`) and expanded count (`MAX_EXPANDED_IMPORTS = 4096`) prevents exponential diamond blowups without silently altering precedence via deduplication. Iterative `find_cycles` prevents stack overflow on arbitrarily deep preset chains.
+- **Why import expansion preserves repetitions and enforces depth/count bounds.** Preserving listed order and repeated imports keeps last-wins semantics predictable. Bounding depth (`MAX_IMPORT_DEPTH = 32`) and expanded count (`MAX_EXPANDED_IMPORTS = 4096`) prevents exponential diamond blowups. The cycle check walks the graph iteratively so it can report one cycle per strongly connected group even in deep preset chains.
 - **Why unknown POSIX classes and reversed ranges are rejected in `PathPattern`.** Where git silently matches nothing or a literal character, failing loudly turns subtle pattern typos into actionable diagnostics.
 
 ## Modifying this subsystem
@@ -130,5 +133,5 @@ Merge rules per setting:
   - Always gate paths with `project_of(&projects, path) == project` or `ConfigSet::owns`.
   - Anchor project-config patterns and series at `self.project`, never hard-coded `RepoPath::ROOT`.
   - Keep `unimported_definitions` populated for unused local presets with `define` so `evaluate` still validates their contexts.
-- **Keep `find_cycles` iterative and `Node::imports` undeduplicated.**
+- **Keep `report_cycles` iterative and `Node::imports` undeduplicated.**
 - **Keep `PathPattern::translate` tested when upgrading `globset`:** `globset` does not interpret backslash escapes inside `[...]` and treats unescaped `{...}` as alternation; `translate` bridges those differences explicitly.

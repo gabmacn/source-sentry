@@ -74,6 +74,12 @@ impl TimeZone {
 		self.zone.to_datetime(instant).date()
 	}
 
+	/// The local time and offset at `instant`, for display.
+	#[must_use]
+	pub fn local_time(&self, instant: Timestamp) -> Zoned {
+		instant.to_zoned(self.zone.clone())
+	}
+
 	/// The first instant of the local day `date`.
 	///
 	/// This is the instant at which local clocks read midnight. When midnight

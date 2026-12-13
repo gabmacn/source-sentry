@@ -163,6 +163,7 @@ impl Repo {
 			context: "default".to_owned(),
 			reviewer: None,
 			plain: false,
+			force: false,
 			all: false,
 		}
 	}
@@ -182,9 +183,13 @@ pub(super) enum Step {
 	Answer(Option<Answer>),
 	/// A source changes after display and before this answer is submitted.
 	Change(&'static str, String, Answer),
+	/// Moves a working-tree file, then answers yes.
+	Move(&'static str, &'static str),
 	/// A response to the bulk confirmation, or end of input: `true` records
 	/// the due documents.
 	Confirm(Option<bool>),
+	/// Moves a source once the bulk confirmation is open, then approves.
+	MoveAtConfirmation(&'static str, &'static str),
 	/// A response to the bulk confirmation that records the due documents,
 	/// including those that can only be recorded by a reread.
 	ConfirmRereads,
@@ -277,11 +282,11 @@ impl Interface for Script {
 	}
 
 	fn show(&mut self, workspace: &Workspace, view: &View) {
-		self.shown.push(view.compared.document.clone());
+		self.shown.push(view.compared.diff.document.clone());
 		self
 			.displays
 			.push(render::document(workspace, view, Paint::Plain, WIDTH));
-		self.comparisons.push(view.compared.clone());
+		self.comparisons.push(view.compared.diff.clone());
 	}
 
 	fn answer(&mut self) -> Result<Option<Answer>, Failure> {
@@ -297,6 +302,10 @@ impl Interface for Script {
 					.unwrap();
 				assert!(status.success());
 				Ok(Some(answer))
+			}
+			Some(Step::Move(from, to)) => {
+				fs::rename(self.root.join(from), self.root.join(to)).unwrap();
+				Ok(Some(Answer::Yes))
 			}
 			_ => panic!("expected an answer"),
 		}
@@ -316,6 +325,10 @@ impl Interface for Script {
 				}
 			}),
 			Some(Step::ConfirmRereads) => Some(record(false, true)),
+			Some(Step::MoveAtConfirmation(from, to)) => {
+				fs::rename(self.root.join(from), self.root.join(to)).unwrap();
+				Some(record(false, false))
+			}
 			Some(Step::ConfirmEverythingAndRereads) => Some(record(true, true)),
 			_ => panic!("expected a confirmation"),
 		};

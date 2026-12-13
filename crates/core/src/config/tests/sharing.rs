@@ -1,6 +1,7 @@
 //! Sharing declarations and settings through explicit project imports.
 
 use super::{ConfigErrorKind, ConfigSet, LoadError, snapshot};
+use crate::model::Outcome;
 use crate::testing::path;
 
 /// The closest available preset wins, without inheriting enclosing configs.
@@ -58,7 +59,17 @@ fn projects_import_class_and_context_definitions() {
 		(".source-sentry/presets/shared.yaml", "define:\n  classes:\n    legal: {}\n  contexts:\n    production:\n      fallback: fail\nclasses: [legal]\n"),
 		("app/.source-sentry/source-sentry.yaml", "version: 1\nimports: [shared]\n"),
 	]), &path("app")).unwrap();
-	assert!(configs.is_declared_context("production"));
+	let production = &configs.contexts()["production"];
+	assert_eq!(production.context.fallback, Outcome::Fail);
+	assert_eq!(
+		production.origin.file(),
+		Some(&path(".source-sentry/presets/shared.yaml"))
+	);
+	assert_eq!(
+		super::configured(&production.origin).import_chain,
+		[path("app/.source-sentry/source-sentry.yaml")]
+	);
+
 	let class = configs.classes().values().next().unwrap();
 	assert_eq!(
 		class.origin.file(),
@@ -68,6 +79,46 @@ fn projects_import_class_and_context_definitions() {
 		super::configured(&class.origin).import_chain,
 		[path("app/.source-sentry/source-sentry.yaml")]
 	);
+}
+
+/// Repeated imports keep one definition per written source.
+#[test]
+fn repeated_imports_count_a_class_and_context_definition_once() {
+	let preset = ".source-sentry/presets/shared.yaml";
+	let project = ".source-sentry/source-sentry.yaml";
+	let definitions = "define: {classes: {legal: {}}, contexts: {production: {fallback: fail}}}\n";
+	let configs = super::load(&[
+		(preset, definitions),
+		(project, "version: 1\nimports: [shared, shared]\n"),
+	]);
+	let class = configs.classes().values().next().unwrap();
+	assert_eq!(class.origin.file(), Some(&path(preset)));
+	assert_eq!(
+		super::configured(&class.origin).import_chain,
+		[path(project)]
+	);
+	let production = &configs.contexts()["production"];
+	assert_eq!(production.origin.file(), Some(&path(preset)));
+	assert_eq!(production.context.fallback, Outcome::Fail);
+
+	let other = ".source-sentry/presets/other.yaml";
+	let with_conflict = snapshot(&[
+		(preset, definitions),
+		(other, definitions),
+		(project, "version: 1\nimports: [shared, other, shared]\n"),
+	]);
+	let Err(LoadError::Invalid(errors)) = ConfigSet::load(&with_conflict) else {
+		panic!("expected a conflict between the definition files");
+	};
+	assert_eq!(errors.len(), 2, "{errors:?}");
+	for error in errors {
+		assert_eq!(error.file, path(other));
+		assert!(matches!(
+			error.kind,
+			ConfigErrorKind::DuplicateDefinition { previous, .. }
+				if previous == path(preset)
+		));
+	}
 }
 
 /// Duplicate explicit class and context definitions name both files.

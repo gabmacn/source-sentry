@@ -57,6 +57,159 @@ fn shows(rows: &[String], text: &str) -> bool {
 	rows.iter().any(|row| row.contains(text))
 }
 
+#[test]
+fn an_edited_document_can_be_inspected_or_recorded_anyway() {
+	for approve in [false, true] {
+		let repo = fixture();
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut app = App::new(&workspace, &args).unwrap();
+		press(&mut app, &[Key::Char('v'), Key::Char('y')]);
+		repo.write("docs/a.md", "# Revised guide\n");
+		press(&mut app, &[Key::Enter]);
+		assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
+		assert!(shows(
+			&drawn(&mut app, 120, 30),
+			"Record the answer anyway?"
+		));
+
+		press(
+			&mut app,
+			&[if approve { Key::Char('y') } else { Key::Escape }],
+		);
+		assert_eq!(
+			!repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null(),
+			approve
+		);
+		if !approve {
+			assert!(shows(&drawn(&mut app, 120, 30), "# Revised guide"));
+			press(&mut app, &[Key::Char('y'), Key::Enter]);
+			assert!(!repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
+		}
+	}
+}
+
+#[test]
+fn a_batch_pauses_for_an_edited_document_before_recording_it() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}, "docs/c.md": {}}));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a'), Key::Char('r')]);
+	repo.write("docs/b.md", "# Revised guide\n");
+	press(&mut app, &[Key::Char('y')]);
+
+	assert!(matches!(app.overlay(), Some(Overlay::DocumentChanged(..))));
+	assert!(!repo.entry("docs/a.md")["reviewed"].is_null());
+	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
+	assert!(repo.entry("docs/c.md")["reviewed"].is_null());
+
+	press(&mut app, &[Key::Char('y')]);
+	assert!(!repo.entry("docs/b.md")["reviewed"].is_null());
+	assert!(!repo.entry("docs/c.md")["reviewed"].is_null());
+	assert_eq!(app.session.steps().len(), 1);
+}
+
+#[test]
+fn a_batch_keeps_independent_reviews_after_a_missing_source() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/c.rs"}]},
+		"docs/d.md": {"sources": [{"path": "/src/a.rs"}]}
+	}));
+	repo.write("src/c.rs", "source c\n");
+	repo.git(&["add", "src/c.rs"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a')]);
+	let root = repo.directory.path();
+	std::fs::rename(root.join("src/c.rs"), root.join("src/c.moved")).unwrap();
+
+	let Flow::Stop(failure) = app.key(Key::Char('y')).unwrap() else {
+		panic!("expected a batch failure");
+	};
+	assert_eq!(failure.code, crate::exit::CONFIGURATION);
+	assert!(
+		failure
+			.message
+			.starts_with("Recorded 3 reviews.\ndocs/c.md was not recorded:"),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure
+			.message
+			.contains("missing-source: the source `src/c.rs`"),
+		"{}",
+		failure.message
+	);
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/d.md")["sources"][0]["reviewed"].is_object());
+	assert_eq!(app.session.steps().len(), 1);
+}
+
+#[test]
+fn a_batch_reports_changed_sources_and_can_undo_the_other_reviews() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/a.rs"}]},
+	}));
+	let original = repo.read("source-sentry.lock");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a')]);
+	repo.write("src/b.rs", "Saved source\n");
+	press(&mut app, &[Key::Char('y')]);
+
+	let rows = drawn(&mut app, 120, 30);
+	assert!(shows(&rows, "Recorded 2 reviews."));
+	assert!(shows(&rows, "docs/b.md was not recorded: A source changed"));
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_object());
+
+	press(&mut app, &[Key::Escape, Key::Char('u'), Key::Char('u')]);
+	assert_eq!(repo.read("source-sentry.lock"), original);
+	assert_eq!(repo.read("src/b.rs"), "Saved source\n");
+}
+
+#[test]
+fn bulk_confirmation_counts_a_saved_document_as_unseen() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	let original = repo.read("source-sentry.lock");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('v')]);
+	repo.write("docs/a.md", "# Saved since viewing\n");
+
+	press(&mut app, &[Key::Char('a')]);
+
+	let Some(Overlay::All(batch)) = app.overlay() else {
+		panic!("expected the bulk confirmation");
+	};
+	assert_eq!(batch.unseen, 2);
+	assert!(batch.unseen_documents.contains(&batch.due[0].0));
+	let rows = drawn(&mut app, 120, 30);
+	assert!(shows(&rows, "including 2 you have not seen?"));
+	assert!(
+		rows
+			.iter()
+			.any(|row| row.contains("docs/a.md") && row.contains("not seen"))
+	);
+
+	press(&mut app, &[Key::Char('y')]);
+	assert!(matches!(app.overlay(), Some(Overlay::DocumentChanged(..))));
+	press(&mut app, &[Key::Escape]);
+	assert_eq!(repo.read("source-sentry.lock"), original);
+	assert!(shows(&drawn(&mut app, 120, 30), "Saved since viewing"));
+}
+
 /// `y` holds the answer; only Enter writes it. The reviewed document then
 /// leaves the queue for the other documents, and the next one is shown.
 #[test]
@@ -831,7 +984,7 @@ fn a_source_changed_after_it_was_shown_refuses_the_answer() {
 	let repo = fixture();
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
-	let before = app.shown.as_ref().unwrap().diff().cloned().unwrap();
+	let before = app.shown.as_ref().unwrap().comparison().cloned().unwrap();
 	repo.write("src/a.rs", "changed while shown\n");
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
@@ -839,7 +992,10 @@ fn a_source_changed_after_it_was_shown_refuses_the_answer() {
 	assert_eq!(app.notice.as_deref(), Some(super::super::session::CHANGED));
 	let shown = app.shown.as_ref().unwrap();
 	assert!(shown.name.ends_with("a.md"));
-	assert_ne!(shown.diff().unwrap().expectations, before.expectations);
+	assert_ne!(
+		shown.comparison().unwrap().diff.expectations,
+		before.diff.expectations
+	);
 
 	press(&mut app, &[Key::Char('y'), Key::Enter]);
 	assert_eq!(
@@ -909,7 +1065,7 @@ fn picked_documents_take_one_answer_after_a_confirmation() {
 	let Some(Overlay::Picked(comparisons, unseen, reread)) = app.overlay() else {
 		panic!("expected the confirmation");
 	};
-	assert_eq!((comparisons.len(), *unseen, *reread), (1, 0, false));
+	assert_eq!((comparisons.len(), unseen.len(), *reread), (1, 0, false));
 	assert_eq!(comparisons[0].0.document.to_string(), "docs/a.md");
 	assert!(shows(
 		&drawn(&mut app, 120, 30),
@@ -1663,3 +1819,93 @@ fn keys_and_buttons_keep_to_what_is_selected() {
 
 mod answers;
 mod boxes;
+
+/// The screen can run out of prompts while a source-only review leaves a
+/// scheduled reread due.
+#[test]
+fn an_exhausted_queue_does_not_claim_a_pending_reread_is_done() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {
+			"sources": [{"path": "/src/a.rs"}],
+			"schedule": {"reread":{"dtstart":"2026-01-01","rrule":"FREQ=MONTHLY"}}
+		},
+	}));
+	repo.attest("docs/a.md");
+	repo.write("src/a.rs", "changed\n");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+	assert_eq!(app.sidebar.open, []);
+	assert!(app.closing().plain().contains("reread-overdue"));
+	let rows = drawn(&mut app, 120, 30);
+	assert_eq!(
+		rows
+			.iter()
+			.filter(|row| row.contains("No more review prompts."))
+			.count(),
+		2
+	);
+}
+
+/// The history follows an explicit Source Sentry rename even when the
+/// content changes too much for Git to infer it. A later file at the old
+/// path is independent.
+#[test]
+fn review_history_follows_renamed_sources_without_listing_a_reused_path() {
+	use source_sentry_core::model::{DocumentId, RepoPath};
+	use source_sentry_core::mutate::{RenameRequest, rename};
+
+	let repo = Repo::new(json!({
+		"docs/guide.md": {"sources": [{"path": "source.md"}]},
+		"docs/source.md": {},
+	}));
+	repo.attest("docs/source.md");
+	repo.attest("docs/guide.md");
+	let commit = |subject| {
+		repo.git(&["add", "--all"]);
+		repo.git(&["commit", "--quiet", "-m", subject]);
+	};
+	commit("Record the reviews");
+	repo.write("docs/source.md", "Change under the former name.\n");
+	commit("Edit the former path");
+
+	repo.git(&["mv", "docs/source.md", "docs/renamed.md"]);
+	repo.write("docs/renamed.md", "Completely different text.\n");
+	let workspace = repo.workspace();
+	let snapshot = workspace.repository.working_tree_snapshot().unwrap();
+	let (configs, inventory) =
+		crate::commands::load(&workspace, &snapshot).unwrap();
+	let document = |path| DocumentId::Local(RepoPath::new(path).unwrap());
+	let renamed = rename(
+		&snapshot,
+		&workspace.repository,
+		&configs,
+		&inventory,
+		&RenameRequest {
+			old: document("docs/source.md"),
+			new: document("docs/renamed.md"),
+			by: Some("Test Reviewer".to_owned()),
+			at: "2026-10-03T00:00:00Z".parse().unwrap(),
+		},
+	)
+	.unwrap();
+	workspace.repository.apply(&renamed.plan).unwrap();
+	commit("Record explicit rename");
+	repo.write("docs/source.md", "An unrelated document at the old path.\n");
+	commit("Reuse the former path");
+
+	let args = repo.args(&["docs/guide.md"]);
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Right, Key::Char('h')]);
+	let Some(Overlay::History(past, 0)) = app.overlay() else {
+		panic!("expected the source history, not {:?}", app.overlay());
+	};
+	let subjects: Vec<_> = past
+		.commits
+		.iter()
+		.map(|commit| commit.subject.as_str())
+		.collect();
+	assert_eq!(subjects, ["Record explicit rename", "Edit the former path"]);
+	assert!(!past.uncommitted);
+}

@@ -1,10 +1,12 @@
 //! Re-expressing sources and carrying reviewed references through a rename.
 
+use std::collections::BTreeSet;
+
 use super::{RenameSourceKind, RenamedSource};
 use crate::model::SourceGlob;
 use crate::model::{
-	Declaration, DocumentId, RebaseError, RepoPath, SourceDecl, rebase_path,
-	rebase_pattern,
+	Declaration, DocumentId, RebaseError, RepoPath, Retired, SourceDecl,
+	rebase_path, rebase_pattern,
 };
 use crate::mutate::MutateError;
 
@@ -22,14 +24,8 @@ pub(in crate::mutate) fn rebase(
 	let to = new.parent().unwrap_or(RepoPath::ROOT);
 	let document = DocumentId::Local(new.clone());
 	for rename in &mut declaration.renamed {
-		let target =
-			crate::model::resolve_project_source(old_project, None, &rename.from)
-				.map_err(|error| {
-					cannot_rebase(&document, &rename.from, error.into())
-				})?;
-		let after = target
-			.strip_prefix(new_project)
-			.map_or_else(|| format!(":/{target}"), |relative| format!("/{relative}"));
+		let after =
+			rebase_former_path(&rename.from, &document, old_project, new_project)?;
 		record(
 			changes,
 			&document,
@@ -99,10 +95,61 @@ pub(in crate::mutate) fn rebase(
 	Ok(())
 }
 
+/// Re-expresses tombstone chains when moving them to another project's lockfile.
+///
+/// # Errors
+///
+/// Fails if a former path cannot be resolved in its original project.
+pub(in crate::mutate) fn rebase_tombstone_renames(
+	tombstones: &mut [Retired],
+	document: &RepoPath,
+	projects: &BTreeSet<RepoPath>,
+	from: &RepoPath,
+	to: &RepoPath,
+) -> Result<(), MutateError> {
+	let old_project = crate::config::project_of(projects, from);
+	let new_project = crate::config::project_of(projects, to);
+	if old_project == new_project {
+		return Ok(());
+	}
+
+	let document = DocumentId::Local(document.clone());
+	for chain in tombstones
+		.iter_mut()
+		.filter_map(|tombstone| tombstone.renamed.as_mut())
+	{
+		for rename in chain {
+			rename.from = rebase_former_path(
+				&rename.from,
+				&document,
+				&old_project,
+				&new_project,
+			)?;
+		}
+	}
+	Ok(())
+}
+
+/// Re-expresses a former path relative to the receiving project.
+fn rebase_former_path(
+	former: &str,
+	document: &DocumentId,
+	old_project: &RepoPath,
+	new_project: &RepoPath,
+) -> Result<String, MutateError> {
+	let target = crate::model::resolve_project_source(old_project, None, former)
+		.map_err(|error| cannot_rebase(document, former, error.into()))?;
+	Ok(
+		target
+			.strip_prefix(new_project)
+			.map_or_else(|| format!(":/{target}"), |relative| format!("/{relative}")),
+	)
+}
+
 /// Rewrites path sources and reviewed pattern members that resolve to the
-/// old document. Unmatched patterns keep their reviewed membership, so the
-/// next check reports the removal. Conflicting destination reviews refuse
-/// the plan instead of discarding either review.
+/// old document. Unmatched patterns keep their reviews for the next check
+/// of a live document or as historical evidence for a sealed record.
+/// Conflicting destination reviews refuse the plan.
 pub(super) fn update(
 	project: &RepoPath,
 	document: &DocumentId,
@@ -112,6 +159,7 @@ pub(super) fn update(
 	changes: &mut Vec<RenamedSource>,
 ) -> Result<bool, MutateError> {
 	let mut modified = false;
+	let sealed = declaration.seal.is_some();
 	for source in &mut declaration.sources {
 		match source {
 			SourceDecl::Path(source)
@@ -145,7 +193,11 @@ pub(super) fn update(
 						document: document.clone(),
 						before: source.pattern.clone(),
 						after: source.pattern.clone(),
-						kind: RenameSourceKind::UnmatchedPattern,
+						kind: if sealed {
+							RenameSourceKind::UnmatchedSealedPattern
+						} else {
+							RenameSourceKind::UnmatchedPattern
+						},
 					});
 					continue;
 				}
@@ -266,8 +318,8 @@ fn rebase_spelling(
 	if declared.starts_with('/') {
 		let rooted = if pattern {
 			SourceGlob::compile_project(old_project, None, declared)
+				.and_then(|glob| glob.reexpress_rooted())
 				.map_err(|error| RebaseError::Glob(error.to_string()))?
-				.rooted()
 		} else {
 			format!(
 				"/{}",

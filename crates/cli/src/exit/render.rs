@@ -23,7 +23,7 @@ pub(super) fn config(workspace: &Workspace, error: &ConfigError) -> String {
 
 /// Why `path` has no canonical oid, and how to fix it, with any command
 /// written to run where the user started.
-pub(super) fn canonical_problem(
+pub(crate) fn canonical_problem(
 	workspace: &Workspace,
 	path: &RepoPath,
 	reason: &Refusal,

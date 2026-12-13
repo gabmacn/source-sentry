@@ -3,10 +3,13 @@
 
 use std::rc::Rc;
 
+use ratatui::crossterm::event::{
+	KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use serde_json::json;
 use source_sentry_core::evaluate::SourceState;
 
-use super::super::super::session::CHANGED;
+use super::super::super::session::{CHANGED, Eligibility};
 use super::super::super::tests::support::Repo;
 use super::super::app::{
 	App, Area, Cursor, Field, Focus, Kept, Key, Overlay, Target,
@@ -43,6 +46,34 @@ fn a_picked_source_changed_after_it_was_shown_refuses_the_answer() {
 		entry["sources"][0]["oid"],
 		format!("sha1:{}", repo.git(&["hash-object", "src/a.rs"]))
 	);
+}
+
+#[test]
+fn a_claim_removed_while_an_answer_is_held_leaves_the_sidebar() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {},
+	}));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('y')]);
+	let external = json!({
+		"schema": 1, "retired": {}, "documents": {"docs/b.md": {}}
+	})
+	.to_string();
+	repo.write("source-sentry.lock", &external);
+	press(&mut app, &[Key::Enter]);
+
+	assert_eq!(app.sidebar.open.len(), 1);
+	assert_eq!(app.shown.as_ref().unwrap().name, "docs/b.md");
+	assert!(
+		app
+			.notice
+			.as_deref()
+			.unwrap()
+			.contains("This review of docs/a.md was not recorded.")
+	);
+	assert_eq!(repo.read("source-sentry.lock"), external);
 }
 
 /// A review of a picked pattern binds every file it was shown, including
@@ -105,6 +136,64 @@ fn a_drag_onto_another_document_withdraws_a_held_answer() {
 	assert_eq!(app.session.recorded, Vec::new());
 	assert!(repo.entry("docs/a.md")["reviewed"].is_null());
 	assert!(repo.entry("docs/b.md")["reviewed"].is_null());
+}
+
+/// Dragging from a blank cell withdraws a held answer when it changes the
+/// picked sources. Two rows of the same pattern count as one source.
+#[test]
+fn a_drag_from_blank_space_withdraws_an_answer_when_its_sources_change() {
+	let repo = Repo::new(json!({"docs/a.md": {"sources": [
+		{"pattern": "/src/*.rs"},
+		{"path": "/z.txt"},
+	]}}));
+	repo.write("z.txt", "independent source\n");
+	repo.git(&["add", "z.txt"]);
+	let before = repo.read("source-sentry.lock");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	assert_eq!(app.shown.as_ref().unwrap().owners(), [0, 0, 1]);
+	press(&mut app, &[Key::Right, Key::Char(' '), Key::Char('y')]);
+	show(&mut app, 120, 30);
+	assert_eq!(app.held(), Some(false));
+
+	let blank = MouseEvent {
+		kind: MouseEventKind::Down(MouseButton::Left),
+		column: 84,
+		row: 20,
+		modifiers: KeyModifiers::NONE,
+	};
+	assert!(super::super::pointed(blank, &app, 120).is_none());
+	let drag_to = |app: &mut App<'_>, file| {
+		let (area, _) = app
+			.layout
+			.hits
+			.iter()
+			.find(|(_, target)| *target == Target::Source(file))
+			.unwrap();
+		let event = MouseEvent {
+			kind: MouseEventKind::Drag(MouseButton::Left),
+			column: area.x,
+			row: area.y,
+			modifiers: KeyModifiers::NONE,
+		};
+		let Some(super::super::Input::Drag(target)) =
+			super::super::pointed(event, app, 120)
+		else {
+			panic!("expected a drag onto source row {file}");
+		};
+		app.drag(target);
+	};
+
+	drag_to(&mut app, 1);
+	assert_eq!(
+		(app.file, app.picks.sources.len(), app.held()),
+		(1, 1, Some(false))
+	);
+	drag_to(&mut app, 2);
+	assert_eq!((app.picks.sources.len(), app.held()), (2, None));
+	press(&mut app, &[Key::Enter]);
+	assert_eq!(app.session.recorded, Vec::new());
+	assert_eq!(repo.read("source-sentry.lock"), before);
 }
 
 /// Leaving the header returns the cursor to the document on display. When
@@ -215,6 +304,55 @@ fn a_document_whose_review_changed_outside_the_screen_is_compared_again() {
 	assert_eq!(rows[1].kept(), Some(Kept::Changed));
 }
 
+#[test]
+fn a_cached_document_is_compared_again_after_its_declaration_moves() {
+	let repo = Repo::new(json!({
+		"a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	repo.attest("docs/b.md");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Reviewed"]);
+	repo.write("src/b.rs", "new b\n");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	while app.prefetch() {}
+	let a = app
+		.sidebar
+		.open
+		.iter()
+		.position(|id| id.document.to_string() == "a.md")
+		.unwrap();
+	app.click(Target::Row(Cursor::Open(a))).unwrap();
+
+	let mut root: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	let moved = root["documents"]
+		.as_object_mut()
+		.unwrap()
+		.remove("docs/b.md")
+		.unwrap();
+	let nested =
+		json!({"schema": 1, "documents": {"b.md": moved}, "retired": {}});
+	repo.write("source-sentry.lock", &root.to_string());
+	repo.write("docs/source-sentry.lock", &nested.to_string());
+	repo.git(&["add", "docs/source-sentry.lock"]);
+
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+	assert_eq!(app.shown.as_ref().unwrap().name, "docs/b.md");
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+
+	assert_eq!(app.session.recorded.len(), 2);
+	assert_eq!(app.notice.as_deref(), Some("Recorded docs/b.md."));
+	let nested: serde_json::Value =
+		serde_json::from_str(&repo.read("docs/source-sentry.lock")).unwrap();
+	assert_eq!(
+		nested["documents"]["b.md"]["sources"][0]["reviewed"]["by"],
+		"Test Reviewer"
+	);
+	assert!(repo.entry("docs/b.md").is_null());
+}
+
 /// A picked document that needs review is recorded when its confirmation
 /// lists it, even when it is among the other documents of a session started
 /// for named documents.
@@ -294,9 +432,9 @@ fn a_batch_that_fails_partway_accounts_for_what_it_recorded() {
 		panic!("expected the session to stop");
 	};
 	assert!(
-		failure.message.starts_with(
-			"Recorded 1 review, then stopped: z/b.md was not recorded: "
-		),
+		failure
+			.message
+			.starts_with("Recorded 1 review.\nz/b.md was not recorded: "),
 		"{}",
 		failure.message
 	);
@@ -348,10 +486,6 @@ fn the_wheel_ends_a_range_of_picked_rows() {
 /// click made so is, so that selecting text with Shift picks no row.
 #[test]
 fn a_modified_drag_is_left_to_the_terminal() {
-	use ratatui::crossterm::event::{
-		KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-	};
-
 	let repo = Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}}));
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
@@ -437,11 +571,21 @@ fn a_change_between_the_writes_of_a_batch_refuses_taking_it_back() {
 	let first = app.session.compare(&a).unwrap();
 	let second = app.session.compare(&b).unwrap();
 
-	assert!(app.session.write(&a, &first, false).is_ok());
+	assert!(
+		app
+			.session
+			.write(&a, &first, false, Eligibility::Single)
+			.is_ok()
+	);
 	repo.attest("docs/c.md");
 	let between = repo.entry("docs/c.md");
 	assert!(between["reviewed"].is_object());
-	assert!(app.session.write(&b, &second, false).is_ok());
+	assert!(
+		app
+			.session
+			.write(&b, &second, false, Eligibility::Single)
+			.is_ok()
+	);
 	app.session.join(0);
 	assert_eq!(app.session.steps().len(), 1);
 	let after = repo.read("source-sentry.lock");
@@ -480,10 +624,16 @@ fn a_comparison_from_another_reviewed_version_is_unseen() {
 	repo.write("src/a.rs", "third a\n");
 	app.session.refresh().unwrap();
 	let now = app.session.compare(&a).unwrap();
-	assert_eq!(now.expectations, shown.expectations);
+	assert_eq!(now.diff.expectations, shown.diff.expectations);
 	assert_ne!(now, shown);
 	assert!(!app.session.has_seen(&a, &now));
-	assert_eq!(app.session.unseen(&[(a.clone(), now.clone())]), 1);
+	assert_eq!(
+		app
+			.session
+			.unseen_documents(&[(a.clone(), now.clone())])
+			.len(),
+		1
+	);
 	app.session.see(&a, &now);
 	assert!(app.session.has_seen(&a, &now));
 }

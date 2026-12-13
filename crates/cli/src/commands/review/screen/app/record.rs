@@ -1,26 +1,42 @@
 //! Answers: holding one, recording it for one document or several, and
 //! taking it back.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use source_sentry_core::model::DocumentId;
-use source_sentry_core::mutate::{DocumentDiff, Selection};
+use source_sentry_core::mutate::Selection;
 use source_sentry_core::review;
 
-use super::super::super::session::{CHANGED, Undone, Written};
+use super::super::super::session::{
+	BatchProblems, Comparison, Eligibility, Undone, Written,
+};
 use super::super::super::state::{Key as Id, Named as _};
 use super::{App, Cursor, Flow, Mode, Overlay};
 use crate::describe;
-use crate::exit::Failure;
+use crate::exit::{self, Failure};
 
-/// How a batch of writes ended.
-enum Batched {
-	/// Every write it took was made.
-	Whole,
-	/// A source changed after the confirmation, which stopped it.
-	Changed,
-	/// A write failed, which stopped it and ends the session.
-	Failed(Failure),
+/// A confirmed batch, which may pause while the reviewer decides about an edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) struct ConfirmedBatch {
+	remaining: VecDeque<(Id, Comparison, bool)>,
+	include_later: bool,
+	from_step: usize,
+	from_review: usize,
+	problems: BatchProblems,
+}
+
+/// The answer waiting for permission to record despite a change to the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) enum RecordAnyway {
+	/// One answer, including its selected sources when it covers only some.
+	Single {
+		compared: Comparison,
+		selection: Selection,
+		reread: bool,
+	},
+	/// A batch whose next item needs permission before it can continue.
+	Batch(ConfirmedBatch),
 }
 
 impl App<'_> {
@@ -87,7 +103,7 @@ impl App<'_> {
 		let Some(shown) = &self.shown else {
 			return;
 		};
-		let Some(compared) = shown.diff() else {
+		let Some(compared) = shown.comparison() else {
 			self.notice = Some(
 				if shown.is_sealed() {
 					"A sealed record cannot be reviewed again."
@@ -113,7 +129,7 @@ impl App<'_> {
 						.documents
 						.get(&shown.id)
 						.map(AsRef::as_ref),
-					compared,
+					&compared.diff,
 				)
 				.is_some();
 			self.mode = Mode::Held(reread || rereads);
@@ -122,38 +138,64 @@ impl App<'_> {
 
 	/// Records the answer for the document on display, then moves on. With
 	/// sources picked, the review covers those alone, as `attest --source`
-	/// does. Either way it is bound to the comparison on display, so that a
-	/// source changed since is refused rather than recorded unseen.
+	/// does. Either way it is bound to the comparison on display.
 	pub(super) fn record(&mut self, reread: bool) -> Result<(), Failure> {
-		let Some((id, whole)) = self.shown.as_ref().and_then(|shown| {
+		let Some((id, mut compared)) = self.shown.as_ref().and_then(|shown| {
 			shown
-				.diff()
+				.comparison()
 				.cloned()
 				.map(|compared| (shown.id.clone(), compared))
 		}) else {
 			return Ok(());
 		};
 		let selection = self.selection();
-		let compared = match &selection {
-			None => whole,
-			Some(_) => review::narrowed(&whole, &self.picks.sources),
-		};
-		let covered = selection.as_ref().map(|_| self.picks.sources.len());
+		if selection.is_some() {
+			compared.diff = review::narrowed(&compared.diff, &self.picks.sources);
+		}
+		self.record_one(id, compared, selection.unwrap_or(Selection::All), reread)
+	}
+
+	/// Records the held single answer, or opens the confirmation for edited text.
+	fn record_one(
+		&mut self,
+		id: Id,
+		mut compared: Comparison,
+		selection: Selection,
+		reread: bool,
+	) -> Result<(), Failure> {
 		let written = self.session.write_selected(
 			&id,
 			&compared,
-			selection.as_ref().unwrap_or(&Selection::All),
+			&selection,
 			reread,
+			Eligibility::Single,
 		)?;
 		self.cache.remove(&id);
 		match written {
-			Written::Changed => {
+			Written::DocumentChanged(current) => {
+				compared.text = current;
+				self.open_box(Overlay::DocumentChanged(
+					id,
+					Box::new(RecordAnyway::Single {
+						compared,
+						selection,
+						reread,
+					}),
+				));
+			}
+			Written::Changed(message) => {
+				self.session.refresh_refused_answer(&id)?;
 				self.rebuild()?;
 				self.return_to(&id);
-				self.notice = Some(CHANGED.to_owned());
+				self.notice = Some(message);
 			}
-			Written::Recorded(reread) => {
-				let mut notice = self.session.recorded_notice(&compared, reread);
+			Written::Recorded { reread, .. } => {
+				let mut notice = self.session.recorded_notice(&compared.diff, reread);
+				let covered = match &selection {
+					Selection::All => None,
+					Selection::Sources(names) => Some(names.len()),
+					Selection::Declared(specs) => Some(specs.len()),
+				};
 				if let Some(covered) = covered {
 					let _ = write!(
 						notice,
@@ -163,16 +205,64 @@ impl App<'_> {
 				}
 				self.session.settle(
 					&id,
-					&compared,
-					selection.as_ref().unwrap_or(&Selection::All),
+					&compared.diff,
+					&selection,
+					Eligibility::Single,
 				)?;
 				let was = self.sidebar.cursor;
 				self.rebuild()?;
 				self.after(&id, was);
 				self.notice = Some(notice);
 			}
+			Written::BatchFailed(failure) => return Err(failure),
 		}
 		Ok(())
+	}
+
+	/// Records the frozen answer with the newly approved text, or returns to
+	/// the changed document so it can be inspected before answering again.
+	pub(super) fn resolve_text_change(
+		&mut self,
+		id: &Id,
+		answer: RecordAnyway,
+		record: bool,
+	) -> Result<Flow, Failure> {
+		if record {
+			return match answer {
+				RecordAnyway::Batch(batch) => self.continue_batch(batch),
+				RecordAnyway::Single {
+					compared,
+					selection,
+					reread,
+				} => {
+					self.record_one(id.clone(), compared, selection, reread)?;
+					Ok(Flow::Stay)
+				}
+			};
+		}
+		let mut batch = if let RecordAnyway::Batch(batch) = answer {
+			self.session.join(batch.from_step);
+			self.picks.documents.clear();
+			Some(batch)
+		} else {
+			None
+		};
+		if let Err(failure) = self.session.refresh_refused_answer(id) {
+			let Some(batch) = &mut batch else {
+				return Err(failure);
+			};
+			batch
+				.problems
+				.add("Failed to refresh after going back", &failure);
+			return Ok(self.show_batch_result(batch));
+		}
+		self.rebuild()?;
+		self.return_to(id);
+		Ok(
+			batch
+				.filter(|batch| !batch.problems.is_empty())
+				.map_or(Flow::Stay, |batch| self.show_batch_result(&batch)),
+		)
 	}
 
 	/// Moves on after a review of `id`: to the next document that needs
@@ -210,7 +300,7 @@ impl App<'_> {
 			.clone()
 			.into_iter()
 			.filter_map(|id| {
-				let compared = self.cached(&id).diff().cloned()?;
+				let compared = self.cached(&id).comparison().cloned()?;
 				Some((id, compared))
 			})
 			.collect();
@@ -234,7 +324,7 @@ impl App<'_> {
 		let comparisons: Vec<_> = picked
 			.into_iter()
 			.filter_map(|id| {
-				let compared = self.cached(&id).diff().cloned()?;
+				let compared = self.cached(&id).comparison().cloned()?;
 				self.takes(&id, &compared, reread).then_some((id, compared))
 			})
 			.collect();
@@ -245,7 +335,7 @@ impl App<'_> {
 			);
 			return;
 		}
-		let unseen = self.session.unseen(&comparisons);
+		let unseen = self.session.unseen_documents(&comparisons);
 		self.open_box(Overlay::Picked(comparisons, unseen, reread));
 	}
 
@@ -259,82 +349,125 @@ impl App<'_> {
 	/// without the word before the person who confirms it; `r` takes them.
 	/// The confirmation lists what this takes, and the batch records what it
 	/// still takes when its turn comes.
-	fn takes(&self, id: &Id, compared: &DocumentDiff, reread: bool) -> bool {
+	fn takes(&self, id: &Id, compared: &Comparison, reread: bool) -> bool {
 		review::takes(
 			self.session.state.documents.get(id).map(AsRef::as_ref),
-			compared,
+			&compared.diff,
 			reread,
 		)
 	}
 
-	/// Records every confirmed comparison, each with whether it records a
-	/// reread. One that no longer takes the answer, such as one that no
-	/// longer needs review after an earlier write, is passed over. A source
-	/// that changed since the confirmation stops the batch. A write that
-	/// fails stops it too, and ends the session: the reviews written before
-	/// it stand, so the failure says how many there were and which document
-	/// was not recorded, and [`Flow::Stop`] carries it until the closing has
-	/// listed them.
+	/// Records the confirmed comparisons that remain eligible, reporting the
+	/// affected documents when an item fails. The batch can pause for approval
+	/// of a text edit, and its writes still form one answer for undo.
 	pub(super) fn record_all(
 		&mut self,
-		comparisons: Vec<(Id, DocumentDiff, bool)>,
+		comparisons: Vec<(Id, Comparison, bool)>,
+		include_later: bool,
 	) -> Result<Flow, Failure> {
-		let mut recorded = 0;
-		let mut ended = Batched::Whole;
-		// One answer records them all, so they are taken back together.
-		let from = self.session.steps().len();
-		for (id, compared, reread) in comparisons {
-			if !self.takes(&id, &compared, reread) {
+		self.continue_batch(ConfirmedBatch {
+			remaining: comparisons.into(),
+			include_later,
+			from_step: self.session.steps().len(),
+			from_review: self.session.recorded.len(),
+			problems: BatchProblems::default(),
+		})
+	}
+
+	/// Continues the confirmed batch, pausing if the next item's text changed.
+	fn continue_batch(
+		&mut self,
+		mut batch: ConfirmedBatch,
+	) -> Result<Flow, Failure> {
+		let eligibility = Eligibility::ScreenBatch {
+			include_later: batch.include_later,
+		};
+		let mut stopped = false;
+		while let Some((id, mut compared, reread)) = batch.remaining.pop_front() {
+			let name = id.display(self.workspace());
+			let stage = format!("{name} was not recorded");
+			if let Err(failure) = self.session.check_batch_item(&id, &compared) {
+				batch.problems.add(&stage, &failure);
+				continue;
+			}
+			if self.session.state.tracked.contains(&id)
+				&& !self.takes(&id, &compared, reread)
+			{
 				continue;
 			}
 			self.cache.remove(&id);
-			match self.session.write(&id, &compared, reread) {
-				Ok(Written::Changed) => {
-					ended = Batched::Changed;
-					break;
-				}
-				Ok(Written::Recorded(_)) => {
-					recorded += 1;
-					if let Err(failure) =
-						self.session.settle(&id, &compared, &Selection::All)
-					{
-						ended = Batched::Failed(failure);
-						break;
-					}
-				}
-				Err(failure) => {
-					ended = Batched::Failed(Failure::new(
-						failure.code,
-						format!(
-							"{} was not recorded: {}",
-							id.display(self.workspace()),
-							failure.message
-						),
+
+			let result = match self.session.write(&id, &compared, reread, eligibility)
+			{
+				Ok(Written::DocumentChanged(current)) => {
+					compared.text = current;
+					batch.remaining.push_front((id.clone(), compared, reread));
+					self.open_box(Overlay::DocumentChanged(
+						id,
+						Box::new(RecordAnyway::Batch(batch)),
 					));
+					return Ok(Flow::Stay);
+				}
+				Ok(Written::Changed(detail)) => self
+					.session
+					.refresh_batch_refusal(&id, &compared, detail)
+					.map(Some),
+				Ok(Written::BatchFailed(failure)) => Ok(Some(failure)),
+				Ok(Written::Recorded { .. }) => self
+					.session
+					.settle(&id, &compared.diff, &Selection::All, eligibility)
+					.map(|()| None)
+					.map_err(|mut failure| {
+						failure.message = format!(
+							"Failed to refresh after recording {name}: {}",
+							failure.message
+						);
+						failure
+					}),
+				Err(mut failure) => {
+					failure.message = format!("{stage}: {}", failure.message);
+					Err(failure)
+				}
+			};
+			match result {
+				Ok(Some(failure)) => batch.problems.add(&stage, &failure),
+				Ok(None) => {}
+				Err(failure) => {
+					batch.problems.add("Batch stopped", &failure);
+					stopped = true;
 					break;
 				}
 			}
 		}
-		self.session.join(from);
+		self.session.join(batch.from_step);
 		self.picks.documents.clear();
+		if !stopped {
+			batch
+				.problems
+				.add_deferred(self.session.deferred_batch_errors());
+		}
+		if batch.problems.code == exit::SUCCESS {
+			self.rebuild()?;
+			self.select(self.sidebar.first());
+		}
+		Ok(self.show_batch_result(&batch))
+	}
 
+	/// Reports the batch's successful writes and the reasons for its failures.
+	fn show_batch_result(&mut self, batch: &ConfirmedBatch) -> Flow {
+		let recorded = self.session.recorded.len() - batch.from_review;
 		let count = describe::count(recorded, "review", "reviews");
-		let notice = match ended {
-			Batched::Failed(failure) => {
-				return Ok(Flow::Stop(Failure::new(
-					failure.code,
-					format!("Recorded {count}, then stopped: {}", failure.message),
-				)));
+		let summary = format!("Recorded {count}.");
+		if batch.problems.is_empty() {
+			self.notice = Some(summary);
+		} else {
+			let summary = format!("{summary}\n{}", batch.problems.details("\n"));
+			if batch.problems.code != exit::SUCCESS {
+				return Flow::Stop(batch.problems.failure(summary));
 			}
-			Batched::Changed => format!(
-				"Recorded {count}, then stopped: a source changed after the confirmation."
-			),
-			Batched::Whole => format!("Recorded {count}."),
-		};
-		self.rebuild()?;
-		self.select(self.sidebar.first());
-		self.notice = Some(notice);
-		Ok(Flow::Stay)
+			self.open_box(Overlay::BatchProblems(summary));
+		}
+		Flow::Stay
 	}
 
 	/// Asks the caller to open the document on display in an editor.

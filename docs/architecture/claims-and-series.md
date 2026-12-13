@@ -10,7 +10,7 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 
 | File | Responsibility |
 |---|---|
-| `crates/core/src/claims/mod.rs` | Public entrypoints `discover<S: Snapshot>` and `outside_the_index`, `Outside`, per-directory `DirectorySettings` memoization cache, and own-file guards. |
+| `crates/core/src/claims/mod.rs` | Public entrypoints `discover<S: Snapshot>`, `outside_the_index` and `outside_the_index_with_declarations`, `Outside`, per-directory `DirectorySettings` memoization cache, and own-file guards. |
 | `crates/core/src/claims/inventory.rs` | Discovery output data model (`Inventory`, `LockfileInfo`, `Claim`, `ResolvedSource`, `Tombstone`, `Dependency`, `Unclaimed`, `SeriesMembers`, `SeriesMember`, `MemberState`, `Presence`, `Mode`) plus `Inventory::extend` and `nearest_lockfile`. |
 | `crates/core/src/claims/read.rs` | Reads owned local lockfiles, project remote owner lockfiles (direct `.source-sentry/remotes/<owner>.lock` children, refusing with `InvalidLockfile` any owner name that `model::is_owner_name` rejects), and on-file declarations from all tracked files with a declaration-capable adapter. |
 | `crates/core/src/claims/stranded.rs` | Reads enclosing outer projects' local lockfiles to detect declarations and tombstones left behind after introducing a nested project. |
@@ -21,7 +21,7 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 | `crates/core/src/claims/unclaimed.rs` | Scans owned tracked paths under documentation roots (`configs.root_of`), reporting eligible files (`include` minus `ignore`) that carry no claim. |
 | `crates/core/src/claims/series.rs` | Collects all configured series, matches candidate paths (`Present`, `Missing`, `Retired`), parses versions, flags overlaps/invalid/duplicate versions, and sorts members by `(version, path)`. |
 | `crates/core/src/claims/version.rs` | Value-based `Version` parsing and ordering (`Integer`, `Dotted` with trailing-zero normalization, and strict `Date`). |
-| `crates/core/src/claims/case.rs` | Detects case-insensitive sibling collisions across owned tracked paths and their ancestor directories (`CaseCollision` warning). |
+| `crates/core/src/claims/case.rs` | Warns about possible case collisions when tracked siblings or their ancestor directories share a Unicode lowercase spelling (`CaseCollision`). |
 | `crates/core/src/claims/diagnostic.rs` | Shared `Diagnostic`, `DiagnosticKind` (stable kebab-case codes with fixed severities), `Severity`, and `Location` used by both discovery and evaluation. |
 
 ## Discovery pipeline
@@ -71,7 +71,7 @@ Every collection in `Inventory` is deterministically sorted so repeated discover
 
 `inventory::nearest_lockfile` enforces subtree ownership: a local lockfile at `<dir>/source-sentry.lock` governs `<dir>` strictly (`path != dir && path.starts_with(dir)`), excluding subtrees of deeper local lockfiles. The deepest matching lockfile wins. The same rule governs both live claims and tombstones.
 
-When a nested project is introduced beneath an enclosing project, `stranded::read` inspects enclosing local lockfiles so entries belonging to the nested project are not silently dropped; `validate::authority` then flags them as `OutsideAuthority`. Parse errors in enclosing lockfiles are propagated because an unreadable outer lockfile could conceal stranded entries.
+When a nested project is introduced, `stranded::read` inspects enclosing local lockfiles for entries belonging to that project. Validation flags them as `OutsideAuthority` and advises moving the declaration to its nearest tracked local lockfile within the destination project, or to a new lockfile at that project's root. Parse errors in enclosing lockfiles are propagated because an unreadable outer lockfile could conceal stranded entries.
 
 ### Source glob compilation (`SourceGlob`, `model/glob.rs`)
 
@@ -79,9 +79,9 @@ When a nested project is introduced beneath an enclosing project, `stranded::rea
 
 `SourceGlob::compile_project` resolves relative, `/` (project-rooted), and `:/` (repo-rooted) patterns:
 
-- Rejects empty patterns, control characters, backslashes, drive/UNC spellings, relative patterns on remote documents, escapes above repository root, `..` after a wildcard, and root-only patterns.
+- Rejects empty patterns, trailing slashes, control characters, backslashes, drive/UNC spellings, relative patterns on remote documents, escapes above repository root, `..` after a wildcard, and patterns that resolve to the repository root. A brace alternative that leaves an empty body, ends with a slash, or resolves to the repository root invalidates the entire declaration.
 - Separates base directory components (`Component::Base`) from authored pattern components (`Component::Authored`). Any glob metacharacter (`* ? [ ] { }`) inside a base directory name is escaped into a single-character class (`[*]`, etc.) so literal directory names never gain unintended glob meaning.
-- Extracts the literal directory `prefix` before the first wildcard for fast prefix rejection in `is_match`, compiles with `globset::GlobBuilder` (`literal_separator(true)`, `backslash_escape(false)`), and excludes Source Sentry lockfiles unconditionally (`!path.is_lockfile()`).
+- Extracts a literal directory `prefix` for fast prefix rejection in `is_match`. It uses the byte regex generated by `globset`, with backslash escapes disabled and `/` excluded from character classes as well as `*` and `?`. Brace alternatives use a shared-suffix graph when their paths contain globstars or empty, `.` or `..` components that require normalization. Slash-delimited components inside classes use the same lexical normalization as standalone patterns before the graph treats each class as an atom. Parents are resolved from right to left, merging suffixes that need the same number of preceding components. The literal prefix is shortened if an arm climbs past part of it. Each arm's stars are interpreted at its own component boundaries. `is_match` also excludes Source Sentry lockfiles.
 - Two patterns match the same set of paths when their canonical `rooted()` forms (`"/{glob}"`) match.
 
 ### Dependency graph and cycle detection (`graph.rs`)
@@ -90,7 +90,7 @@ For each non-sealed claim's current source paths (explicit paths plus current pa
 
 - If the upstream path is lockfile-tracked, an edge `(dependent, upstream)` is recorded.
 - If the upstream path has an on-file declaration, `OnFileSource` is emitted once per `(dependent, upstream)` pair, pointing at the upstream's frontmatter declaration with the dependent's source field attached as `related`.
-- Strongly connected components are computed with an **iterative Kosaraju** algorithm (avoiding stack overflow on deep chains). For each SCC with at least two nodes, BFS starting from the smallest `DocumentId` finds one shortest directed cycle; if the SCC contains more internal edges than the cycle's length, the diagnostic notes that additional cycles may remain.
+- Strongly connected components are computed with an **iterative Kosaraju** algorithm (avoiding stack overflow on deep chains). For each SCC with at least two nodes, BFS starting from the smallest `DocumentId` finds one shortest directed cycle; if the SCC contains more internal edges than the cycle's length, the diagnostic notes that additional cycles may remain. The diagnostic links to every member's declaration so `explain` can report it for any member of the group.
 
 ### Versioned series and value ordering (`series.rs`, `version.rs`)
 
@@ -116,7 +116,7 @@ For each non-sealed claim's current source paths (explicit paths plus current pa
 - **Why on-file discovery ignores `ignore` rules and series ignore eligibility.** `documents.ignore` controls whether an *unclaimed* file is flagged. Allowing ignores to hide an existing declaration would silently turn off validation, and hiding a newer series file would silently treat an older predecessor as the living head.
 - **Why sealed records freeze sources.** A sealed record is an immutable historical artifact. Expanding its patterns or flagging deleted sources would create permanent errors as the codebase moves on.
 - **Why lockfiles are excluded from `SourceGlob` and rejected by `LockfileSource`.** Every review rewrites its lockfile; citing a lockfile would make a document invalidate itself on every attestation.
-- **Why remote uniqueness reads other projects lightly (`elsewhere.rs`).** Remote identities have no filesystem path to anchor project ownership, so one identity may live in only one owner lockfile across the whole repository. Reading only identities from other projects enforces global uniqueness without leaking unrelated parse errors from other projects.
+- **Why remote uniqueness reads other projects lightly (`elsewhere.rs`).** Remote identities have no filesystem path to anchor project ownership, so each identity's live entry and tombstones belong to one owner lockfile across the repository. Reading only their locations in other projects lets discovery report conflicts involving this project while keeping unrelated parse errors local.
 - **Why one shortest cycle per SCC.** Enumerating all elementary cycles in a dense graph is exponential. Anchoring one shortest cycle at the SCC's smallest `DocumentId` keeps diagnostics deterministic and runtime bounded while noting if extra edges remain.
 - **Why `EmptyPattern` and `CaseCollision` are warnings rather than errors.** Making an empty pattern fatal would block attesting the deletion of a pattern's last file; case collisions are cross-platform hazards rather than broken invariants.
 - **Why unparsed lockfiles leave no claims and keep `parsed: false`.** Rather than guessing partial state, discovery flags the parse error, lets mutations refuse to overwrite the corrupt file, and surfaces any resulting unclaimed files.

@@ -1,11 +1,14 @@
 //! `track`: register a document as unattested, or move documents between
 //! placements with `--from` and `--to`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use source_sentry_core::config::{project_of, project_roots};
+
 use source_sentry_core::model::{
-	Cadence, CadenceSetting, ClassName, Declaration, Schedule, SourceDecl,
-	parse_date,
+	Cadence, CadenceSetting, ClassName, Declaration, RepoPath, Schedule,
+	SourceDecl, parse_date,
 };
 use source_sentry_core::mutate::{
 	CarriedTombstone, PatternMatches, Placement, Registered, Target,
@@ -13,8 +16,13 @@ use source_sentry_core::mutate::{
 	track_from,
 };
 
+use source_sentry_core::ports::Snapshot;
+
+use super::apply::{
+	confirm_checked, recheck_load, recheck_mutation, same_plan, stale_decision,
+};
 use crate::cli::{DocumentArg, PlacementArg, TrackArgs};
-use crate::commands::load;
+use crate::commands::{load, load_project};
 use crate::describe;
 use crate::exit::Failure;
 use crate::output::{self, Printer};
@@ -23,20 +31,15 @@ use crate::workspace::Workspace;
 /// Resolves an owner placement's project, refusing a directory inside a project.
 fn remote_project(
 	workspace: &Workspace,
+	projects: &BTreeSet<RepoPath>,
 	directory: Option<&std::path::Path>,
-) -> Result<source_sentry_core::model::RepoPath, Failure> {
+) -> Result<RepoPath, Failure> {
 	let path = directory.map_or_else(
-		|| {
-			Ok(source_sentry_core::config::project_of(
-				&workspace.projects,
-				&workspace.scope,
-			))
-		},
+		|| Ok(project_of(projects, &workspace.scope)),
 		|directory| workspace.repo_path(directory),
 	)?;
-	if !workspace.projects.contains(&path) {
-		let nearest =
-			source_sentry_core::config::project_of(&workspace.projects, &path);
+	if !projects.contains(&path) {
+		let nearest = project_of(projects, &path);
 		return Err(Failure::new(
 			crate::exit::REFUSED,
 			format!(
@@ -65,50 +68,127 @@ pub(super) fn run(
 		.repository
 		.working_tree_snapshot()
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
-	let (plan, summary) = if let (Some(from), Some(to)) = (&args.from, &args.to) {
+	if let (Some(from), Some(to)) = (&args.from, &args.to) {
+		return move_documents(workspace, &snapshot, args, from, to, printer);
+	}
+
+	let (configs, inventory) = load(workspace, &snapshot)?;
+	let request = register_request(workspace, configs.project(), args)?;
+	let planned = track(&snapshot, &configs, &inventory, &request)
+		.map_err(|error| Failure::mutate(workspace, &error))?;
+	confirm_checked(
+		workspace,
+		&planned.plan,
+		&registered_summary(workspace, &planned.summary),
+		args.confirm,
+		printer,
+		|fresh| {
+			let (configs, inventory) =
+				load(workspace, fresh).map_err(recheck_load)?;
+			let request = register_request(workspace, configs.project(), args)
+				.map_err(|error| stale_decision(error.message))?;
+			let fresh = track(fresh, &configs, &inventory, &request)
+				.map_err(|error| recheck_mutation(workspace, &error))?;
+			same_plan(&planned, &fresh, || {
+				let registered = &planned.summary.registered;
+				let document = workspace.display_document(&registered.document);
+				if let Some(pattern) = registered
+					.matches
+					.iter()
+					.find(|pattern| !fresh.summary.registered.matches.contains(pattern))
+				{
+					format!(
+						"membership of pattern `{}` for {document} changed",
+						pattern.pattern
+					)
+				} else {
+					format!("the registration or its inputs for {document} changed")
+				}
+			})
+		},
+	)
+}
+
+/// Plans and confirms a move between existing placements.
+fn move_documents(
+	workspace: &Workspace,
+	snapshot: &source_sentry_git::WorkingTreeSnapshot<'_>,
+	args: &TrackArgs,
+	from: &PlacementArg,
+	to: &PlacementArg,
+	printer: Printer,
+) -> Result<u8, Failure> {
+	let inputs = |snapshot: &source_sentry_git::WorkingTreeSnapshot<'_>,
+	              projects: &BTreeSet<RepoPath>| {
 		let request = TrackFromRequest {
 			documents: args
 				.documents
 				.iter()
 				.map(|document| workspace.document(document))
 				.collect::<Result<_, _>>()?,
-			from: placement(workspace, from)?,
-			to: target(workspace, to)?,
+			from: placement(workspace, projects, from)?,
+			to: target(workspace, projects, to)?,
 		};
 		let source = match &request.from {
 			Placement::Remote { project, .. } => project.clone(),
-			Placement::Lockfile { directory } => {
-				source_sentry_core::config::project_of(&workspace.projects, directory)
-			}
+			Placement::Lockfile { directory } => project_of(projects, directory),
 			Placement::OnFile => workspace.scope.clone(),
 		};
-		let (configs, inventory) =
-			crate::commands::load_project(workspace, &snapshot, &source)?;
-		let planned = track_from(&snapshot, &configs, &inventory, &request)
-			.map_err(|error| Failure::mutate(workspace, &error))?;
-		(planned.plan, moved_summary(workspace, &planned.summary))
-	} else {
-		let (configs, inventory) = load(workspace, &snapshot)?;
-		let request = register_request(workspace, args)?;
-		let planned = track(&snapshot, &configs, &inventory, &request)
-			.map_err(|error| Failure::mutate(workspace, &error))?;
-		(
-			planned.plan,
-			registered_summary(workspace, &planned.summary),
-		)
+		let (configs, inventory) = load_project(workspace, snapshot, &source)?;
+		Ok::<_, Failure>((request, configs, inventory))
 	};
-	super::apply::confirm_and_apply(
+
+	let (request, configs, inventory) = inputs(snapshot, &workspace.projects)?;
+	let planned = track_from(snapshot, &configs, &inventory, &request)
+		.map_err(|error| Failure::mutate(workspace, &error))?;
+	confirm_checked(
 		workspace,
-		&plan,
-		&summary,
+		&planned.plan,
+		&moved_summary(workspace, &planned.summary),
 		args.confirm,
 		printer,
+		|fresh| {
+			let paths = fresh
+				.paths()
+				.map_err(|error| Failure::backend_in(workspace, &error))?;
+			let (request, configs, inventory) = inputs(fresh, &project_roots(&paths))
+				.map_err(|error| {
+					if error.code == crate::exit::OPERATIONAL {
+						error
+					} else {
+						stale_decision(error.message)
+					}
+				})?;
+			let mut fresh = track_from(fresh, &configs, &inventory, &request)
+				.map_err(|error| recheck_mutation(workspace, &error))?;
+			for (approved, actual) in
+				planned.summary.moved.iter().zip(&mut fresh.summary.moved)
+			{
+				if super::moved::same_settings_changes(
+					&approved.settings,
+					&actual.settings,
+				) {
+					actual.settings.clone_from(&approved.settings);
+				}
+			}
+			same_plan(&planned, &fresh, || {
+				let documents = planned
+					.summary
+					.moved
+					.iter()
+					.map(|entry| workspace.display_document(&entry.document))
+					.collect::<Vec<_>>()
+					.join(", ");
+				format!("the placements or effective settings for {documents} changed")
+			})
+		},
 	)
 }
 
 /// The request to register one document.
 fn register_request(
 	workspace: &Workspace,
+	project: &RepoPath,
 	args: &TrackArgs,
 ) -> Result<TrackRequest, Failure> {
 	let [document] = args.documents.as_slice() else {
@@ -128,10 +208,7 @@ fn register_request(
 		})
 	} else if let Some(owner) = &args.remote {
 		Some(Target::Remote {
-			project: source_sentry_core::config::project_of(
-				&workspace.projects,
-				&workspace.scope,
-			),
+			project: project.clone(),
 			owner: owner.clone(),
 		})
 	} else if let DocumentArg::Remote(identity) = document {
@@ -146,7 +223,7 @@ fn register_request(
 	let sources = args
 		.ordered
 		.iter()
-		.map(|source| workspace.source_spec(&document, source))
+		.map(|source| workspace.source_spec(project, &document, source))
 		.collect::<Result<_, _>>()?;
 	Ok(TrackRequest {
 		document,
@@ -215,6 +292,7 @@ fn rule(
 /// A placement, with its directory converted to a repository path.
 fn placement(
 	workspace: &Workspace,
+	projects: &BTreeSet<RepoPath>,
 	placement: &PlacementArg,
 ) -> Result<Placement, Failure> {
 	Ok(match placement {
@@ -223,7 +301,7 @@ fn placement(
 			directory: workspace.repo_path(directory)?,
 		},
 		PlacementArg::Remote { owner, project } => Placement::Remote {
-			project: remote_project(workspace, project.as_deref())?,
+			project: remote_project(workspace, projects, project.as_deref())?,
 			owner: owner.clone(),
 		},
 	})
@@ -232,6 +310,7 @@ fn placement(
 /// Where `--to` moves documents.
 fn target(
 	workspace: &Workspace,
+	projects: &BTreeSet<RepoPath>,
 	placement: &PlacementArg,
 ) -> Result<Target, Failure> {
 	Ok(match placement {
@@ -240,7 +319,7 @@ fn target(
 			directory: Some(workspace.repo_path(directory)?),
 		},
 		PlacementArg::Remote { owner, project } => Target::Remote {
-			project: remote_project(workspace, project.as_deref())?,
+			project: remote_project(workspace, projects, project.as_deref())?,
 			owner: owner.clone(),
 		},
 	})
@@ -260,8 +339,10 @@ pub(super) fn registration(
 	text: &mut String,
 	registered: &Registered,
 ) {
-	let created = if registered.created {
+	let created = if registered.creates_root {
 		", a new lockfile whose directory becomes a root"
+	} else if registered.created {
+		", a new lockfile"
 	} else {
 		""
 	};
@@ -425,4 +506,105 @@ fn moved_summary(workspace: &Workspace, summary: &TrackFromSummary) -> String {
 	}
 	carried(workspace, &mut text, &summary.carried);
 	text
+}
+
+#[cfg(test)]
+mod tests {
+	use std::fs;
+
+	use super::*;
+	use crate::cli::{Cli, Command};
+	use crate::commands::apply::tests::{Repo, save_before_commit_check};
+	use crate::exit;
+
+	fn run_track(repo: &Repo, args: &[&str]) -> Result<u8, Failure> {
+		let matches = Cli::definition()
+			.try_get_matches_from(
+				["source-sentry", "track"]
+					.into_iter()
+					.chain(args.iter().copied()),
+			)
+			.unwrap();
+		let cli = Cli::from_matches(&matches).unwrap();
+		let Command::Track(args) = cli.command else {
+			panic!("expected track")
+		};
+		run(&repo.workspace(), &args, Printer::new(true))
+	}
+
+	#[test]
+	fn registration_refuses_a_pattern_whose_members_changed() {
+		let repo = Repo::new();
+		repo.write("guide.md", "# Guide\n");
+		repo.write("src/a.txt", "one\n");
+		repo.write("src/b.txt", "two\n");
+		repo.git(&["add", "--all"]);
+		let added = repo.path("src/b.txt");
+		let parked = repo.path("parked.txt");
+		fs::rename(&added, &parked).unwrap();
+		save_before_commit_check(move || fs::rename(parked, added).unwrap());
+
+		let error =
+			run_track(&repo, &["guide.md", "--pattern", "src/*.txt", "--yes"])
+				.unwrap_err();
+		assert_eq!(error.code, exit::OPERATIONAL);
+		assert!(error.message.contains("src/*.txt"), "{}", error.message);
+		assert!(error.message.contains("fresh preview"), "{}", error.message);
+		assert!(!repo.path("source-sentry.lock").exists());
+	}
+
+	#[test]
+	fn registration_does_not_bind_the_bytes_of_an_unattested_source() {
+		let repo = Repo::new();
+		repo.write("guide.md", "# Guide\n");
+		repo.write("source.txt", "original\n");
+		repo.git(&["add", "--all"]);
+		let source = repo.path("source.txt");
+		save_before_commit_check(move || fs::write(source, "edited\n").unwrap());
+
+		assert_eq!(
+			run_track(&repo, &["guide.md", "--source", "source.txt", "--yes"])
+				.unwrap(),
+			exit::SUCCESS
+		);
+		assert!(repo.path("source-sentry.lock").is_file());
+	}
+
+	#[test]
+	fn a_new_pattern_citation_refuses_a_move_on_file() {
+		let repo = Repo::new();
+		let original = r#"{"schema":1,"documents":{"guide.md":{}},"retired":{}}"#;
+		repo.write("guide.md", "# Guide\n");
+		repo.write("citations.md", "# Citations\n");
+		repo.write("source-sentry.lock", original);
+		repo.git(&["add", "--all"]);
+		let citations = repo.path("citations.md");
+		save_before_commit_check(move || {
+			fs::write(citations, "---\nsource-sentry:\n  sources:\n    - pattern: guide.*\n---\n# Citations\n").unwrap();
+		});
+
+		let error = run_track(
+			&repo,
+			&[
+				"guide.md",
+				"--from",
+				"lockfile:.",
+				"--to",
+				"on-file",
+				"--yes",
+			],
+		)
+		.unwrap_err();
+		assert_eq!(error.code, exit::OPERATIONAL);
+		assert!(error.message.contains("citations.md"), "{}", error.message);
+		assert!(error.message.contains("fresh preview"), "{}", error.message);
+		assert_eq!(
+			fs::read_to_string(repo.path("guide.md")).unwrap(),
+			"# Guide\n"
+		);
+		assert_eq!(
+			fs::read_to_string(repo.path("source-sentry.lock")).unwrap(),
+			original
+		);
+	}
 }

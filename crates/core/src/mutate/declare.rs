@@ -2,7 +2,7 @@
 //! the checks every new source passes, whether a person names it or a
 //! series entry inherits it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::MutateError;
 use super::repo::Repo;
@@ -47,8 +47,9 @@ pub(super) fn resolved_pattern(
 /// [`MutateError::SelfDependency`]; with [`MutateError::DuplicateSource`]; and
 /// with [`MutateError::EmptyPattern`] for a pattern that matches no tracked
 /// file; and with [`MutateError::SubmoduleSource`] for a path, or a new
-/// pattern's match, that is a submodule. A pattern that does not compile is
-/// left to discovery, whose diagnostic names the problem.
+/// pattern's match, that is a submodule. Refuses paths and patterns wholly
+/// inside a submodule. A pattern that does not compile is left to
+/// discovery, whose diagnostic names the problem.
 pub(super) fn sources<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	document: &DocumentId,
@@ -114,13 +115,7 @@ pub(super) fn sources<S: Snapshot>(
 				if let Ok(glob) =
 					SourceGlob::compile_project(&repo.inventory.project, local, pattern)
 				{
-					let matches = glob.expand(&repo.tracked);
-					if matches.is_empty() {
-						return Err(MutateError::EmptyPattern {
-							document: document.clone(),
-							pattern: pattern.clone(),
-						});
-					}
+					let matches = expand_pattern(repo, document, pattern, &glob)?;
 					named
 						.extend(matches.into_iter().map(|path| (path, pattern.as_str())));
 				}
@@ -149,6 +144,40 @@ pub(super) fn sources<S: Snapshot>(
 	Ok(declared)
 }
 
+/// Expands a new pattern and diagnoses empty matches, including a prefix
+/// confined to a submodule in the parent index.
+fn expand_pattern<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	document: &DocumentId,
+	pattern: &str,
+	glob: &SourceGlob,
+) -> Result<BTreeSet<RepoPath>, MutateError> {
+	let matches = glob.expand(&repo.tracked);
+	if !matches.is_empty() {
+		return Ok(matches);
+	}
+
+	let Some(path) = repo.snapshot.containing_submodule(glob.literal_prefix())?
+	else {
+		return Err(MutateError::EmptyPattern {
+			document: document.clone(),
+			pattern: pattern.to_owned(),
+		});
+	};
+	if glob.is_match(&path) {
+		return Err(MutateError::SubmoduleSource {
+			document: document.clone(),
+			declared: pattern.to_owned(),
+			path,
+		});
+	}
+	Err(MutateError::PatternInsideSubmodule {
+		document: document.clone(),
+		pattern: pattern.to_owned(),
+		path,
+	})
+}
+
 /// Checks that an explicit source names a tracked file other than its
 /// document or a Source Sentry lockfile.
 fn check_path<S: Snapshot>(
@@ -170,6 +199,20 @@ fn check_path<S: Snapshot>(
 		});
 	}
 	if !repo.tracked.contains(path) {
+		if let Some(ancestor) = repo.snapshot.containing_submodule(path)? {
+			if ancestor == *path {
+				return Err(MutateError::SubmoduleSource {
+					document: document.clone(),
+					declared: declared.to_owned(),
+					path: ancestor,
+				});
+			}
+			return Err(MutateError::SourceInsideSubmodule {
+				document: document.clone(),
+				declared: declared.to_owned(),
+				path: ancestor,
+			});
+		}
 		return Err(MutateError::MissingSource {
 			document: document.clone(),
 			declared: declared.to_owned(),

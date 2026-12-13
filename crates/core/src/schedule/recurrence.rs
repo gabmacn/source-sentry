@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 mod tests;
+mod week_numbers;
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -29,6 +30,7 @@ use rrule::{
 	Frequency, NWeekday, RRule, RRuleSet, RRuleSetIter, Tz, Unvalidated,
 };
 
+use self::week_numbers::{WeekNumberDates, WeekNumbers, candidate_rule};
 use super::{ScheduleError, add_days};
 use crate::model::Cadence;
 
@@ -49,6 +51,7 @@ pub struct Recurrence {
 	dtstart: Date,
 	rule: String,
 	set: RRuleSet,
+	week_numbers: Option<WeekNumbers>,
 	expansion: Arc<Mutex<Expansion>>,
 }
 
@@ -57,6 +60,7 @@ impl PartialEq for Recurrence {
 		self.dtstart == other.dtstart
 			&& self.rule == other.rule
 			&& self.set == other.set
+			&& self.week_numbers == other.week_numbers
 	}
 }
 
@@ -74,6 +78,7 @@ impl fmt::Debug for Recurrence {
 			.field("dtstart", &self.dtstart)
 			.field("rule", &self.rule)
 			.field("set", &self.set)
+			.field("week_numbers", &self.week_numbers)
 			.finish()
 	}
 }
@@ -86,7 +91,52 @@ struct Expansion {
 	found: Vec<Date>,
 	/// The evaluator, positioned after the last occurrence in `found`, or
 	/// `None` once it has yielded its last.
-	rest: Option<RRuleSetIter>,
+	rest: Option<Occurrences>,
+}
+
+/// Dates from a new expansion, discarding dates before the written DTSTART.
+struct Occurrences {
+	rest: Candidates,
+	dtstart: Date,
+}
+
+/// The recurrence library's expansion, with a separate week selector when
+/// negative week numbers cannot be resolved by the library.
+enum Candidates {
+	Ordinary(RRuleSetIter),
+	WeekNumbers(Box<WeekNumberDates>),
+}
+
+impl Occurrences {
+	fn new(set: &RRuleSet, weeks: Option<&WeekNumbers>, dtstart: Date) -> Self {
+		let rest = set.into_iter();
+		let rest = match weeks {
+			Some(weeks) => Candidates::WeekNumbers(Box::new(weeks.expand(rest))),
+			None => Candidates::Ordinary(rest),
+		};
+		Self { rest, dtstart }
+	}
+}
+
+impl Iterator for Occurrences {
+	type Item = Date;
+
+	fn next(&mut self) -> Option<Date> {
+		loop {
+			let occurrence = match &mut self.rest {
+				Candidates::Ordinary(rest) => rest.next()?.date_naive(),
+				Candidates::WeekNumbers(rest) => rest.next()?,
+			};
+			if occurrence.year() < i32::from(self.dtstart.year()) {
+				continue;
+			}
+			// An occurrence beyond the representable dates ends the expansion.
+			let date = from_naive(occurrence)?;
+			if date >= self.dtstart {
+				return Some(date);
+			}
+		}
+	}
 }
 
 /// Every occurrence of a rule from DTSTART on, in order.
@@ -99,7 +149,7 @@ enum Dates<'e> {
 		next: usize,
 	},
 	/// The occurrences of a new expansion, which nothing records.
-	Fresh(RRuleSetIter),
+	Fresh(Occurrences),
 }
 
 impl Iterator for Dates<'_> {
@@ -113,13 +163,7 @@ impl Iterator for Dates<'_> {
 					return Some(date);
 				}
 				let rest = expansion.rest.as_mut()?;
-				let Some(occurrence) = rest.next() else {
-					expansion.rest = None;
-					return None;
-				};
-				// Occurrences after 31 December 9999 cannot be represented, so
-				// the expansion ends there.
-				let Some(date) = from_naive(occurrence.date_naive()) else {
+				let Some(date) = rest.next() else {
 					expansion.rest = None;
 					return None;
 				};
@@ -127,9 +171,7 @@ impl Iterator for Dates<'_> {
 				*next += 1;
 				Some(date)
 			}
-			Self::Fresh(rest) => rest
-				.next()
-				.and_then(|occurrence| from_naive(occurrence.date_naive())),
+			Self::Fresh(rest) => rest.next(),
 		}
 	}
 }
@@ -162,22 +204,50 @@ impl Recurrence {
 		check_date_only(rule, &parsed)?;
 		check_combinations(rule, &parsed)?;
 		check_supported(rule, &parsed)?;
-		let start = Tz::UTC
-			.from_utc_datetime(&to_naive(cadence.dtstart)?.and_time(NaiveTime::MIN));
-		let set = parsed
-			.build(start)
-			.map_err(|error| invalid(rule, error.to_string()))?
-			// Bounds every internal search, so a rule without occurrences ends
-			// instead of looping to the end of the calendar.
-			.limit();
+		let date = to_naive(cadence.dtstart)?;
+		let week_numbers = WeekNumbers::for_rule(&parsed);
+		let candidates = week_numbers
+			.as_ref()
+			.map(|_| candidate_rule(parsed.clone()));
+		let validated = parsed
+			.validate(at_midnight(date))
+			.map_err(|error| invalid(rule, error.to_string()))?;
+
+		// Positions select from the whole week, including in the first week.
+		// Validate above with the actual DTSTART to retain its default BYDAY.
+		let first = if validated.get_freq() == Frequency::Weekly
+			&& !validated.get_by_set_pos().is_empty()
+		{
+			date.week(validated.get_week_start()).first_day()
+		} else {
+			date
+		};
+		let set = if let Some(candidates) = candidates {
+			// A position in the first year can depend on dates before DTSTART.
+			let year_start = NaiveDate::from_ymd_opt(date.year(), 1, 1)
+				.ok_or(ScheduleError::OutOfRange)?;
+			candidates
+				.build(at_midnight(year_start))
+				.map_err(|error| invalid(rule, error.to_string()))?
+		} else {
+			RRuleSet::new(at_midnight(first)).rrule(validated)
+		};
+		// Bounds every internal search, so a rule without occurrences ends
+		// instead of looping to the end of the calendar.
+		let set = set.limit();
 		let expansion = Expansion {
 			found: Vec::new(),
-			rest: Some((&set).into_iter()),
+			rest: Some(Occurrences::new(
+				&set,
+				week_numbers.as_ref(),
+				cadence.dtstart,
+			)),
 		};
 		let recurrence = Self {
 			dtstart: cadence.dtstart,
 			rule: rule.to_owned(),
 			set,
+			week_numbers,
 			expansion: Arc::new(Mutex::new(expansion)),
 		};
 		let first = recurrence.next_on_or_after(cadence.dtstart)?;
@@ -253,9 +323,19 @@ impl Recurrence {
 			// A search panicked while it held the expansion, which may have
 			// stopped between taking an occurrence and recording it. Expand
 			// afresh instead.
-			search(Dates::Fresh((&self.set).into_iter()))
+			search(Dates::Fresh(self.expand()))
 		}
 	}
+
+	/// Expands the same rule without using the shared results.
+	fn expand(&self) -> Occurrences {
+		Occurrences::new(&self.set, self.week_numbers.as_ref(), self.dtstart)
+	}
+}
+
+/// The UTC instant used to pass a date-only start to the recurrence library.
+fn at_midnight(date: NaiveDate) -> chrono::DateTime<Tz> {
+	Tz::UTC.from_utc_datetime(&date.and_time(NaiveTime::MIN))
 }
 
 /// Parses the value of an RRULE property.
@@ -322,12 +402,55 @@ fn check_parts(rule: &str) -> Result<(), ScheduleError> {
 		}
 		match name.as_str() {
 			"BYDAY" => check_weekdays(rule, value)?,
-			"BYMONTHDAY"
-				if value.split(',').any(|day| day.parse::<i16>() == Ok(0)) =>
-			{
-				return Err(invalid(rule, "BYMONTHDAY values must not be zero"));
+			"INTERVAL" if !value.bytes().all(|byte| byte.is_ascii_digit()) => {
+				return Err(invalid(rule, "INTERVAL must be written with digits only"));
+			}
+			"BYMONTH" => check_numeric_list(rule, &name, value, 2, false)?,
+			"BYWEEKNO" => check_numeric_list(rule, &name, value, 2, true)?,
+			"BYYEARDAY" | "BYSETPOS" => {
+				check_numeric_list(rule, &name, value, 3, true)?;
+			}
+			"BYMONTHDAY" => {
+				check_numeric_list(rule, &name, value, 2, true)?;
+				if value.split(',').any(|day| day.parse::<i16>() == Ok(0)) {
+					return Err(invalid(rule, "BYMONTHDAY values must not be zero"));
+				}
 			}
 			_ => {}
+		}
+	}
+	Ok(())
+}
+
+/// Checks the written width and sign of a numeric list. The recurrence
+/// parser validates the values' ranges.
+fn check_numeric_list(
+	rule: &str,
+	part: &str,
+	value: &str,
+	max_digits: usize,
+	signed: bool,
+) -> Result<(), ScheduleError> {
+	for token in value.split(',') {
+		let digits = if signed {
+			token.strip_prefix(['+', '-']).unwrap_or(token)
+		} else {
+			token
+		};
+		if !(1..=max_digits).contains(&digits.len())
+			|| !digits.bytes().all(|byte| byte.is_ascii_digit())
+		{
+			let sign = if signed {
+				" after an optional sign"
+			} else {
+				" with no sign"
+			};
+			return Err(invalid(
+				rule,
+				format!(
+					"`{token}` is not a valid {part} value. Use 1 to {max_digits} digits{sign}"
+				),
+			));
 		}
 	}
 	Ok(())

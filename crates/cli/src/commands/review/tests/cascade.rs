@@ -300,6 +300,39 @@ fn all_confirms_the_unseen_count_and_records_each_remaining_document() {
 	assert!(script.summary().contains("0 documents still need review"));
 }
 
+#[test]
+fn bulk_confirmation_leaves_out_a_declaration_removed_at_the_prompt() {
+	let a = json!({"sources": [{"path": "/src/a.rs"}]});
+	let c = json!({"sources": [{"path": "/src/b.rs"}]});
+	let repo = Repo::new(json!({
+		"docs/a.md": a,
+		"docs/b.md": {},
+		"docs/c.md": c,
+	}));
+	let external = json!({
+		"schema": 1, "retired": {}, "documents": {"docs/a.md": a, "docs/c.md": c},
+	});
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Change("source-sentry.lock", external.to_string(), Answer::All),
+			Step::Confirm(Some(true)),
+		],
+	);
+
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.confirmations, [(2, 1)]);
+	assert_eq!(script.shown, [local("docs/a.md")]);
+	assert!(repo.entry("docs/b.md").is_null());
+	for path in ["docs/a.md", "docs/c.md"] {
+		assert_eq!(
+			repo.entry(path)["sources"][0]["reviewed"]["by"],
+			"Test Reviewer"
+		);
+	}
+}
+
 /// A previously shown document whose sources changed has an unseen comparison
 /// until its new version is displayed.
 #[test]
@@ -366,9 +399,11 @@ fn bulk_review_drops_documents_that_no_longer_need_review() {
 /// review rather than silently approving the newer source version.
 #[test]
 fn bulk_expectations_remain_frozen_across_the_batch() {
-	let repo = Repo::new(
-		json!({"docs/a.md": {}, "docs/b.md": {"sources": [{"path": "/src/b.rs"}]}}),
-	);
+	let repo = Repo::new(json!({
+		"docs/a.md": {},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/a.rs"}]},
+	}));
 	let mut script = Script::new(
 		&repo,
 		[
@@ -382,7 +417,7 @@ fn bulk_expectations_remain_frozen_across_the_batch() {
 		],
 	);
 	repo.run(&[], &mut script).unwrap();
-	assert_eq!(script.confirmations, [(2, 1)]);
+	assert_eq!(script.confirmations, [(3, 2)]);
 	assert_eq!(script.shown, [local("docs/a.md"), local("docs/b.md")]);
 	assert!(script.displays[1].contains("+ edited during bulk review"));
 	assert!(
@@ -392,7 +427,8 @@ fn bulk_expectations_remain_frozen_across_the_batch() {
 			.any(|message| message.contains("was not recorded"))
 	);
 	assert!(repo.entry("docs/b.md")["sources"][0]["oid"].is_null());
-	assert!(script.summary().contains("Recorded 1 review"));
+	assert!(script.summary().contains("Recorded 2 reviews"));
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_object());
 	assert!(script.summary().contains("1 document still needs review"));
 }
 
@@ -461,4 +497,100 @@ fn a_change_right_after_a_review_presents_the_document_again() {
 		[local("docs/up.md"), local("docs/a.md"), local("docs/a.md")]
 	);
 	assert!(script.displays[2].contains("+ changed after the review"));
+}
+
+/// A pattern member returning after the write was never part of the review.
+#[test]
+fn a_pattern_member_returning_after_the_write_presents_the_document_again() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"pattern": "/src/*.rs"}]},
+	}));
+	std::fs::rename(
+		repo.directory.path().join("src/b.rs"),
+		repo.directory.path().join("src/b.saved"),
+	)
+	.unwrap();
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::Yes)),
+			Step::ChangeAfterReview("src/b.rs", "returned after review\n".to_owned()),
+			Step::Answer(Some(Answer::Quit)),
+		],
+	);
+	repo.run_all(&mut script).unwrap();
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/a.md")]);
+	assert!(script.displays[1].contains("+ returned after review"));
+}
+#[test]
+fn a_batch_reports_the_document_with_the_missing_source() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/c.rs"}]},
+		"docs/d.md": {"sources": [{"path": "/src/a.rs"}]}
+	}));
+	repo.write("src/c.rs", "source c\n");
+	repo.write("z/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("z/extra.md", "# Outside the selected documents\n");
+	repo.write(
+		"z/source-sentry.lock",
+		r#"{"schema":1,"documents":{"extra.md":{}},"retired":{}}"#,
+	);
+	repo.commit();
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::All)),
+			Step::MoveAtConfirmation("src/c.rs", "src/c.moved"),
+			Step::ChangeAfterReview(
+				"z/.source-sentry/source-sentry.yaml",
+				"version: 999\n".to_owned(),
+			),
+		],
+	);
+	let failure = repo
+		.run(
+			&["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"],
+			&mut script,
+		)
+		.unwrap_err();
+
+	assert_eq!(failure.code, crate::exit::CONFIGURATION);
+	assert!(
+		failure.message.contains(
+			"Recorded in this batch:\n    - docs/a.md\n    - docs/b.md\n    - docs/d.md"
+		),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure.message.contains("Failed while reviewing docs/c.md"),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure
+			.message
+			.contains("missing-source: the source `src/c.rs`"),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure
+			.message
+			.contains("z/.source-sentry/source-sentry.yaml"),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure.message.ends_with("Not attempted: none"),
+		"{}",
+		failure.message
+	);
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/d.md")["sources"][0]["reviewed"].is_object());
+	assert_eq!(script.messages.len(), 3);
 }

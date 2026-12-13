@@ -147,15 +147,18 @@ pub struct Registered {
 	pub placement: Placement,
 	/// The file and field of the declaration.
 	pub declared_in: Location,
-	/// Whether the plan creates that lockfile, which makes its directory a
-	/// root.
+	/// Whether the plan creates that lockfile.
 	pub created: bool,
+	/// Whether the new local lockfile makes its directory a documentation root.
+	pub creates_root: bool,
 	/// Whether the document was already tracked, so the plan adds to its
 	/// declaration instead of registering it.
 	pub extended: bool,
 	/// The declaration. A new one carries no attestation and no review; an
 	/// extended one keeps those it had, and its new sources are unattested.
 	pub declaration: Declaration,
+	/// Canonical repository paths of the declared path sources, in order.
+	pub paths: Vec<RepoPath>,
 	/// What each declared pattern matches now.
 	pub matches: Vec<PatternMatches>,
 }
@@ -230,7 +233,7 @@ pub fn track<S: Snapshot>(
 	let pending = register(&repo, configs, &mut edits, &mut carried, request)?;
 	let plan = edits.finish(&repo)?;
 	let after = verify(&repo, &plan)?;
-	let registered = confirm(&after, pending)?;
+	let registered = confirm(configs, &after, pending)?;
 	Ok(Planned {
 		plan,
 		summary: TrackSummary {

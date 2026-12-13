@@ -1,4 +1,4 @@
-//! Tracked paths that differ only in case.
+//! Possible case collisions among tracked paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,8 +6,8 @@ use super::{Diagnostic, DiagnosticKind, Location};
 use crate::model::RepoPath;
 
 /// Reports every set of tracked files or directories, in one directory,
-/// whose names differ only in case. On a case-insensitive file system they
-/// would be the same path, so a checkout there would lose one of them.
+/// whose names have the same Unicode lowercase spelling. Those names may
+/// collide on case-insensitive filesystems, whose case rules can differ.
 ///
 /// Directories are compared as well as files, and only siblings are
 /// compared: `Docs/a.md` and `docs/a.md` are reported once, as the
@@ -48,9 +48,9 @@ pub(super) fn collisions(
 				DiagnosticKind::CaseCollision,
 				Location::file(first.clone()),
 				format!(
-					"{} differ only in case, so a case-insensitive file system, such \
-					 as the default on Windows and macOS, would see one path. Rename \
-					 all but one",
+					"{} have the same Unicode lowercase spelling and may collide \
+					 on a case-insensitive filesystem. Rename all but one to make \
+					 the paths portable",
 					names.join(" and ")
 				),
 			)

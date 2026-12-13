@@ -4,9 +4,13 @@
 //! repository paths once the repository is open, in [`crate::workspace`].
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::fmt::temporal::Pieces;
+use regex::Regex;
 use source_sentry_core::model::{ClassName, ObjectId, RemoteIdentity};
 use source_sentry_core::mutate::SourceSpec;
 use source_sentry_core::policy::Threshold;
@@ -15,10 +19,8 @@ use source_sentry_core::policy::Threshold;
 #[derive(Debug, Parser)]
 #[command(name = "source-sentry", version, about, max_term_width = 100)]
 pub(crate) struct Cli {
-	/// Run as if started in PATH, as in git. Relative paths and project
-	/// selection start there.
-	#[arg(short = 'C', global = true, value_name = "PATH")]
-	pub(crate) repo: Option<PathBuf>,
+	#[command(flatten)]
+	pub(crate) directory: DirectoryArgs,
 	/// When to use colour. `auto` respects `NO_COLOR` and redirected output.
 	#[arg(
 		long,
@@ -28,7 +30,8 @@ pub(crate) struct Cli {
 		value_name = "WHEN"
 	)]
 	pub(crate) color: ColorWhen,
-	/// Print errors only.
+	/// Suppress routine messages, keeping errors, requested output and
+	/// terminal interactions.
 	#[arg(long, global = true)]
 	pub(crate) quiet: bool,
 	#[command(subcommand)]
@@ -36,12 +39,25 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-	/// The arguments, with the order of `track`'s `--source` and `--pattern`
-	/// taken from `matches`, which derive cannot record.
+	/// The command definition for parsing, help and completions.
+	pub(crate) fn definition() -> clap::Command {
+		// Clap propagates a global argument's last match group rather
+		// than appending across the subcommand boundary.
+		<Self as clap::CommandFactory>::command()
+			.mut_subcommands(DirectoryArgs::augment_args)
+	}
+
+	/// The arguments, preserving option order across the subcommand
+	/// boundary for `-C` and across sources and patterns for mutations.
 	pub(crate) fn from_matches(
 		matches: &ArgMatches,
 	) -> Result<Self, clap::Error> {
 		let mut cli = <Self as clap::FromArgMatches>::from_arg_matches(matches)?;
+		if let Some((_, sub)) = matches.subcommand()
+			&& let Some(paths) = sub.get_many::<PathBuf>("directory")
+		{
+			cli.directory.paths.extend(paths.cloned());
+		}
 		match (&mut cli.command, matches.subcommand()) {
 			(Command::Track(track), Some(("track", sub))) => {
 				track.ordered = ordered_sources(sub);
@@ -53,6 +69,15 @@ impl Cli {
 		}
 		Ok(cli)
 	}
+}
+
+// A doc comment on the struct would replace each subcommand's help heading.
+#[derive(Debug, Args)]
+pub(crate) struct DirectoryArgs {
+	/// Change to PATH. Each relative PATH starts in the directory reached
+	/// by the preceding options.
+	#[arg(id = "directory", short = 'C', value_name = "PATH")]
+	pub(crate) paths: Vec<PathBuf>,
 }
 
 /// `track`'s sources in the order they were given, which keeps the author's
@@ -131,8 +156,8 @@ pub(crate) enum Command {
 	/// other sources' attestations.
 	#[command(after_long_help = MUTATION_EXIT_CODES)]
 	Untrack(UntrackArgs),
-	/// Update declarations after moving a document with `git mv`, keeping its
-	/// reviews, seal and completion.
+	/// Update declarations after moving a document, keeping its reviews, seal
+	/// and completion. The new path must be tracked, including intent-to-add.
 	#[command(after_long_help = MUTATION_EXIT_CODES)]
 	Rename(RenameArgs),
 	/// Preview adoption: roots, claims and candidates. With paths or `--all`,
@@ -347,6 +372,9 @@ pub(crate) struct ReviewArgs {
 	/// Ask one question after another instead of taking over the screen.
 	#[arg(long)]
 	pub(crate) plain: bool,
+	/// In line mode, allow answers to be recorded after the document text changes.
+	#[arg(long, requires = "plain")]
+	pub(crate) force: bool,
 	/// Also ask about documents that are stale but not due yet, in the line
 	/// mode. The full screen always lists them, marked as not due.
 	#[arg(long)]
@@ -648,8 +676,50 @@ fn parse_placement(value: &str) -> Result<PlacementArg, String> {
 
 /// Reads an instant in RFC 3339, such as `2026-11-07T18:00:00Z`.
 fn parse_instant(value: &str) -> Result<Timestamp, String> {
-	value.parse::<Timestamp>().map_err(|error| {
-			format!("`{value}` is not an RFC 3339 instant, such as 2026-11-07T18:00:00Z ({error})")
+	#[expect(clippy::expect_used, reason = "the fixed RFC 3339 regex is tested")]
+	static INSTANT: LazyLock<Regex> = LazyLock::new(|| {
+		Regex::new(concat!(
+			r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]",
+			r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]+))?",
+			r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\z"
+		))
+		.expect("the RFC 3339 grammar is a valid regex")
+	});
+	let error = || {
+		format!(
+			"`{value}` is not an RFC 3339 instant, such as 2026-11-07T18:00:00Z"
+		)
+	};
+	let captures = INSTANT.captures(value).ok_or_else(error)?;
+
+	// RFC 3339 permits more fractional digits than Timestamp can represent.
+	let normalized;
+	let input = match captures.get(1) {
+		Some(fraction) if fraction.len() > 9 => {
+			normalized = format!(
+				"{}{}",
+				&value[..fraction.start() + 9],
+				&value[fraction.end()..]
+			);
+			&normalized
+		}
+		_ => value,
+	};
+	// Validate the calendar fields before applying the offset, so an
+	// invalid date and an unrepresentable instant have distinct errors.
+	let pieces =
+		Pieces::parse(input).map_err(|cause| format!("{} ({cause})", error()))?;
+	let time = pieces.time().ok_or_else(error)?;
+	let offset = pieces.to_numeric_offset().ok_or_else(error)?;
+	offset
+		.to_timestamp(DateTime::from_parts(pieces.date(), time))
+		.map_err(|_| {
+			// Four-digit years and offsets up to +23:59 set the lower
+			// bound for this argument, within Timestamp's own range.
+			format!(
+				"`{value}` is outside the supported range (-000001-12-31T00:01:00Z through {}, in UTC)",
+				Timestamp::MAX
+			)
 		})
 }
 
@@ -690,6 +760,29 @@ fn parse_class(value: &str) -> Result<ClassName, String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn evaluation_instants_follow_rfc_3339_syntax() {
+		for invalid in [
+			"2026-01-01T12:34Z",
+			"2026-01-01T12:34:56,1Z",
+			"2026-01-01T12:34:56+01:00:30",
+			"2026-01-01T12:34:56+01:00[UTC]",
+			"2026-01-01T12:34:56+01:60",
+		] {
+			assert!(parse_instant(invalid).is_err(), "{invalid}");
+		}
+		let precise = parse_instant("2026-01-01t12:34:56.123456789999z");
+		assert_eq!(
+			precise.unwrap().to_string(),
+			"2026-01-01T12:34:56.123456789Z"
+		);
+		let offset = parse_instant("2026-01-01T12:34:56.123456789999+01:30");
+		assert_eq!(
+			offset.unwrap().to_string(),
+			"2026-01-01T11:04:56.123456789Z"
+		);
+	}
 
 	#[test]
 	fn only_known_prefixes_make_identities() {
@@ -738,7 +831,6 @@ mod tests {
 
 	#[test]
 	fn the_command_line_is_consistent() {
-		use clap::CommandFactory as _;
-		Cli::command().debug_assert();
+		Cli::definition().debug_assert();
 	}
 }

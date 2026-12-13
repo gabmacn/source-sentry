@@ -9,16 +9,20 @@ use crate::{CONFIG_NAME, DIR_NAME};
 #[must_use]
 pub fn project_roots(paths: &[RepoPath]) -> BTreeSet<RepoPath> {
 	let mut roots = BTreeSet::from([RepoPath::ROOT]);
-	for path in paths {
-		if path.file_name() == Some(CONFIG_NAME)
-			&& let Some(parent) = path.parent()
-			&& parent.file_name() == Some(DIR_NAME)
-			&& let Some(root) = parent.parent()
-		{
-			roots.insert(root);
-		}
-	}
+	roots.extend(paths.iter().filter_map(project_marker));
 	roots
+}
+
+/// The project root marked by a project config at `path`.
+pub(super) fn project_marker(path: &RepoPath) -> Option<RepoPath> {
+	let parent = path.parent()?;
+	if path.file_name() == Some(CONFIG_NAME)
+		&& parent.file_name() == Some(DIR_NAME)
+	{
+		parent.parent()
+	} else {
+		None
+	}
 }
 
 /// The nearest project containing `path`; roots always include the repository.

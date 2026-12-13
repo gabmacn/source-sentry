@@ -1,6 +1,7 @@
 //! `diff`: each source's changes since its attestation, and the `attest`
 //! command that binds exactly what was shown.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use similar::{ChangeTag, TextDiff};
@@ -79,9 +80,10 @@ fn attest_command(
 	compared: &DocumentDiff,
 ) -> Result<Vec<String>, Failure> {
 	let mut command = vec![source_sentry_core::SLUG.to_owned()];
-	if let (Format::Human, Some(repo)) = (args.format, workspace.repo_argument())
-	{
-		option(&mut command, "-C", repo.display().to_string());
+	if args.format == Format::Human {
+		for repo in workspace.repo_arguments() {
+			option(&mut command, "-C", repo.display().to_string());
+		}
 	}
 	command.push("attest".to_owned());
 	let document = match (args.format, &compared.document) {
@@ -249,7 +251,10 @@ fn render(
 		.iter()
 		.flat_map(|source| &source.entries)
 		.filter(|entry| entry.is_changed())
-		.count();
+		.map(|entry| &entry.path)
+		.collect::<BTreeSet<_>>()
+		.len();
+
 	let mut text = format!(
 		"{} · {} changed since attested\n",
 		output::bold(&workspace.display_document(&compared.document)),
@@ -326,13 +331,14 @@ fn entry_text(workspace: &Workspace, text: &mut String, entry: &EntryDiff) {
 	if !entry.is_changed() {
 		return;
 	}
+
 	let versions = versions(entry);
 	if versions.baseline_unavailable {
 		text.push_str(
-			"  baseline unavailable: the attested version is not in the object \
-			 database, so the whole current file follows; review all of it\n",
+			"  baseline unavailable. The attested version is missing from the object database.\n",
 		);
 	}
+
 	let (old, new) = match versions.texts {
 		Texts::Both(old, new) => (old, new),
 		Texts::Unrebuilt => {
@@ -347,6 +353,19 @@ fn entry_text(workspace: &Workspace, text: &mut String, entry: &EntryDiff) {
 			return;
 		}
 	};
+
+	if versions.baseline_unavailable {
+		if matches!(entry.current, Current::Missing) {
+			text.push_str("  there is no current file to show\n");
+			return;
+		}
+		if new.is_empty() {
+			text.push_str("  the current file is empty\n");
+			return;
+		}
+		text.push_str("  the whole current file follows. Review all of it.\n");
+	}
+
 	let path = workspace.display_path(&entry.path);
 	let _ = writeln!(
 		text,

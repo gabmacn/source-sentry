@@ -347,7 +347,17 @@ fn a_remote_clock_never_reads_a_tree_older_than_it_needs() {
 			.join(&tree[2..]),
 	)
 	.unwrap();
-	repo.run(&explain).expect_code(4);
+	for args in [&explain[..], &["check", "--at", explain[3]]] {
+		let missing = repo.run(args);
+		missing.expect_code(4);
+		assert!(missing.stderr.contains("a required object is missing"));
+		assert!(
+			missing
+				.stderr
+				.contains("`git fetch --unshallow` in a shallow clone")
+		);
+		assert!(missing.stderr.contains("fetch-depth: 0"));
+	}
 }
 
 /// Moving a remote document to an owner in another project keeps its clock,

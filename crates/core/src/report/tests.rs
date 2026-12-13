@@ -412,6 +412,11 @@ fn the_report_reproduces_the_example_values() {
 		diagnostic["location"]["field"],
 		"documents[\"privacy.md\"].sources[1].pattern"
 	);
+	assert_eq!(
+		diagnostic["location"]["field"],
+		example["diagnostics"][0]["location"]["field"]
+	);
+	assert_eq!(diagnostic["message"], example["diagnostics"][0]["message"]);
 	assert_eq!(report["summary"]["outcomes"]["fail"], 1);
 	assert_eq!(report["summary"]["outcomes"]["warn"], 1);
 	assert_eq!(report["summary"]["outcomes"]["notice"], 1);

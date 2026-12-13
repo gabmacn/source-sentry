@@ -14,7 +14,7 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _};
 
@@ -68,7 +68,7 @@ struct View {
 	/// The project owning this comparison.
 	project: source_sentry_core::model::RepoPath,
 	/// The comparison approved by `y` or `r`.
-	compared: DocumentDiff,
+	compared: session::Comparison,
 	/// The document's position, starting at one.
 	position: usize,
 	/// The positions answered so far plus the current queue length.
@@ -91,13 +91,15 @@ struct View {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Batch {
 	/// The documents that are due, or wait on one that is.
-	due: Vec<(state::Key, DocumentDiff)>,
+	due: Vec<(state::Key, session::Comparison)>,
 	/// The documents that need review but are not due yet.
-	later: Vec<(state::Key, DocumentDiff)>,
+	later: Vec<(state::Key, session::Comparison)>,
 	/// How many due documents the reviewer has not seen.
 	unseen: usize,
 	/// How many documents not due yet the reviewer has not seen.
 	unseen_later: usize,
+	/// The unseen rows captured when the confirmation opened.
+	unseen_documents: BTreeSet<state::Key>,
 	/// The documents, due or not, that `a` would record by a reread, and
 	/// why.
 	rereads: BTreeMap<state::Key, BulkReread>,
@@ -126,7 +128,7 @@ impl Batch {
 		&self,
 		later: bool,
 		rereads: bool,
-	) -> Vec<(state::Key, DocumentDiff, bool)> {
+	) -> Vec<(state::Key, session::Comparison, bool)> {
 		let listed = if later {
 			self.due.iter().chain(&self.later).collect::<Vec<_>>()
 		} else {

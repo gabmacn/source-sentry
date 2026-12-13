@@ -5,6 +5,19 @@
 pub const OWNER_NAME_RULE: &str =
 	"use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`";
 
+/// Explains an invalid owner stem in discovery and migration diagnostics.
+pub(crate) fn invalid_owner_lockfile_name(owner: &str) -> String {
+	let problem = if owner.is_empty() {
+		"The owner lockfile has an empty owner name".to_owned()
+	} else {
+		format!("`{owner}` cannot name an owner lockfile")
+	};
+	format!(
+		"{problem}. Rename the owner lockfile and its paired config; owner names \
+		 {OWNER_NAME_RULE}"
+	)
+}
+
 /// Whether `owner` can name a remote owner: its lockfile
 /// `.source-sentry/remotes/<owner>.lock` and its paired config
 /// `.source-sentry/remotes/<owner>.yaml`.

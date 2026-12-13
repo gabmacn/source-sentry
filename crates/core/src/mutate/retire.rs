@@ -9,9 +9,9 @@ use super::repo::{
 };
 use super::verify::verify;
 use super::{MutateError, Planned};
-use crate::claims::{DiagnosticKind, Inventory};
-use crate::model::{DocumentId, RepoPath, Retired, Review};
-use crate::ports::Snapshot;
+use crate::claims::{Claim, DiagnosticKind, Inventory, Presence};
+use crate::model::{DocumentId, ObjectId, RepoPath, Retired, Review};
+use crate::ports::{Refusal, Snapshot};
 
 /// What to retire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +31,28 @@ pub struct RetireSummary {
 	pub document: DocumentId,
 	/// The lockfile that holds the tombstone.
 	pub lockfile: RepoPath,
-	/// The tombstone, which keeps the seal of a record.
+	/// The tombstone, which keeps the seal, completion and rename chain.
 	pub tombstone: Retired,
+	/// The record's current canonical oid, when it differs from the seal.
+	pub broken_seal_oid: Option<ObjectId>,
+	/// Why the record could not be compared with its seal, if it has one.
+	pub seal_comparison_failure: Option<SealComparisonFailure>,
+}
+
+/// Why a retirement plan could not compare a record with its seal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SealComparisonFailure {
+	/// The record is absent from the snapshot.
+	Missing,
+	/// The backend refused to compute a canonical oid for the record.
+	Refused {
+		/// The record's path, for rendering the reason.
+		path: RepoPath,
+		/// Why the backend computed no oid.
+		reason: Refusal,
+	},
+	/// The backend failed while computing the record's oid.
+	Backend(String),
 }
 
 /// The errors about the document that retiring resolves, because it removes
@@ -50,7 +70,9 @@ const TOLERATED: &[DiagnosticKind] = &[
 ];
 
 /// Plans retiring a document: its lockfile entry moves from `documents` to
-/// `retired`, keeping its seal and completion alongside earlier tombstones.
+/// `retired`, keeping its seal, completion and rename chain alongside
+/// earlier tombstones.
+/// A broken or unverifiable seal is reported in the summary and can be retired.
 /// Local and remote lockfiles work alike. The document itself is not touched;
 /// deleting it is a separate change.
 ///
@@ -68,7 +90,7 @@ const TOLERATED: &[DiagnosticKind] = &[
 ///   naming the config that defines the series;
 /// - an invalid name for who retires it.
 ///
-/// Fails when the backend fails.
+/// Fails when the backend cannot plan or verify the lockfile write.
 pub fn retire<S: Snapshot>(
 	snapshot: &S,
 	inventory: &Inventory,
@@ -92,10 +114,15 @@ pub fn retire<S: Snapshot>(
 			config: series.series.origin.file().cloned(),
 		});
 	}
+
+	let (broken_seal_oid, seal_comparison_failure) = compare_seal(&repo, claim)?;
+
 	let tombstone = Retired {
 		retired: Review::new(request.at, by),
 		seal: claim.declaration.seal.clone(),
 		completed: claim.declaration.completed.clone(),
+		renamed: (!claim.declaration.renamed.is_empty())
+			.then(|| claim.declaration.renamed.clone()),
 	};
 
 	let mut edits = Edits::default();
@@ -131,8 +158,38 @@ pub fn retire<S: Snapshot>(
 			document: claim.document.clone(),
 			lockfile,
 			tombstone,
+			broken_seal_oid,
+			seal_comparison_failure,
 		},
 	})
+}
+
+/// Inspects the record for the preview. Retirement writes only the lockfile,
+/// so failure to hash the record does not prevent planning the write.
+fn compare_seal<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	claim: &Claim,
+) -> Result<(Option<ObjectId>, Option<SealComparisonFailure>), MutateError> {
+	let (DocumentId::Local(path), Some(seal)) =
+		(&claim.document, &claim.declaration.seal)
+	else {
+		return Ok((None, None));
+	};
+	if claim.presence == Presence::Missing {
+		return Ok((None, Some(SealComparisonFailure::Missing)));
+	}
+
+	let failure = match repo.oid(path) {
+		Ok(actual) => return Ok(((actual != seal.oid).then_some(actual), None)),
+		Err(MutateError::NotCanonical { path, reason }) => {
+			SealComparisonFailure::Refused { path, reason }
+		}
+		Err(MutateError::Backend(error)) => {
+			SealComparisonFailure::Backend(format!("{error}: {}", error.source))
+		}
+		Err(error) => return Err(error),
+	};
+	Ok((None, Some(failure)))
 }
 
 /// Adds a tombstone in retirement order, after existing equal instants.

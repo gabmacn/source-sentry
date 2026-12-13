@@ -3,7 +3,7 @@
 
 use jiff::{Span, civil::Date};
 
-use super::{HORIZON_DAYS, Recurrence, from_naive};
+use super::{HORIZON_DAYS, Occurrences, Recurrence};
 use crate::model::Cadence;
 use crate::schedule::{ScheduleError, add_days};
 
@@ -52,12 +52,9 @@ fn cadence(rule: &str, start: &str) -> Option<Recurrence> {
 	}
 }
 
-/// Every occurrence from DTSTART on, from a new expansion, each `None` when
-/// it falls after 31 December 9999.
-fn fresh(recurrence: &Recurrence) -> impl Iterator<Item = Option<Date>> + '_ {
-	(&recurrence.set)
-		.into_iter()
-		.map(|occurrence| from_naive(occurrence.date_naive()))
+/// Every occurrence from DTSTART on, from a new expansion.
+fn fresh(recurrence: &Recurrence) -> Occurrences {
+	recurrence.expand()
 }
 
 /// [`Recurrence::next_on_or_after`], from a new expansion.
@@ -66,9 +63,7 @@ fn next_by_new_expansion(
 	date: Date,
 ) -> Result<Date, ScheduleError> {
 	let limit = add_days(date, HORIZON_DAYS);
-	let found = fresh(recurrence)
-		.map_while(|occurrence| occurrence)
-		.find(|&occurrence| occurrence >= date);
+	let found = fresh(recurrence).find(|&occurrence| occurrence >= date);
 	match (found, limit) {
 		(Some(occurrence), Ok(limit)) if occurrence <= limit => Ok(occurrence),
 		(Some(occurrence), Err(_)) => Ok(occurrence),
@@ -87,10 +82,86 @@ fn occurrences_by_new_expansion(
 	last: Date,
 ) -> Vec<Date> {
 	fresh(recurrence)
-		.map_while(|occurrence| occurrence)
 		.skip_while(|&occurrence| occurrence < first)
 		.take_while(|&occurrence| occurrence <= last)
 		.collect()
+}
+
+#[test]
+fn weekly_positions_apply_to_the_whole_first_week() {
+	let dtstart = "2026-12-02".parse().unwrap();
+	let first = Cadence {
+		dtstart,
+		rrule: "FREQ=WEEKLY;BYDAY=MO,WE;BYSETPOS=1;WKST=MO".to_owned(),
+	};
+	assert!(matches!(
+		Recurrence::new(&first),
+		Err(ScheduleError::DtstartNotOccurrence { first, .. })
+			if first == "2026-12-07".parse::<Date>().unwrap()
+	));
+
+	let recurrence = Recurrence::new(&Cadence {
+		dtstart,
+		rrule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;BYSETPOS=2;WKST=SU".to_owned(),
+	})
+	.unwrap();
+	assert_eq!(
+		recurrence.occurrences(
+			"2026-11-29".parse().unwrap(),
+			"2026-12-16".parse().unwrap()
+		),
+		[dtstart, "2026-12-16".parse().unwrap()],
+	);
+	assert_eq!(fresh(&recurrence).next(), Some(dtstart));
+
+	let implicit_weekday = Cadence {
+		dtstart,
+		rrule: "FREQ=WEEKLY;BYMONTH=12;BYSETPOS=1;WKST=SU".to_owned(),
+	};
+	assert!(Recurrence::new(&implicit_weekday).is_ok());
+}
+
+#[test]
+fn a_negative_week_number_uses_the_year_that_owns_the_week() {
+	for (week_start, day, start, next) in [
+		("MO", "MO", "2024-01-01", "2024-12-30"),
+		("SU", "SU", "2023-01-01", "2023-12-31"),
+	] {
+		let rule =
+			format!("FREQ=YEARLY;BYWEEKNO=-52;BYDAY={day};WKST={week_start}");
+		let recurrence = cadence(&rule, start).unwrap();
+		assert_eq!(recurrence.dtstart(), start.parse::<Date>().unwrap());
+		assert_eq!(
+			recurrence.next_on_or_after(recurrence.dtstart().tomorrow().unwrap()),
+			Ok(next.parse().unwrap()),
+		);
+		assert_eq!(fresh(&recurrence).nth(1), Some(next.parse().unwrap()));
+	}
+
+	let rule = "FREQ=YEARLY;BYWEEKNO=-1;BYMONTH=1;BYMONTHDAY=1,2,3;BYSETPOS=-1";
+	let cadence = Cadence {
+		dtstart: "2021-01-03".parse().unwrap(),
+		rrule: rule.to_owned(),
+	};
+	let recurrence = Recurrence::new(&cadence).unwrap();
+	assert_eq!(
+		recurrence.occurrences(cadence.dtstart, "2023-12-31".parse().unwrap()),
+		[
+			cadence.dtstart,
+			"2022-01-02".parse().unwrap(),
+			"2023-01-01".parse().unwrap(),
+		],
+	);
+
+	let cadence = Cadence {
+		dtstart: "2021-01-02".parse().unwrap(),
+		..cadence
+	};
+	assert!(matches!(
+		Recurrence::new(&cadence),
+		Err(ScheduleError::DtstartNotOccurrence { first, .. })
+			if first == "2021-01-03".parse::<Date>().unwrap()
+	));
 }
 
 /// A fixed sequence of pseudo-random numbers below `bound`.
@@ -240,4 +311,43 @@ fn a_poisoned_expansion_gives_the_same_answers() {
 		poisoned.occurrences(first, last),
 		yearly.occurrences(first, last)
 	);
+}
+
+#[test]
+fn numeric_rule_parts_follow_their_written_grammar() {
+	let dtstart = "2026-01-01".parse().unwrap();
+	for rule in [
+		"FREQ=DAILY;INTERVAL=+1",
+		"FREQ=DAILY;BYMONTH=+1",
+		"FREQ=DAILY;BYMONTH=1,001",
+		"FREQ=DAILY;BYMONTHDAY=001",
+		"FREQ=YEARLY;BYYEARDAY=0001",
+		"FREQ=YEARLY;BYWEEKNO=001;BYDAY=TH",
+		"FREQ=DAILY;BYMONTH=1;BYSETPOS=0001",
+	] {
+		let cadence = Cadence {
+			dtstart,
+			rrule: rule.to_owned(),
+		};
+		assert!(
+			matches!(
+				Recurrence::new(&cadence),
+				Err(ScheduleError::InvalidRule { .. })
+			),
+			"{rule}"
+		);
+	}
+	for rule in [
+		"FREQ=DAILY;INTERVAL=001;BYMONTH=01",
+		"FREQ=DAILY;BYMONTHDAY=+01",
+		"FREQ=YEARLY;BYYEARDAY=+001",
+		"FREQ=YEARLY;BYWEEKNO=+01;BYDAY=TH",
+		"FREQ=DAILY;BYMONTH=1;BYSETPOS=-001",
+	] {
+		let cadence = Cadence {
+			dtstart,
+			rrule: rule.to_owned(),
+		};
+		assert!(Recurrence::new(&cadence).is_ok(), "{rule}");
+	}
 }

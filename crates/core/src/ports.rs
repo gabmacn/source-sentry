@@ -56,6 +56,9 @@ pub enum Refusal {
 	/// ask git to normalize it, so `git hash-object` and `git add` would
 	/// disagree. Running `git add --renormalize .` resolves it.
 	CrlfInIndex,
+	/// Stage 2 of a merge conflict keeps CRLF that hashing would normalize.
+	/// Stage the resolved file before renormalizing its index entry.
+	CrlfInUnmergedIndex,
 	/// The path is a submodule, which Source Sentry does not support.
 	Submodule,
 }
@@ -72,6 +75,28 @@ pub trait Snapshot {
 	///
 	/// Fails when the backend cannot read the index or the tree.
 	fn paths(&self) -> Result<Vec<RepoPath>, BackendError>;
+
+	/// The gitlink at or above `path`, if there is one. A working-tree
+	/// snapshot can find an indexed submodule without its checkout.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot inspect the candidate.
+	fn containing_submodule(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<RepoPath>, BackendError> {
+		let tracked = self.paths()?;
+		let candidate = std::iter::successors(Some(path.clone()), RepoPath::parent)
+			.find(|ancestor| tracked.binary_search(ancestor).is_ok());
+		if let Some(candidate) = candidate
+			&& self.canonical_oids(std::slice::from_ref(&candidate))?
+				== [Canonical::Refused(Refusal::Submodule)]
+		{
+			return Ok(Some(candidate));
+		}
+		Ok(None)
+	}
 
 	/// A file's bytes as this snapshot shows them: working-tree bytes, or blob content.
 	///

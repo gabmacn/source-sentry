@@ -16,17 +16,18 @@
 //!
 //! `git ls-files` inspects the working-tree bytes before
 //! `working-tree-encoding` decodes them, so for an encoded file `w/` is not
-//! meaningful (UTF-16 reads as `-text`). Such a file is reported whenever the
-//! first two conditions hold.
+//! meaningful (UTF-16 reads as `-text`). When the first two conditions hold,
+//! compare Git's hashes before and after automatic conversion of the decoded
+//! bytes.
 
-use std::collections::HashSet;
+use std::{collections::HashMap, fs};
 
 use source_sentry_core::ports::{BackendError, BackendErrorKind, RepoPath};
 
 use crate::{
-	attributes::{Conversion, State},
+	attributes::Conversion,
 	command::{Git, exit_failure},
-	error::failure,
+	error::{self, failure},
 };
 
 /// Keeps each `git ls-files` command line well below the 32,767 characters
@@ -44,9 +45,7 @@ pub(crate) enum AutoCrlf {
 	Input,
 }
 
-/// What a file's attributes say about "auto" line-ending conversion, as far
-/// as `git check-attr` can tell. This only narrows the paths that
-/// `git ls-files --eol` must inspect; that command decides.
+/// How Git selects "auto" line-ending conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
 	/// `text=auto`, or the deprecated `crlf=auto` where `text` says nothing.
@@ -57,19 +56,15 @@ pub(crate) enum Route {
 	Never,
 }
 
-/// Classifies a path by its `text` and `crlf` attributes, following git's
-/// `convert_attrs`: `text` decides when it is set, unset, `input` or `auto`;
-/// otherwise `crlf` does; otherwise `eol` would select an explicit
-/// conversion, so treating that case as [`Route::Autocrlf`] only asks
-/// `ls-files` about a few paths too many.
-pub(crate) fn route(conversion: &Conversion) -> Route {
-	match (&conversion.text, &conversion.crlf) {
-		(State::Value(text), _) if text == "auto" => Route::Auto,
-		(State::Set | State::Unset, _) => Route::Never,
-		(State::Value(text), _) if text == "input" => Route::Never,
-		(_, State::Value(crlf)) if crlf == "auto" => Route::Auto,
-		(_, State::Set | State::Unset) => Route::Never,
-		(_, State::Value(crlf)) if crlf == "input" => Route::Never,
+/// Narrows the candidates for `ls-files --eol` to paths that could use
+/// auto conversion. `check-attr` prints boolean states like `text` and
+/// `-text` the same way as literal values like `text=set` and `text=unset`.
+/// Only rule out the routes that are explicit even with that ambiguity.
+pub(crate) fn possible_route(conversion: &Conversion) -> Route {
+	match (conversion.text.value(), conversion.crlf.value()) {
+		(Some("input"), _) => Route::Never,
+		(Some("auto"), _) | (_, Some("auto")) => Route::Auto,
+		(_, Some("input")) => Route::Never,
 		_ => Route::Autocrlf,
 	}
 }
@@ -101,7 +96,7 @@ pub(crate) fn read_autocrlf(git: &Git) -> Result<AutoCrlf, BackendError> {
 
 /// One line of `git ls-files --eol`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct EolInfo {
+pub(crate) struct EolInfo {
 	/// `i/`: the index blob's line endings.
 	index: String,
 	/// `w/`: the working-tree file's line endings.
@@ -110,31 +105,100 @@ struct EolInfo {
 	attr: String,
 }
 
-/// The paths among `candidates` whose canonical oid `git hash-object` would
-/// get wrong, because `git add` would keep the index's CRLF line endings.
-/// `encoded` lists the candidates with a `working-tree-encoding`.
+impl EolInfo {
+	/// Git's actual conversion route, including for a link placeholder.
+	pub(crate) fn route(&self, autocrlf: AutoCrlf) -> Route {
+		if self.attr.starts_with("text=auto") {
+			Route::Auto
+		} else if self.attr.is_empty() && autocrlf != AutoCrlf::False {
+			Route::Autocrlf
+		} else {
+			Route::Never
+		}
+	}
+
+	/// Whether `git add` would keep CRLF that `git hash-object` converts.
+	pub(crate) fn keeps_index_crlf(&self, autocrlf: AutoCrlf) -> bool {
+		self.may_keep_index_crlf(autocrlf)
+			&& matches!(self.worktree.as_str(), "crlf" | "mixed")
+	}
+
+	/// Whether automatic conversion and the index blob allow Git to keep
+	/// CRLF. An encoded file needs a separate check of its decoded bytes.
+	pub(crate) fn may_keep_index_crlf(&self, autocrlf: AutoCrlf) -> bool {
+		self.route(autocrlf) != Route::Never
+			&& matches!(self.index.as_str(), "crlf" | "mixed")
+	}
+}
+
+/// Compares the result of decoding `bytes` with and without Git's automatic
+/// line-ending conversion. Both hashes use the same encoding and no filters
+/// or ident expansion. Ident expansion does not cross line boundaries, so
+/// it cannot erase a difference in line endings after decoding.
+///
+/// The probe repositories' attributes apply only to two synthetic paths.
+/// Neither hash writes a blob.
+pub(crate) fn encoded_crlf_changes(
+	encoding: &str,
+	bytes: &[u8],
+) -> Result<bool, BackendError> {
+	if encoding
+		.bytes()
+		.any(|byte| byte.is_ascii_whitespace() || byte == 0)
+	{
+		return Err(failure(
+			BackendErrorKind::GitExecutable,
+			"`git check-attr` printed an invalid working-tree-encoding",
+		));
+	}
+
+	let scratch = tempfile::tempdir().map_err(|source| {
+		error::io("cannot create a Git conversion probe", source)
+	})?;
+	let mut options = git2::RepositoryInitOptions::new();
+	options.external_template(false);
+	let repo = git2::Repository::init_opts(scratch.path(), &options).map_err(
+		|source| error::git("cannot set up a Git conversion probe", source),
+	)?;
+	let info = repo.path().join("info");
+	fs::create_dir_all(&info).map_err(|source| {
+		error::io("cannot create probe attribute directory", source)
+	})?;
+	let attributes = format!(
+		"preserved -filter -ident -text working-tree-encoding={encoding}\n\
+		 normalized -filter -ident text=auto eol=lf working-tree-encoding={encoding}\n"
+	);
+	fs::write(info.join("attributes"), attributes)
+		.map_err(|source| error::io("cannot write probe attributes", source))?;
+
+	let git = Git::for_attribute_probe(repo.path(), scratch.path());
+	let hash = |path| {
+		git.output(
+			&["-c", "core.safecrlf=false", "hash-object", "--stdin", path],
+			Some(bytes),
+		)
+	};
+	Ok(hash("--path=preserved")? != hash("--path=normalized")?)
+}
+
+/// The index, working-tree and attribute line endings Git reports for each
+/// tracked candidate.
 ///
 /// # Errors
 ///
 /// Fails when `git` fails or prints something unexpected.
-pub(crate) fn kept_index_crlf(
+pub(crate) fn inspect(
 	git: &Git,
 	candidates: &[&RepoPath],
-	encoded: &HashSet<&RepoPath>,
-	autocrlf: AutoCrlf,
-) -> Result<HashSet<RepoPath>, BackendError> {
-	let mut kept = HashSet::new();
+) -> Result<HashMap<RepoPath, EolInfo>, BackendError> {
+	let mut info = HashMap::new();
 	for chunk in chunks(candidates) {
 		let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--eol", "--"];
 		args.extend(chunk.iter().map(|path| path.as_str()));
 		let output = git.output(&args, None)?;
-		for (path, info) in parse(&output)? {
-			if keeps_index_crlf(&info, autocrlf, encoded.contains(&path)) {
-				kept.insert(path);
-			}
-		}
+		info.extend(parse(&output)?);
 	}
-	Ok(kept)
+	Ok(info)
 }
 
 /// Splits paths into command lines of bounded length.
@@ -153,14 +217,6 @@ fn chunks<'a>(paths: &[&'a RepoPath]) -> Vec<Vec<&'a RepoPath>> {
 		}
 	}
 	chunks
-}
-
-/// Whether `git add` would keep CRLF that `git hash-object` converts.
-fn keeps_index_crlf(info: &EolInfo, autocrlf: AutoCrlf, encoded: bool) -> bool {
-	let auto = info.attr.starts_with("text=auto")
-		|| (info.attr.is_empty() && autocrlf != AutoCrlf::False);
-	let has_crlf = |eol: &str| matches!(eol, "crlf" | "mixed");
-	auto && has_crlf(&info.index) && (encoded || has_crlf(&info.worktree))
 }
 
 /// Parses `git ls-files -z --eol`: `i/<eol> w/<eol> attr/<attr>\t<path>\0`,
@@ -213,6 +269,7 @@ fn parse(output: &[u8]) -> Result<Vec<(RepoPath, EolInfo)>, BackendError> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::attributes::State;
 
 	fn info(index: &str, worktree: &str, attr: &str) -> EolInfo {
 		EolInfo {
@@ -269,7 +326,7 @@ mod tests {
 		];
 		for (info, autocrlf, disagrees) in cases {
 			assert_eq!(
-				keeps_index_crlf(&info, autocrlf, false),
+				info.keeps_index_crlf(autocrlf),
 				disagrees,
 				"{info:?} {autocrlf:?}"
 			);
@@ -277,45 +334,44 @@ mod tests {
 	}
 
 	#[test]
-	fn trusts_the_index_alone_for_encoded_files() {
-		assert!(keeps_index_crlf(
-			&info("crlf", "-text", "text=auto"),
-			AutoCrlf::False,
-			true
-		));
-		assert!(!keeps_index_crlf(
-			&info("lf", "-text", "text=auto"),
-			AutoCrlf::False,
-			true
-		));
+	fn finds_index_crlf_candidates_for_encoded_files() {
+		assert!(
+			info("crlf", "-text", "text=auto").may_keep_index_crlf(AutoCrlf::False)
+		);
+		assert!(
+			!info("lf", "-text", "text=auto").may_keep_index_crlf(AutoCrlf::False)
+		);
 	}
 
 	#[test]
-	fn routes_by_text_then_crlf() {
+	fn possible_routes_allow_for_ambiguous_boolean_states() {
 		let value = |text: &str| State::Value(text.to_owned());
 		assert_eq!(
-			route(&conversion(value("auto"), State::Unspecified)),
-			Route::Auto
-		);
-		assert_eq!(route(&conversion(State::Set, value("auto"))), Route::Never);
-		assert_eq!(
-			route(&conversion(State::Unset, State::Unspecified)),
-			Route::Never
-		);
-		assert_eq!(
-			route(&conversion(value("input"), State::Unspecified)),
-			Route::Never
-		);
-		assert_eq!(
-			route(&conversion(State::Unspecified, value("auto"))),
+			possible_route(&conversion(value("auto"), State::Unspecified)),
 			Route::Auto
 		);
 		assert_eq!(
-			route(&conversion(value("bogus"), State::Unspecified)),
+			possible_route(&conversion(State::Set, value("auto"))),
+			Route::Auto
+		);
+		assert_eq!(
+			possible_route(&conversion(State::Unset, State::Unspecified)),
 			Route::Autocrlf
 		);
 		assert_eq!(
-			route(&conversion(State::Unspecified, State::Unspecified)),
+			possible_route(&conversion(value("input"), State::Unspecified)),
+			Route::Never
+		);
+		assert_eq!(
+			possible_route(&conversion(State::Unspecified, value("auto"))),
+			Route::Auto
+		);
+		assert_eq!(
+			possible_route(&conversion(value("bogus"), State::Unspecified)),
+			Route::Autocrlf
+		);
+		assert_eq!(
+			possible_route(&conversion(State::Unspecified, State::Unspecified)),
 			Route::Autocrlf
 		);
 	}

@@ -5,10 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use source_sentry_core::claims::Inventory;
+use source_sentry_core::claims::{Diagnostic, Inventory, Severity};
 use source_sentry_core::evaluate::check;
 use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
-use source_sentry_core::policy::Threshold;
 use source_sentry_core::review::{self, Checkpoint};
 use source_sentry_git::WorkingTreeSnapshot;
 
@@ -86,6 +85,14 @@ pub(super) struct State {
 	pub(super) contexts: BTreeSet<String>,
 	/// Each traversed project's inventory, as the evaluation discovered it.
 	pub(super) inventories: BTreeMap<RepoPath, Inventory>,
+	/// Fatal diagnostics deferred during a confirmed batch.
+	problems: BTreeMap<RepoPath, ProjectProblems>,
+}
+
+/// A project's attributed diagnostics, or a failure to load the project.
+enum ProjectProblems {
+	Diagnostics(Vec<(Option<Key>, Diagnostic)>),
+	Load(Failure),
 }
 
 impl State {
@@ -96,7 +103,7 @@ impl State {
 		workspace: &Workspace,
 		context: &str,
 	) -> Result<Self, Failure> {
-		Self::load_with(workspace, context).map(|(state, _)| state)
+		Self::load_with(workspace, context, false).map(|(state, _)| state)
 	}
 
 	/// Evaluates the working tree under `context`, refusing the same fatal
@@ -106,11 +113,25 @@ impl State {
 	pub(super) fn load_with<'a>(
 		workspace: &'a Workspace,
 		context: &str,
+		batch: bool,
 	) -> Result<(Self, WorkingTreeSnapshot<'a>), Failure> {
 		let snapshot = workspace
 			.repository
 			.working_tree_snapshot()
 			.map_err(|error| Failure::backend_in(workspace, &error))?;
+		let state = Self::evaluate(workspace, &snapshot, context, batch)?;
+		Ok((state, snapshot))
+	}
+
+	/// Evaluates review eligibility using an already captured snapshot.
+	/// A confirmed batch can defer project and document errors until they
+	/// affect one of its answers.
+	pub(super) fn evaluate(
+		workspace: &Workspace,
+		snapshot: &WorkingTreeSnapshot<'_>,
+		context: &str,
+		batch: bool,
+	) -> Result<Self, Failure> {
 		let roots = project_roots(
 			&snapshot
 				.paths()
@@ -124,18 +145,30 @@ impl State {
 			projects: Vec::new(),
 			contexts: BTreeSet::new(),
 			inventories: BTreeMap::new(),
+			problems: BTreeMap::new(),
 		};
 		for project in roots.iter().filter(|project| project.starts_with(&start)) {
-			let one = Self::project(workspace, &snapshot, context, project)?;
+			let one =
+				match Self::project(workspace, snapshot, context, project, batch) {
+					Ok(one) => one,
+					Err(failure) if batch && failure.code == exit::CONFIGURATION => {
+						state
+							.problems
+							.insert(project.clone(), ProjectProblems::Load(failure));
+						continue;
+					}
+					Err(failure) => return Err(failure),
+				};
 			state.fallbacks.extend(one.fallbacks);
 			state.documents.extend(one.documents);
 			state.tracked.extend(one.tracked);
 			state.projects.extend(one.projects);
 			state.contexts.extend(one.contexts);
 			state.inventories.extend(one.inventories);
+			state.problems.extend(one.problems);
 		}
 		review::close(&mut state.documents);
-		Ok((state, snapshot))
+		Ok(state)
 	}
 
 	/// Evaluates one project's live documents under its own declared context.
@@ -144,11 +177,12 @@ impl State {
 		snapshot: &S,
 		requested: &str,
 		project: &RepoPath,
+		batch: bool,
 	) -> Result<Self, Failure> {
 		let (configs, inventory) = load_project(workspace, snapshot, project)?;
 		let fallback = !configs.is_declared_context(requested);
 		let context = if fallback { "default" } else { requested };
-		let evaluation = check(
+		let mut evaluation = check(
 			snapshot,
 			&workspace.repository,
 			&configs,
@@ -157,7 +191,30 @@ impl State {
 			Some(context),
 		)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
-		valid(workspace, &evaluation)?;
+		let fatal = evaluation
+			.diagnostics
+			.iter()
+			.filter(|diagnostic| diagnostic.severity().is_fatal());
+		let mut problems = BTreeMap::new();
+		if batch {
+			let diagnostics: Vec<_> = fatal
+				.map(|diagnostic| {
+					let key = diagnostic.document.clone().map(|document| {
+						Key::new(document, configs.projects(), configs.project())
+					});
+					(key, diagnostic.clone())
+				})
+				.collect();
+			if !diagnostics.is_empty() {
+				problems
+					.insert(project.clone(), ProjectProblems::Diagnostics(diagnostics));
+				evaluation
+					.subjects
+					.retain(|subject| subject.outcome().is_some());
+			}
+		} else {
+			valid(workspace, fatal)?;
+		}
 		let live = review::live(
 			&evaluation,
 			&inventory,
@@ -200,6 +257,59 @@ impl State {
 			projects: vec![project.clone()],
 			contexts: configs.contexts().keys().cloned().collect(),
 			inventories: BTreeMap::from([(project.clone(), inventory)]),
+			problems,
+		})
+	}
+
+	/// Checks deferred errors for one approved item and its upstreams. The
+	/// approved comparison supplies dependencies that an error may obscure.
+	pub(super) fn validate_batch_item(
+		&self,
+		workspace: &Workspace,
+		focus: &Key,
+		approved_upstreams: &BTreeSet<Key>,
+	) -> Result<(), Failure> {
+		self
+			.batch_errors(workspace, Some((focus, approved_upstreams)))
+			.next()
+			.map_or(Ok(()), Err)
+	}
+
+	/// Reports deferred errors in each project. A focus limits the report
+	/// to the projects and documents that affect one approved batch item.
+	pub(super) fn batch_errors<'a>(
+		&'a self,
+		workspace: &'a Workspace,
+		focus: Option<(&'a Key, &'a BTreeSet<Key>)>,
+	) -> impl Iterator<Item = Failure> + 'a {
+		self.problems.iter().filter_map(move |(project, problems)| {
+			let relevant = |document: Option<&Key>| {
+				focus.is_none_or(|(focus, approved_upstreams)| {
+					let matches = |key: &Key| {
+						document.map_or(&key.project == project, |document| key == document)
+					};
+					matches(focus)
+						|| approved_upstreams.iter().any(matches)
+						|| self
+							.documents
+							.get(focus)
+							.is_some_and(|document| document.ancestors().iter().any(matches))
+				})
+			};
+			match problems {
+				ProjectProblems::Load(failure) if relevant(None) => {
+					Some(Failure::new(failure.code, failure.message.clone()))
+				}
+				ProjectProblems::Load(_) => None,
+				ProjectProblems::Diagnostics(diagnostics) => valid(
+					workspace,
+					diagnostics
+						.iter()
+						.filter(|(key, _)| relevant(key.as_ref()))
+						.map(|(_, diagnostic)| diagnostic),
+				)
+				.err(),
+			}
 		})
 	}
 
@@ -227,28 +337,33 @@ impl State {
 }
 
 /// Refuses fatal diagnostics before a project contributes to the review queue.
-fn valid(
+fn valid<'a>(
 	workspace: &Workspace,
-	evaluation: &source_sentry_core::evaluate::Evaluation,
+	diagnostics: impl Iterator<Item = &'a Diagnostic>,
 ) -> Result<(), Failure> {
-	let code = evaluation.exit_code(Threshold::Warn).code();
-	if code >= exit::CONFIGURATION {
-		let mut message = String::from("cannot review this working tree:");
-		for diagnostic in evaluation
-			.diagnostics
-			.iter()
-			.filter(|diagnostic| diagnostic.severity().is_fatal())
-		{
-			let _ = write!(
-				message,
-				"\n  {}:{}: {}: {}",
-				workspace.display_path(&diagnostic.location.file),
-				diagnostic.location.line.unwrap_or(1),
-				diagnostic.kind.code(),
-				diagnostic.message
-			);
-		}
-		return Err(Failure::new(code, message));
+	let mut code = exit::SUCCESS;
+	let mut details = String::new();
+	for diagnostic in diagnostics {
+		code = code.max(if diagnostic.severity() == Severity::Operational {
+			exit::OPERATIONAL
+		} else {
+			exit::CONFIGURATION
+		});
+		let _ = write!(
+			details,
+			"\n  {}:{}: {}: {}",
+			workspace.display_path(&diagnostic.location.file),
+			diagnostic.location.line.unwrap_or(1),
+			diagnostic.kind.code(),
+			diagnostic.message
+		);
 	}
-	Ok(())
+	if code == exit::SUCCESS {
+		Ok(())
+	} else {
+		Err(Failure::new(
+			code,
+			format!("cannot review this working tree:{details}"),
+		))
+	}
 }

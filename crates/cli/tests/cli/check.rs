@@ -5,6 +5,33 @@ use serde_json::json;
 
 use crate::support::{AT, TestRepo, document, keys};
 
+#[test]
+fn an_unknown_lockfile_field_is_reported_even_when_its_value_is_an_array() {
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/source-sentry.lock",
+		r#"{"\u0073chema":1,"retired":{},"documents":{"guide.md":{"owmers":["Doc Team"]}}}"#,
+	);
+
+	let run = repo.run(&["check", "--fail-on", "fail", "--format", "json"]);
+	run.expect_code(3);
+	let report = run.json();
+	assert_eq!(report["exit-code"], 3);
+	assert_eq!(
+		report["gates"],
+		json!({"continue": "fail", "report": "fail"})
+	);
+	assert_eq!(report["summary"]["outcomes"]["fail"], 0);
+	let diagnostic = &report["diagnostics"][0];
+	assert_eq!(diagnostic["code"], "invalid-lockfile");
+	assert_eq!(
+		diagnostic["location"]["field"],
+		r#"documents["guide.md"].owmers"#
+	);
+	let message = diagnostic["message"].as_str().unwrap();
+	assert!(message.contains("unknown field `owmers`"), "{message}");
+}
+
 /// A repository config with a `privacy` class and a `production` context
 /// that blocks privacy documents.
 const PRODUCTION: &str = "\
@@ -44,7 +71,7 @@ fn a_fresh_document_passes_both_gates() {
 }
 
 #[test]
-fn a_missing_source_is_shown_under_its_passing_document() {
+fn a_missing_source_is_shown_under_its_unjudged_document() {
 	let repo = TestRepo::init();
 	repo.reviewed_guide();
 	repo.git(&["rm", "--quiet", "src/a.rs"]);
@@ -53,8 +80,10 @@ fn a_missing_source_is_shown_under_its_passing_document() {
 	let lines: Vec<&str> = run.stdout.lines().collect();
 	let page = lines
 		.iter()
-		.position(|line| line.starts_with("pass") && line.contains("docs/guide.md"))
-		.unwrap_or_else(|| panic!("the passing page is listed:\n{}", run.stdout));
+		.position(|line| {
+			line.starts_with("docs/guide.md") && line.ends_with("not judged")
+		})
+		.unwrap_or_else(|| panic!("the unjudged page is listed:\n{}", run.stdout));
 	assert!(
 		lines[page + 1].contains("missing-source"),
 		"the error follows the page:\n{}",
@@ -69,6 +98,50 @@ fn a_missing_source_is_shown_under_its_passing_document() {
 }
 
 #[test]
+fn downstream_details_name_a_due_document_through_an_unjudged_citation() {
+	let repo = TestRepo::init();
+	repo.write("docs/relay.md", "# Relay\n");
+	repo.write("docs/upstream.md", "# Upstream\n");
+	repo.write("src/removed.rs", "fn removed() {}\n");
+	for (document, sources) in [
+		("docs/upstream.md", &["/src/a.rs"][..]),
+		(
+			"docs/relay.md",
+			&["/docs/upstream.md", "/src/removed.rs"][..],
+		),
+		("docs/guide.md", &["/docs/relay.md"][..]),
+	] {
+		let mut args = vec!["track", document, "--grace", "5", "--yes"];
+		for source in sources {
+			args.extend(["--source", source]);
+		}
+		repo.run(&args).expect_code(0);
+		repo.run(&["attest", document, "--yes"]).expect_code(0);
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["rm", "--quiet", "src/removed.rs"]);
+	repo.write("src/a.rs", "fn changed() {}\n");
+	repo.commit_at("2026-10-02T10:00:00Z");
+
+	let run = repo.run(&["check", "--at", AT]);
+	run.expect_code(3);
+	assert!(
+		run
+			.stdout
+			.lines()
+			.any(|line| line.starts_with("docs/relay.md")
+				&& line.ends_with("not judged")),
+		"{}",
+		run.stdout,
+	);
+	assert!(
+		run.stdout.contains("its source docs/relay.md waits on docs/upstream.md, which is due (review by 2026-10-07)"),
+		"{}",
+		run.stdout,
+	);
+}
+
+#[test]
 fn files_outside_the_index_are_named_without_changing_the_exit() {
 	let repo = TestRepo::init();
 	repo.reviewed_guide();
@@ -76,6 +149,16 @@ fn files_outside_the_index_are_named_without_changing_the_exit() {
 	for (path, contents) in [
 		("docs/new.md", "# New\n"),
 		(".source-sentry/presets/team.yaml", "classes: []\n"),
+		(
+			".source-sentry/remotes/team.lock",
+			r#"{"schema":1,"documents":{},"retired":{}}"#,
+		),
+		("project/.source-sentry/source-sentry.yaml", "version: 1\n"),
+		(".source-sentry/notes.txt", "reserved but unused\n"),
+		(
+			"docs/.source-sentry/remotes/nested.lock",
+			"wrong placement\n",
+		),
 		("notes.txt", "not in a root\n"),
 	] {
 		let full = repo.path().join(path);
@@ -88,7 +171,7 @@ fn files_outside_the_index_are_named_without_changing_the_exit() {
 	assert!(
 		run
 			.stdout
-			.contains("2 files would count but are outside git's index"),
+			.contains("4 files would count but are outside git's index"),
 		"{}",
 		run.stdout
 	);
@@ -105,6 +188,21 @@ fn files_outside_the_index_are_named_without_changing_the_exit() {
 		run.stdout
 	);
 	assert!(!run.stdout.contains("notes.txt"), "{}", run.stdout);
+	assert!(!run.stdout.contains("nested.lock"), "{}", run.stdout);
+	assert!(
+		run
+			.stdout
+			.contains(".source-sentry/remotes/team.lock  Source Sentry's own file"),
+		"{}",
+		run.stdout
+	);
+	assert!(
+		run.stdout.contains(
+			"project/.source-sentry/source-sentry.yaml  Source Sentry's own file"
+		),
+		"{}",
+		run.stdout
+	);
 
 	let committed = repo.run(&["check", "--at", AT, "--rev", "HEAD"]);
 	committed.expect_code(0);
@@ -113,6 +211,33 @@ fn files_outside_the_index_are_named_without_changing_the_exit() {
 		"{}",
 		committed.stdout
 	);
+}
+
+#[test]
+fn the_outside_index_note_includes_on_file_declarations_outside_roots() {
+	let repo = TestRepo::init();
+	repo.write("docs/source-sentry.yaml", "root: true\n");
+	repo.reviewed_guide();
+	std::fs::write(
+		repo.path().join("guide.md"),
+		"---\nsource-sentry: {}\n---\n# Guide\n",
+	)
+	.unwrap();
+	std::fs::write(repo.path().join("plain.md"), "# Plain\n").unwrap();
+
+	let run = repo.run(&["check", "--at", AT]);
+	run.expect_code(0);
+	assert!(
+		run.stdout.contains("guide.md  a document"),
+		"{}",
+		run.stdout
+	);
+	assert!(!run.stdout.contains("plain.md"), "{}", run.stdout);
+
+	repo.git(&["add", "guide.md"]);
+	let run = repo.run(&["check", "--at", AT, "--format", "json"]);
+	run.expect_code(1);
+	assert_eq!(document(&run.json(), "guide.md")["mode"], "on-file");
 }
 
 /// Checks a hand-written declaration against both the working tree and the
@@ -210,6 +335,66 @@ fn invalid_configs_still_give_a_json_report() {
 		"{}",
 		human.stderr
 	);
+}
+
+#[test]
+fn invalid_tagged_nulls_report_their_field_in_each_yaml_file_kind() {
+	const CONFIG: &str = ".source-sentry/source-sentry.yaml";
+	let bad_schedule = "schedule: {cadence: !!null 'other'}";
+	for (file, yaml, code, field, line) in [
+		(
+			CONFIG,
+			format!("version: 1\n{bad_schedule}\n"),
+			"invalid-config",
+			"schedule.cadence",
+			2,
+		),
+		(
+			".source-sentry/presets/shared.yaml",
+			format!("{bad_schedule}\n"),
+			"invalid-config",
+			"schedule.cadence",
+			1,
+		),
+		(
+			"docs/guide.md",
+			format!(
+				"---\nforeign: !!null 'ignored'\nsource-sentry:\n  {bad_schedule}\n---\n# Guide\n"
+			),
+			"invalid-declaration",
+			"source-sentry.schedule.cadence",
+			4,
+		),
+	] {
+		let repo = TestRepo::init();
+		if file.starts_with(".source-sentry/presets/") {
+			repo.write(CONFIG, "version: 1\nimports: [shared]\n");
+		}
+		repo.write(file, &yaml);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let args = [
+			"check",
+			"--no-cache",
+			"--fail-on",
+			"fail",
+			"--format",
+			"json",
+		];
+		let run = repo.run(&args);
+		run.expect_code(3);
+		let report = run.json();
+		let diagnostic = &report["diagnostics"][0];
+		assert_eq!(diagnostic["code"], code, "{report:#}");
+		assert_eq!(diagnostic["location"]["file"], file, "{report:#}");
+		assert_eq!(diagnostic["location"]["field"], field, "{report:#}");
+		assert_eq!(diagnostic["location"]["line"], line, "{report:#}");
+		let message = diagnostic["message"].as_str().unwrap();
+		assert!(message.contains("invalid value for `!!null`"), "{message}");
+
+		repo.write(file, &yaml.replace("!!null 'other'", "!!null '~'"));
+		repo.run(&args).expect_code(0);
+	}
 }
 
 /// The diagnostic of a nested config that cannot be loaded names the config
@@ -537,6 +722,46 @@ fn unknown_timing_never_calls_a_future_deadline_missed() {
 			"docs/guide.md  overdue (missed review by 2026-12-15), timing unknown\n"
 		),
 		"{after}"
+	);
+}
+
+#[test]
+fn downstream_details_name_unknown_timing_through_direct_and_transitive_citations()
+ {
+	let repo = TestRepo::init();
+	repo.guide_with_unknown_timing();
+	for (page, source) in [
+		("docs/relay.md", "/docs/guide.md"),
+		("docs/overview.md", "/docs/relay.md"),
+	] {
+		repo.write(page, "# Summary\n");
+		repo
+			.run(&["track", page, "--source", source, "--yes"])
+			.expect_code(0);
+	}
+
+	let early = repo.run(&["check", "--at", "2026-11-16T12:00:00Z"]);
+	early.expect_code(1);
+	for expected in [
+		"its source docs/guide.md is overdue, timing unknown",
+		"its source docs/relay.md waits on docs/guide.md, which is overdue, timing unknown",
+	] {
+		assert!(early.stdout.contains(expected), "{}", early.stdout);
+	}
+	assert!(
+		!early.stdout.contains("review by 2026-12-15"),
+		"{}",
+		early.stdout
+	);
+
+	let on_due_day = repo.run(&["check", "--at", "2026-12-15T00:00:00Z"]);
+	on_due_day.expect_code(1);
+	assert!(
+		on_due_day
+			.stdout
+			.contains("its source docs/guide.md is due (review by 2026-12-15)"),
+		"{}",
+		on_due_day.stdout
 	);
 }
 
@@ -969,25 +1194,38 @@ fn remote_lockfile_diagnostics_point_at_their_lines() {
 	lockfile_diagnostics_point_at_their_lines(true);
 }
 
-/// A document whose declared source has gone missing is never called fresh:
-/// the source cannot be compared with its review, and the error says why.
 #[test]
-fn a_document_with_a_missing_source_is_not_fresh() {
+fn a_document_with_a_missing_source_and_drift_is_unjudged() {
 	let repo = TestRepo::init();
-	repo.reviewed_guide();
-	std::fs::remove_file(repo.path().join("src/a.rs")).unwrap();
-	repo.commit_at("2026-10-03T10:00:00Z");
+	repo.write("src/b.rs", "fn b() {}\n");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/src/a.rs",
+			"--source",
+			"/src/b.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo.git(&["update-index", "--force-remove", "src/a.rs"]);
+	repo.write("src/b.rs", "fn changed() {}\n");
 
 	let run = repo.run(&["check", "--at", AT, "--format", "json"]);
+	run.expect_code(3);
 	let report = run.json();
-	let guide = report["subjects"]
-		.as_array()
-		.unwrap()
-		.iter()
-		.find(|subject| subject["document"] == "docs/guide.md")
-		.unwrap_or_else(|| panic!("{report:#}"));
-	let facts = guide["facts"].as_array().unwrap();
-	assert!(!facts.contains(&json!("fresh")), "{report:#}");
+	let guide = document(&report, "docs/guide.md");
+	assert_eq!(guide["facts"], json!([]));
+	assert_eq!(guide["sources"][1]["state"], "drifted");
+	assert_eq!(guide["judgement"], json!(null));
+	assert_eq!(guide["outcome"], json!(null));
+	assert_eq!(report["summary"]["outcomes"]["pass"], 0);
 	assert!(
 		report["diagnostics"]
 			.as_array()
@@ -995,5 +1233,34 @@ fn a_document_with_a_missing_source_is_not_fresh() {
 			.iter()
 			.any(|diagnostic| diagnostic["code"] == "missing-source"),
 		"{report:#}"
+	);
+}
+
+#[test]
+fn an_unhashable_source_leaves_the_document_unjudged() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.write(".gitattributes", "src/a.rs filter=custom\n");
+	repo.write("src/a.rs", "fn changed() {}\n");
+
+	let run = repo.run(&["check", "--at", AT, "--format", "json"]);
+	run.expect_code(4);
+	let report = run.json();
+	let guide = document(&report, "docs/guide.md");
+	assert_eq!(guide["facts"], json!([]));
+	assert_eq!(guide["sources"][0]["state"], "unhashable");
+	assert_eq!(guide["judgement"], json!(null));
+	assert_eq!(guide["outcome"], json!(null));
+
+	let human = repo.run(&["check", "--at", AT]);
+	human.expect_code(4);
+	assert!(
+		human
+			.stdout
+			.lines()
+			.any(|line| line.starts_with("docs/guide.md")
+				&& line.ends_with("not judged")),
+		"{}",
+		human.stdout
 	);
 }

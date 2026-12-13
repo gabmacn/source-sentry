@@ -43,7 +43,7 @@ git2 = { version = "0.21", features = ["unstable-sha256"] }
 # Matches `sources:` patterns and gitignore-style config patterns against
 # tracked paths.
 globset = "0.4"
-# Compiles series patterns, which are the only regular expressions in configs.
+# Compiles series patterns in configs and validates RFC 3339 CLI arguments.
 # Its engine crates already arrive through `globset`.
 regex = "1.13"
 

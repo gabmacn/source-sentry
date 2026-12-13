@@ -507,7 +507,7 @@ the repository backend failed (a file could not be read)
 `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed
 cannot canonicalize `a.rs`: it is a submodule, and submodules are not supported; no oid was guessed
@@ -606,7 +606,7 @@ the repository backend failed (a file could not be read)
 `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed
 cannot canonicalize `docs/a.rs`: it is a submodule, and submodules are not supported; no oid was guessed

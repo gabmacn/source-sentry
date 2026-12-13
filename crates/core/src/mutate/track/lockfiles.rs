@@ -175,7 +175,8 @@ fn carry_tombstones<S: Snapshot>(
 		})
 		.collect();
 	for document in retired {
-		let Some(tombstones) = edits.local(repo, from)?.retired.remove(&document)
+		let Some(mut tombstones) =
+			edits.local(repo, from)?.retired.remove(&document)
 		else {
 			continue;
 		};
@@ -187,6 +188,13 @@ fn carry_tombstones<S: Snapshot>(
 				to: to_path,
 			});
 		}
+		super::super::rename::sources::rebase_tombstone_renames(
+			&mut tombstones,
+			&document,
+			&repo.inventory.projects,
+			from,
+			to,
+		)?;
 		target.retired.insert(document.clone(), tombstones);
 		carried.push(CarriedTombstone {
 			document: DocumentId::Local(document),

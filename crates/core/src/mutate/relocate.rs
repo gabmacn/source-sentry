@@ -13,7 +13,7 @@ use super::track::{
 	CarriedTombstone, Target, lockfile_directory, on_file_allowed,
 	prepare_lockfile, rediscovered,
 };
-use super::verify::verify;
+use super::verify::{validate_contexts, verify};
 use super::{MutateError, Planned};
 use crate::claims::{Claim, DiagnosticKind, Inventory, Location};
 use crate::config::ConfigSet;
@@ -143,6 +143,7 @@ pub fn track_from<S: Snapshot>(
 		.filter(|project| *project != configs.project())
 	{
 		let target_configs = ConfigSet::load_project(snapshot, project)?;
+		validate_contexts(&target_configs)?;
 		combined.extend(crate::claims::discover(snapshot, &target_configs)?);
 		loaded.insert(project.clone(), Rc::new(target_configs));
 	}
@@ -213,6 +214,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 
 		let configs =
 			Rc::new(ConfigSet::load_project(self.repo.snapshot, project)?);
+		validate_contexts(&configs)?;
 		self.loaded.insert(project.clone(), Rc::clone(&configs));
 		Ok(configs)
 	}
@@ -386,7 +388,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 				}),
 				Placed::Lockfile(LockfileEntry::Local { directory: new, .. }),
 			) => {
-				let Some(tombstones) =
+				let Some(mut tombstones) =
 					self.edits.local(self.repo, old)?.retired.remove(path)
 				else {
 					return Ok(());
@@ -395,6 +397,13 @@ impl<S: Snapshot> Step<'_, '_, S> {
 				if target.retired.contains_key(path) {
 					return Err(conflict(carried));
 				}
+				super::rename::sources::rebase_tombstone_renames(
+					&mut tombstones,
+					path,
+					&self.repo.inventory.projects,
+					old,
+					new,
+				)?;
 				target.retired.insert(path.clone(), tombstones);
 			}
 			(

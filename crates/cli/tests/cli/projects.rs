@@ -264,6 +264,101 @@ fn a_due_document_of_another_project_is_named_with_its_deadline() {
 	assert!(!run.stdout.contains("waits on"), "{}", run.stdout);
 }
 
+#[test]
+fn a_report_follows_an_upstream_due_chain_into_another_project() {
+	let repo = nested();
+	repo.write("app/relay.md", "# Relay\n");
+	for (document, source) in [
+		("app/guide.md", "/code.rs"),
+		("app/relay.md", "/guide.md"),
+		("docs/guide.md", "/app/relay.md"),
+	] {
+		repo
+			.run(&["track", document, "--source", source, "--yes"])
+			.expect_code(0);
+	}
+	for document in ["app/relay.md", "docs/guide.md"] {
+		repo.run(&["attest", document, "--yes"]).expect_code(0);
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let run = repo.run(&["check", "--at", AT]);
+	run.expect_code(1);
+	assert!(run.stdout.contains(
+		"its source app/relay.md waits on app/guide.md, which is due (review by 2026-10-06)"
+	), "{}", run.stdout);
+}
+
+/// Keep following a citation that is itself due and list a shared cause once.
+#[test]
+fn a_report_names_each_due_document_once_across_citation_paths() {
+	let repo = nested();
+	for document in ["app/leaf.md", "docs/left.md", "docs/right.md"] {
+		repo.write(document, "# Guide\n");
+	}
+	repo
+		.run(&[
+			"track",
+			"app/leaf.md",
+			"--source",
+			"/code.rs",
+			"--grace",
+			"7",
+			"--yes",
+		])
+		.expect_code(0);
+	repo
+		.run(&[
+			"track",
+			"app/guide.md",
+			"--source",
+			"/code.rs",
+			"--source",
+			"/leaf.md",
+			"--yes",
+		])
+		.expect_code(0);
+	repo
+		.run(&["attest", "app/guide.md", "--source", "/leaf.md", "--yes"])
+		.expect_code(0);
+	for (document, sources) in [
+		("docs/left.md", &["/app/guide.md"][..]),
+		("docs/right.md", &["/app/leaf.md"][..]),
+		("docs/guide.md", &["/docs/left.md", "/docs/right.md"][..]),
+	] {
+		let mut args = vec!["track", document, "--yes"];
+		for source in sources {
+			args.extend(["--source", source]);
+		}
+		repo.run(&args).expect_code(0);
+		repo.run(&["attest", document, "--yes"]).expect_code(0);
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let run = repo.run(&["check", "--at", AT]);
+	run.expect_code(1);
+	let mut lines = run.stdout.lines();
+	assert!(lines.any(
+		|line| line.contains("docs/guide.md") && line.contains("upstream-due")
+	));
+	let details: Vec<_> = lines
+		.take_while(|line| line.starts_with("      "))
+		.collect();
+	assert_eq!(details.len(), 2, "{}", run.stdout);
+	assert!(details[0].contains("its source docs/left.md waits on app/guide.md, which is due (review by 2026-10-06) and app/leaf.md, which is due (review by 2026-10-08)"), "{}", run.stdout);
+	assert!(
+		details[1].contains("its source docs/right.md"),
+		"{}",
+		run.stdout
+	);
+	assert_eq!(
+		details.join("\n").matches("app/leaf.md").count(),
+		1,
+		"{}",
+		run.stdout
+	);
+}
+
 /// Invalid nested configs report their own project and relative diagnostic file.
 #[test]
 fn diagnostics_carry_project_locations() {
@@ -728,6 +823,48 @@ fn outside_authority_lines(text: &str) -> Vec<&str> {
 		.collect()
 }
 
+#[test]
+fn stranded_declaration_advice_uses_the_nearest_lockfile_in_its_project() {
+	let repo = nested();
+	repo.write("app/child/stranded.md", "# Stranded\n");
+	repo.write("app/child/source-sentry.lock", &reviewed_lockfile(&[]));
+	repo.write(
+		"source-sentry.lock",
+		&reviewed_lockfile(&["app/child/stranded.md"]),
+	);
+	repo.commit_at("2026-11-01T12:00:00Z");
+	for (prefix, path, from, to) in [
+		(
+			&[][..],
+			"app/child/stranded.md",
+			"lockfile:.",
+			"lockfile:app/child",
+		),
+		(
+			&["-C", "app"][..],
+			"child/stranded.md",
+			"lockfile:..",
+			"lockfile:child",
+		),
+	] {
+		let mut check = prefix.to_vec();
+		check.extend(["check", "--at", AT]);
+		let run = repo.run(&check);
+		run.expect_code(3);
+		let lines = outside_authority_lines(&run.stdout);
+		assert_eq!(lines.len(), 1, "{}", run.stdout);
+		assert!(
+			lines[0].contains(&format!("track {path} --from {from} --to {to}`")),
+			"{}",
+			run.stdout
+		);
+
+		let mut dry_run = prefix.to_vec();
+		dry_run.extend(["track", path, "--from", from, "--to", to, "--dry-run"]);
+		repo.run(&dry_run).expect_code(0);
+	}
+}
+
 /// A document declared both in its own project and in the project above
 /// fails two authority checks that give the same advice: the advice is
 /// printed once, and the summary and the JSON report still count both.
@@ -932,6 +1069,201 @@ fn a_cited_documents_errors_reach_the_citing_report() {
 	assert_eq!(zone["diagnostics"][0]["location"]["project"], "app");
 }
 
+#[test]
+fn check_and_explain_report_an_invalid_config_of_a_cited_plain_source() {
+	let repo = nested();
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/app/code.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+
+	let check = || repo.run(&["check", "--at", AT, "--format", "json"]);
+	let explain = || repo.run(&["explain", "app/code.rs", "--at", AT]);
+	check().expect_code(0);
+	let healthy = explain();
+	healthy.expect_code(0);
+	assert!(
+		healthy
+			.stdout
+			.contains("a source, cited directly by 1 document"),
+		"{}",
+		healthy.stdout
+	);
+
+	let config = "app/.source-sentry/source-sentry.yaml";
+	repo.write(config, "version: wrong\n");
+
+	let report = check().expect_code(3).json();
+	let diagnostic = &report["diagnostics"][0];
+	assert_eq!(diagnostic["code"], "invalid-config", "{report:#}");
+	assert_eq!(diagnostic["location"]["project"], "app", "{report:#}");
+	assert_eq!(
+		diagnostic["location"]["file"], ".source-sentry/source-sentry.yaml",
+		"{report:#}"
+	);
+
+	let explain = explain();
+	explain.expect_code(3);
+	let output = format!("{}{}", explain.stdout, explain.stderr);
+	assert!(output.contains(config), "{output}");
+	assert!(output.contains("`wrong` is not a whole number"), "{output}");
+}
+
+#[test]
+fn explain_lists_readable_direct_citations_when_the_sources_config_is_invalid()
+{
+	let repo = nested();
+	repo.write("docs/overview.md", "# Overview\n");
+	for (document, source) in [
+		("docs/guide.md", "/app/code.rs"),
+		("docs/overview.md", "/docs/guide.md"),
+		("app/guide.md", "/code.rs"),
+	] {
+		repo
+			.run(&["track", document, "--source", source, "--yes"])
+			.expect_code(0);
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let config = "app/.source-sentry/source-sentry.yaml";
+	repo.write(config, "version: wrong\n");
+
+	let args = ["explain", "app/code.rs", "--at", AT];
+	let partial = repo.run(&args);
+	partial.expect_code(3);
+	for expected in [
+		"Cited by",
+		"docs/guide.md",
+		"declared as /app/code.rs",
+		"The citation search was incomplete because the configs for project `app` could not be loaded.",
+	] {
+		assert!(partial.stdout.contains(expected), "{}", partial.stdout);
+	}
+	for omitted in ["app/guide.md", "docs/overview.md", config] {
+		assert!(!partial.stdout.contains(omitted), "{}", partial.stdout);
+	}
+	assert!(partial.stderr.contains("the configs are invalid"));
+	assert!(partial.stderr.contains(config));
+	assert!(partial.stderr.contains("`wrong` is not a whole number"));
+
+	let quiet = repo.run(&[&["--quiet"], args.as_slice()].concat());
+	quiet.expect_code(3);
+	assert!(quiet.stdout.is_empty(), "{}", quiet.stdout);
+	assert_eq!(quiet.stderr, partial.stderr);
+
+	let nested = repo.run_in("app", &["explain", "code.rs", "--at", AT]);
+	nested.expect_code(3);
+	assert!(
+		nested
+			.stdout
+			.contains("no document in the searched projects cites it"),
+		"{}",
+		nested.stdout
+	);
+	assert!(nested.stdout.contains("project `.`"), "{}", nested.stdout);
+
+	let committed = repo.run(&[args.as_slice(), &["--rev", "HEAD"]].concat());
+	committed.expect_code(0);
+	for document in ["docs/guide.md", "app/guide.md"] {
+		assert!(committed.stdout.contains(document), "{}", committed.stdout);
+	}
+}
+
+#[test]
+fn a_new_owner_lockfile_leaves_a_project_without_documentation_roots() {
+	let repo = TestRepo::init();
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	let run = repo.run(&[
+		"-C",
+		"app",
+		"track",
+		"abstract:new",
+		"--remote",
+		"legal",
+		"--yes",
+	]);
+	run.expect_code(0);
+	assert!(run.stdout.contains(", a new lockfile)"), "{}", run.stdout);
+	assert!(!run.stdout.contains("becomes a root"), "{}", run.stdout);
+
+	let preview = repo.run(&["-C", "app", "init"]);
+	preview.expect_code(0);
+	assert!(
+		preview.stdout.contains("Roots  none yet"),
+		"{}",
+		preview.stdout
+	);
+	assert!(
+		preview.stdout.contains("Tracked  1 (1 remote:legal)"),
+		"{}",
+		preview.stdout
+	);
+}
+
+#[test]
+fn document_commands_name_the_other_project_that_tracks_a_remote() {
+	let repo = TestRepo::init();
+	for project in ["app", "legal"] {
+		repo.write(
+			&format!("{project}/.source-sentry/source-sentry.yaml"),
+			"version: 1\n",
+		);
+	}
+	repo.write("legal/src.txt", "A source\n");
+	repo
+		.run(&[
+			"-C",
+			"legal",
+			"track",
+			"abstract:policy",
+			"--remote",
+			"team",
+			"--source",
+			"src.txt",
+			"--yes",
+		])
+		.expect_code(0);
+
+	for args in [
+		&["diff", "abstract:policy"][..],
+		&[
+			"untrack",
+			"abstract:policy",
+			"--source",
+			":/legal/src.txt",
+			"--dry-run",
+		],
+	] {
+		let run = repo.run_in("app", args);
+		run.expect_code(2);
+		assert!(
+			run.stderr.contains("is tracked in another project"),
+			"{}",
+			run.stderr
+		);
+		assert!(
+			run
+				.stderr
+				.contains("../legal/.source-sentry/remotes/team.lock"),
+			"{}",
+			run.stderr
+		);
+	}
+	repo
+		.run_in("legal", &["diff", "abstract:policy"])
+		.expect_code(0);
+}
+
 /// One remote identity may be tracked in only one owner lockfile in the
 /// repository: `track` refuses a second project's claim, and `check` reports
 /// one that arrives otherwise, as from a merge, in both projects. A move
@@ -1049,4 +1381,295 @@ fn owner_lockfiles_with_names_the_commands_cannot_write_are_refused() {
 		);
 		assert_eq!(report["subjects"], serde_json::json!([]), "{report:#}");
 	}
+}
+
+/// Both moves report a destination config that already fails to load.
+#[test]
+fn moves_report_existing_destination_config_errors() {
+	let repo = nested();
+	repo
+		.run(&["track", "abstract:video", "--remote", "team", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["mv", "docs/guide.md", "app/moved.md"]);
+	repo.write(
+		"app/.source-sentry/source-sentry.yaml",
+		"version: 1\nnonsense: true\n",
+	);
+	let remote = repo.run(&[
+		"track",
+		"abstract:video",
+		"--from",
+		"remote:team",
+		"--to",
+		"remote:team@app",
+		"--yes",
+	]);
+	let rename = repo.run(&["rename", "docs/guide.md", "app/moved.md", "--yes"]);
+	for refusal in [remote, rename] {
+		refusal.expect_code(3);
+		assert!(
+			refusal.stderr.contains("the configs are invalid"),
+			"{}",
+			refusal.stderr
+		);
+		assert!(
+			refusal
+				.stderr
+				.contains("app/.source-sentry/source-sentry.yaml"),
+			"{}",
+			refusal.stderr
+		);
+		assert!(refusal.stderr.contains("nonsense"), "{}", refusal.stderr);
+	}
+}
+
+/// Moves validate policy in their destination project before writing.
+#[test]
+fn moves_refuse_an_invalid_destination_context() {
+	let repo = nested();
+	repo
+		.run(&["track", "abstract:video", "--remote", "team", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["mv", "docs/guide.md", "app/moved.md"]);
+	repo.write(
+		"app/.source-sentry/source-sentry.yaml",
+		"version: 1\ndefine: {contexts: {bad: {fallback: warn, rules: [{facts: [], outcome: fail}]}}}\n",
+	);
+	let local_before = repo.read("source-sentry.lock");
+	let remote_before = repo.read(".source-sentry/remotes/team.lock");
+	let remote = repo.run(&[
+		"track",
+		"abstract:video",
+		"--from",
+		"remote:team",
+		"--to",
+		"remote:team@app",
+		"--yes",
+	]);
+	let rename = repo.run(&["rename", "docs/guide.md", "app/moved.md", "--yes"]);
+	for refusal in [remote, rename] {
+		refusal.expect_code(3);
+		assert!(
+			refusal.stderr.contains("context `bad` is invalid"),
+			"{}",
+			refusal.stderr
+		);
+		assert!(
+			refusal
+				.stderr
+				.contains("app/.source-sentry/source-sentry.yaml"),
+			"{}",
+			refusal.stderr
+		);
+	}
+	assert_eq!(repo.read("source-sentry.lock"), local_before);
+	assert_eq!(repo.read(".source-sentry/remotes/team.lock"), remote_before);
+	assert!(!repo.exists("app/.source-sentry/remotes/team.lock"));
+}
+
+/// A write cannot add a cycle even when its endpoints were already cyclic.
+#[test]
+fn track_rejects_a_new_edge_in_an_existing_cross_project_cycle() {
+	for c_was_cyclic in [false, true] {
+		let repo = nested();
+		for name in ["a.md", "app/b.md", "app/c.md"] {
+			repo.write(name, "# Guide\n");
+		}
+		repo.write(
+			"source-sentry.lock",
+			r#"{"schema":1,"documents":{"a.md":{"sources":[{"path":"/app/b.md"}]}},"retired":{}}"#,
+		);
+		let before = r#"{"schema":1,"documents":{"b.md":{"sources":[{"path":":/a.md"}]},"c.md":{"sources":[{"path":":/a.md"}]}},"retired":{}}"#;
+		// When c was already cyclic, a cited it as well. The existing
+		// shortest witness still went through b.
+		if c_was_cyclic {
+			repo.write(
+				"source-sentry.lock",
+				r#"{"schema":1,"documents":{"a.md":{"sources":[{"path":"/app/b.md"},{"path":"/app/c.md"}]}},"retired":{}}"#,
+			);
+		}
+		repo.write("app/source-sentry.lock", before);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let refusal =
+			repo.run_in("app", &["track", "b.md", "--source", "c.md", "--yes"]);
+		refusal.expect_code(3);
+		assert!(
+			refusal.stderr.contains("`app/b.md` → `app/c.md`"),
+			"{}",
+			refusal.stderr
+		);
+		assert_eq!(repo.read("app/source-sentry.lock"), before);
+	}
+}
+
+/// An extension cannot close a dependency cycle through another project.
+#[test]
+fn track_rejects_a_cycle_through_a_sibling_project() {
+	let repo = nested();
+	repo.write("other/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("other/second.md", "# Second\n");
+	repo.run(&["track", "app/guide.md", "--yes"]).expect_code(0);
+	repo
+		.run(&[
+			"track",
+			"other/second.md",
+			"--source",
+			":/app/guide.md",
+			"--yes",
+		])
+		.expect_code(0);
+	let before = repo.read("app/source-sentry.lock");
+	let refusal = repo.run(&[
+		"track",
+		"app/guide.md",
+		"--source",
+		":/other/second.md",
+		"--yes",
+	]);
+	refusal.expect_code(3);
+	assert!(
+		refusal.stderr.contains("sources of each other in a cycle"),
+		"{}",
+		refusal.stderr
+	);
+	assert_eq!(repo.read("app/source-sentry.lock"), before);
+
+	repo.write("other/on-file.md", "# On-file\n");
+	repo
+		.run(&["track", "other/on-file.md", "--on-file", "--yes"])
+		.expect_code(0);
+	let refusal = repo.run(&[
+		"track",
+		"app/guide.md",
+		"--source",
+		":/other/on-file.md",
+		"--yes",
+	]);
+	refusal.expect_code(3);
+	assert!(
+		refusal
+			.stderr
+			.contains("`other/on-file.md` is a source of `app/guide.md`"),
+		"{}",
+		refusal.stderr
+	);
+	assert_eq!(repo.read("app/source-sentry.lock"), before);
+}
+
+/// A document cited by a sibling cannot be registered or moved on-file.
+#[test]
+fn a_sibling_projects_source_cannot_be_tracked_on_file() {
+	let repo = nested();
+	repo.write("other/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("other/citing.md", "# Citing\n");
+	repo
+		.run(&[
+			"track",
+			"other/citing.md",
+			"--source",
+			":/app/guide.md",
+			"--yes",
+		])
+		.expect_code(0);
+	let bytes = repo.read("app/guide.md");
+	let register = repo.run(&["track", "app/guide.md", "--on-file", "--dry-run"]);
+	repo.run(&["track", "app/guide.md", "--yes"]).expect_code(0);
+	let before = repo.read("app/source-sentry.lock");
+	let relocate = repo.run(&[
+		"-C",
+		"app",
+		"track",
+		"guide.md",
+		"--from",
+		"lockfile:.",
+		"--to",
+		"on-file",
+		"--yes",
+	]);
+	register.expect_code(3);
+	assert!(
+		register
+			.stderr
+			.contains("`app/guide.md` is a source of `other/citing.md`"),
+		"{}",
+		register.stderr
+	);
+	relocate.expect_code(3);
+	assert!(
+		relocate
+			.stderr
+			.contains("`app/guide.md` is a source of `other/citing.md`"),
+		"{}",
+		relocate.stderr
+	);
+	assert_eq!(repo.read("app/guide.md"), bytes);
+	assert_eq!(repo.read("app/source-sentry.lock"), before);
+}
+
+/// A rename cannot complete a cycle through a foreign pattern match.
+#[test]
+fn rename_rejects_a_cycle_closed_by_a_nested_projects_pattern() {
+	let repo = nested();
+	repo.write("a-old.md", "# Old\n");
+	repo.write("a-new-control.md", "# Pattern control\n");
+	repo
+		.run(&["track", "a-old.md", "--source", ":/app/guide.md", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "app/guide.md", "--pattern", ":/a-new*.md", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["mv", "a-old.md", "a-new.md"]);
+	let before = repo.read("source-sentry.lock");
+	let refusal = repo.run(&["rename", "a-old.md", "a-new.md", "--yes"]);
+	refusal.expect_code(3);
+	assert!(
+		refusal.stderr.contains("sources of each other in a cycle"),
+		"{}",
+		refusal.stderr
+	);
+	assert_eq!(repo.read("source-sentry.lock"), before);
+}
+
+/// Moving a root declaration on-file is refused when a nested project cites it.
+#[test]
+fn a_nested_projects_source_cannot_move_on_file() {
+	let repo = nested();
+	repo.write("guide.md", "# Root guide\n");
+	repo.run(&["track", "guide.md", "--yes"]).expect_code(0);
+	repo
+		.run(&["track", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "app/guide.md", "--source", ":/guide.md", "--yes"])
+		.expect_code(0);
+	let before = repo.read("source-sentry.lock");
+	let run = repo.run(&[
+		"track",
+		"guide.md",
+		"--from",
+		"lockfile:.",
+		"--to",
+		"on-file",
+		"--yes",
+	]);
+	run.expect_code(3);
+	assert!(
+		run
+			.stderr
+			.contains("`guide.md` is a source of `app/guide.md`"),
+		"{}",
+		run.stderr
+	);
+	assert_eq!(repo.read("source-sentry.lock"), before);
+	assert_eq!(repo.read("guide.md"), "# Root guide\n");
 }

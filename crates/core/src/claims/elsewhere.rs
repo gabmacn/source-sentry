@@ -1,4 +1,4 @@
-//! Remote identities that other projects' owner lockfiles track.
+//! Remote identities that other projects' owner lockfiles track or retire.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,9 +9,17 @@ use crate::config::{ConfigSet, project_of};
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::{BackendError, Snapshot};
 
+/// Declaration and retirement sites in other projects' owner lockfiles.
+#[derive(Default)]
+pub(super) struct RemoteSites {
+	/// Live claims, indexed by remote identity.
+	pub(super) claims: BTreeMap<DocumentId, BTreeSet<Location>>,
+	/// Tombstone locations, indexed by remote identity.
+	pub(super) tombstones: BTreeMap<DocumentId, BTreeSet<Location>>,
+}
+
 /// Reads the owner lockfiles of every project but the one `configs`
-/// governs, and returns each remote identity they track with the entries
-/// that track it.
+/// governs, and returns each identity's live and retired locations.
 ///
 /// Only the identities matter here, so nothing else of those projects is
 /// read, and none of their configs. An owner lockfile that does not parse
@@ -26,7 +34,7 @@ pub(super) fn read<S: Snapshot>(
 	snapshot: &S,
 	configs: &ConfigSet,
 	tracked: &BTreeSet<RepoPath>,
-) -> Result<BTreeMap<DocumentId, BTreeSet<Location>>, BackendError> {
+) -> Result<RemoteSites, BackendError> {
 	let mut owners: BTreeMap<RepoPath, Vec<RepoPath>> = BTreeMap::new();
 	for path in tracked
 		.iter()
@@ -45,7 +53,8 @@ pub(super) fn read<S: Snapshot>(
 			owners.entry(project).or_default().push(path.clone());
 		}
 	}
-	let mut elsewhere: BTreeMap<DocumentId, BTreeSet<Location>> = BTreeMap::new();
+
+	let mut elsewhere = RemoteSites::default();
 	for (project, paths) in owners {
 		let mut found = read::Found::default();
 		read::lockfiles(
@@ -59,7 +68,16 @@ pub(super) fn read<S: Snapshot>(
 		for claim in found.claims {
 			let location = claim.location();
 			elsewhere
+				.claims
 				.entry(claim.document)
+				.or_default()
+				.insert(location);
+		}
+		for tombstone in found.tombstones {
+			let location = tombstone.location_of(tombstone.field.clone());
+			elsewhere
+				.tombstones
+				.entry(tombstone.document)
 				.or_default()
 				.insert(location);
 		}

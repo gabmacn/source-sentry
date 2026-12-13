@@ -4,6 +4,324 @@ use serde_json::{Value, json};
 
 use crate::support::{AT, TestRepo, document};
 
+#[test]
+fn an_invalid_project_time_zone_refuses_write_plans_and_explain() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ntime-zone: Invalid/Zone\n",
+	);
+	repo.commit_at(AT);
+
+	for args in [
+		&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"src/a.rs",
+			"--dry-run",
+		][..],
+		&["attest", "docs/guide.md", "--dry-run"],
+		&["init", "--dry-run"],
+		&["migrate", "--dry-run"],
+		&["explain", "docs/guide.md"],
+	] {
+		let run = repo.run(args);
+		run.expect_code(3);
+		assert!(
+			run.stderr.contains("Invalid/Zone"),
+			"{args:?}: {}",
+			run.stderr
+		);
+	}
+
+	let check = repo.run(&["check", "--format", "json"]);
+	check.expect_code(3);
+	assert_eq!(check.json()["diagnostics"][0]["code"], "invalid-time-zone");
+}
+
+/// A document can use a class defined in a directly imported preset and
+/// record that class and its own schedule and owners in the lockfile.
+#[test]
+fn a_lockfile_declaration_records_document_settings() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\nimports: [policy]\nschedule: {grace: 4}\n",
+	);
+	repo.write(
+		".source-sentry/presets/policy.yaml",
+		"define:\n  classes:\n    privacy: {}\n",
+	);
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--class",
+			"privacy",
+			"--owner",
+			"Legal",
+			"--grace",
+			"14",
+			"--yes",
+		])
+		.expect_code(0);
+
+	let lockfile: Value =
+		serde_json::from_str(&repo.read("docs/source-sentry.lock")).unwrap();
+	let written = &lockfile["documents"]["guide.md"];
+	assert_eq!(written["classes"], json!(["privacy"]));
+	assert_eq!(written["owners"], json!(["Legal"]));
+	assert_eq!(written["schedule"]["grace"], 14);
+
+	let report = repo.run(&["check", "--at", AT, "--format", "json"]).json();
+	let grace = &document(&report, "docs/guide.md")["settings"]["grace"];
+	assert_eq!(grace["value"], 14);
+	assert_eq!(grace["origin"]["kind"], "declaration");
+}
+
+/// A terminal slash is invalid whether typed or stored, while empty
+/// interior components still resolve.
+#[test]
+fn source_patterns_refuse_a_trailing_slash() {
+	let repo = TestRepo::init();
+	for (pattern, code) in [
+		("src/a.rs/", 64),
+		("src/*/", 64),
+		("/src/a.rs/", 3),
+		(":/src/a.rs/", 3),
+	] {
+		let run =
+			repo.run(&["track", "docs/guide.md", "--pattern", pattern, "--dry-run"]);
+		run.expect_code(code);
+		assert!(run.stderr.contains(pattern), "{}", run.stderr);
+		assert!(run.stderr.contains("Remove the slash"), "{}", run.stderr);
+		assert!(run.stderr.contains("`dir/**`"), "{}", run.stderr);
+	}
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--pattern",
+			"src//a.rs",
+			"--dry-run",
+		])
+		.expect_code(0);
+
+	for pattern in ["../src/a.rs/", "../src/{a.rs,sub/}", "../src/{,a.rs}"] {
+		let lockfile = json!({
+			"schema": 1,
+			"documents": {"guide.md": {"sources": [{"pattern": pattern}]}},
+			"retired": {},
+		});
+		repo.write("docs/source-sentry.lock", &lockfile.to_string());
+		let report = repo
+			.run(&["check", "--format", "json"])
+			.expect_code(3)
+			.json();
+		assert_eq!(report["diagnostics"][0]["code"], "invalid-pattern");
+		let message = report["diagnostics"][0]["message"].as_str().unwrap();
+		assert!(message.contains(pattern), "{message}");
+		assert!(message.contains("Remove the slash"), "{message}");
+		assert!(message.contains("`dir/**`"), "{message}");
+
+		let explain = repo.run(&["explain", "docs/guide.md"]);
+		explain.expect_code(3);
+		assert!(
+			explain.stdout.contains("invalid-pattern"),
+			"{}",
+			explain.stdout
+		);
+		let impact = repo.run(&["impact", "src/a.rs"]);
+		impact.expect_code(3);
+		assert!(
+			impact.stdout.contains("invalid-pattern"),
+			"{}",
+			impact.stdout
+		);
+		assert!(
+			impact.stdout.contains("No document cites"),
+			"{}",
+			impact.stdout
+		);
+	}
+}
+
+#[test]
+fn track_diagnoses_invalid_brace_arms_for_every_anchor() {
+	let repo = TestRepo::init();
+	repo.write("draft[1]/notes.txt", "notes");
+
+	for (directory, document, prefix) in [
+		(".", "docs/guide.md", ""),
+		("draft[1]", "../docs/guide.md", "../"),
+	] {
+		for (body, relative_prefix, relative_reason) in [
+			("src/{,a.rs}", prefix, "Remove the slash"),
+			("src/{a.rs,sub/}", prefix, "Remove the slash"),
+			("src/{a.rs,sub/}{,a.rs}", prefix, "Remove the slash"),
+			("{{,},src/a.rs}", "", "the pattern is empty"),
+		] {
+			for (pattern, reason) in [
+				(format!("{relative_prefix}{body}"), relative_reason),
+				(format!("/{body}"), "Remove the slash"),
+				(format!(":/{body}"), "Remove the slash"),
+			] {
+				for mode in ["--dry-run", "--yes"] {
+					let run = repo.run_in(
+						directory,
+						&["track", document, "--pattern", &pattern, mode],
+					);
+					let stderr = &run.expect_code(3).stderr;
+					assert!(
+						stderr
+							.contains(&format!("`{pattern}` is not a valid source pattern")),
+						"{stderr}"
+					);
+					assert!(stderr.contains(reason), "{stderr}");
+					assert!(!repo.exists("docs/source-sentry.lock"));
+				}
+			}
+		}
+	}
+}
+
+#[test]
+fn an_invalid_brace_arm_contributes_no_citations() {
+	let repo = TestRepo::init();
+	for (pattern, reason) in [
+		("{,../src/a.rs}", "the pattern is empty"),
+		("/{,src/a.rs}", "Remove the slash"),
+		(
+			"../{.,src/a.rs}",
+			"it names the repository root rather than files",
+		),
+	] {
+		let lockfile = json!({
+			"schema": 1,
+			"documents": {"guide.md": {"sources": [{"pattern": pattern}]}},
+			"retired": {},
+		});
+		repo.write("docs/source-sentry.lock", &lockfile.to_string());
+		for args in [
+			["check", "--no-cache"],
+			["explain", "docs/guide.md"],
+			["impact", "src/a.rs"],
+		] {
+			let run = repo.run(&args);
+			let stdout = &run.expect_code(3).stdout;
+			assert!(stdout.contains("invalid-pattern"), "{stdout}");
+			assert!(stdout.contains(reason), "{stdout}");
+			if args[0] == "impact" {
+				assert!(stdout.contains("No document cites"), "{stdout}");
+			}
+		}
+	}
+}
+
+#[test]
+fn track_and_impact_include_matches_from_an_empty_brace_arm() {
+	let repo = TestRepo::init();
+	repo.write("b.txt", "one");
+	repo.write("ab.txt", "two");
+	repo.git(&["add", "b.txt", "ab.txt"]);
+	let run =
+		repo.run(&["track", "docs/guide.md", "--pattern", "{,a}b.txt", "--yes"]);
+	let stdout = &run.expect_code(0).stdout;
+	assert!(stdout.contains("(2 matches)"), "{stdout}");
+
+	for path in ["b.txt", "ab.txt"] {
+		let run = repo.run(&["impact", path]);
+		let stdout = &run.expect_code(0).stdout;
+		assert!(stdout.contains("direct  docs/guide.md"), "{stdout}");
+	}
+}
+
+#[test]
+fn source_patterns_refuse_any_brace_arm_that_names_the_repository_root() {
+	const REASON: &str = "it names the repository root rather than files";
+	let repo = TestRepo::init();
+	let document = "docs/guide.md";
+	for pattern in [
+		".",
+		"{.,.}",
+		"/{.,.}",
+		"{a/..,b/..}",
+		"/{a/..,b/..}",
+		"{.,src/a.rs}",
+		"/{.,src/a.rs}",
+		":/{{src/..,src/a.rs},src/b.rs}",
+	] {
+		let run = repo.run(&["track", document, "--pattern", pattern, "--dry-run"]);
+		let stderr = &run.expect_code(3).stderr;
+		assert!(stderr.contains("is not a valid source pattern"), "{stderr}");
+		assert!(stderr.contains(REASON), "{stderr}");
+	}
+
+	repo.write("draft[1]/notes.txt", "notes");
+	let run = repo.run(&[
+		"-C",
+		"draft[1]",
+		"track",
+		"../docs/guide.md",
+		"--pattern",
+		"{..,../src/a.rs}",
+		"--dry-run",
+	]);
+	let stderr = &run.expect_code(3).stderr;
+	assert!(stderr.contains("is not a valid source pattern"), "{stderr}");
+	assert!(stderr.contains(REASON), "{stderr}");
+
+	let pattern = "../{.,.}";
+	let lockfile = json!({
+		"schema": 1,
+		"documents": {"guide.md": {"sources": [{"pattern": pattern}]}},
+		"retired": {},
+	});
+	repo.write("docs/source-sentry.lock", &lockfile.to_string());
+	let report = repo.run(&["check", "--no-cache", "--format", "json"]);
+	let report = report.expect_code(3).json();
+	let diagnostic = &report["diagnostics"][0];
+	assert_eq!(diagnostic["code"], "invalid-pattern");
+	assert!(diagnostic["message"].as_str().unwrap().contains(REASON));
+}
+
+/// The typed spelling and the stored declaration select the same files.
+#[test]
+fn track_rebases_parents_inside_braces() {
+	let repo = TestRepo::init();
+	repo.write("src/b/a.rs", "fn b() {}\n");
+	repo.git(&["add", "src/b/a.rs"]);
+	let pattern = "src/{sub/../a.rs,b/a.rs}";
+	let run =
+		repo.run(&["track", "docs/guide.md", "--pattern", pattern, "--yes"]);
+	run.expect_code(0);
+	assert!(run.stdout.contains("(2 matches)"), "{}", run.stdout);
+
+	for member in ["src/a.rs", "src/b/a.rs"] {
+		let run = repo.run(&["impact", member]);
+		run.expect_code(0);
+		assert!(
+			run.stdout.contains("direct  docs/guide.md"),
+			"{}",
+			run.stdout
+		);
+	}
+
+	for (pattern, reason) in [
+		("src/{sub/..,*/..}/a.rs", "`..` follows a wildcard"),
+		(
+			"{../src/a.rs,src/b/a.rs}",
+			"climbs above the repository root",
+		),
+	] {
+		let run =
+			repo.run(&["track", "docs/guide.md", "--pattern", pattern, "--dry-run"]);
+		run.expect_code(64);
+		assert!(run.stderr.contains(reason), "{}", run.stderr);
+	}
+}
+
 /// `track` refuses both lockfile families with exit 2 and an actionable
 /// explanation, even when the lockfile does not exist yet.
 #[test]
@@ -108,6 +426,35 @@ fn check_reports_lockfile_source_at_its_declaration() {
 	assert_eq!(diagnostic["location"]["line"], 4);
 }
 
+/// The repair named by the skill removes the lockfile source and keeps
+/// the other declared source.
+#[test]
+fn untrack_repairs_a_lockfile_source() {
+	let repo = TestRepo::init();
+	let file = "source-sentry.lock";
+	repo.write(
+		file,
+		r#"{"schema":1,"retired":{},"documents":{"docs/guide.md":{"sources":[{"path":"/source-sentry.lock"},{"path":"/src/a.rs"}]}}}"#,
+	);
+	repo.run(&["check", "--at", AT]).expect_code(3);
+	repo
+		.run(&[
+			"untrack",
+			"docs/guide.md",
+			"--source",
+			"source-sentry.lock",
+			"--yes",
+		])
+		.expect_code(0);
+
+	let written: Value = serde_json::from_str(&repo.read(file)).unwrap();
+	assert_eq!(
+		written["documents"]["docs/guide.md"]["sources"],
+		json!([{"path": "/src/a.rs"}])
+	);
+	repo.run(&["check", "--at", AT]).expect_code(1);
+}
+
 /// A submodule has no content to review, so `track` refuses to declare it,
 /// as a path or as a new pattern's match, rather than leave every later
 /// `check` to report it.
@@ -154,10 +501,53 @@ fn track_refuses_a_file_inside_a_populated_submodule() {
 		run.stderr
 	);
 	assert!(
-		run.stderr.contains("not tracked in this snapshot"),
+		run
+			.stderr
+			.contains("lies inside `vendor/lib`, which is a submodule"),
 		"{}",
 		run.stderr
 	);
+	assert!(!repo.exists("docs/source-sentry.lock"));
+	assert_eq!(repo.read("docs/guide.md"), before);
+}
+
+/// A pattern confined to a submodule cannot match the parent index.
+#[test]
+fn track_names_the_submodule_containing_a_pattern() {
+	let repo = TestRepo::init();
+	repo.add_populated_submodule();
+	let before = repo.read("docs/guide.md");
+	let track = |pattern| {
+		repo.run(&["track", "docs/guide.md", "--pattern", pattern, "--yes"])
+	};
+	let assert_submodule = |pattern| {
+		let run = track(pattern);
+		run.expect_code(2);
+		assert!(
+			run
+				.stderr
+				.contains("lies inside `vendor/lib`, which is a submodule")
+				&& run.stderr.contains("Files there belong to the submodule")
+				&& run
+					.stderr
+					.contains("cannot match files in the parent repository"),
+			"{}",
+			run.stderr
+		);
+	};
+	assert_submodule("/vendor/lib/**");
+	assert_submodule("vendor/lib/src/*.rs");
+	let broad = track("/vendor/*/README.md");
+	broad.expect_code(2);
+	assert!(
+		broad.stderr.contains("matches no tracked file"),
+		"{}",
+		broad.stderr
+	);
+
+	std::fs::rename(repo.path().join("vendor/lib"), repo.path().join("checkout"))
+		.unwrap();
+	assert_submodule("/vendor/lib/**");
 	assert!(!repo.exists("docs/source-sentry.lock"));
 	assert_eq!(repo.read("docs/guide.md"), before);
 }
@@ -304,6 +694,31 @@ fn dry_run_changes_nothing() {
 	}
 	repo.run(&["track", "src/a.rs", "--dry-run"]).expect_code(0);
 	assert!(!repo.exists("src/source-sentry.lock"));
+}
+
+#[test]
+fn an_explicit_dry_run_prints_to_stdout_under_quiet() {
+	let repo = TestRepo::init();
+	for (args, expected) in [
+		(
+			&["track", "docs/guide.md", "--dry-run"][..],
+			"Dry run: nothing was written.",
+		),
+		(&["migrate", "--dry-run"][..], "Nothing to change."),
+		(&["init", "--dry-run"][..], "Candidates ("),
+	] {
+		let preview = repo.run(args);
+		preview.expect_code(0);
+		assert!(preview.stdout.contains(expected), "{preview:?}");
+
+		let mut arguments = vec!["--quiet"];
+		arguments.extend_from_slice(args);
+		let quiet = repo.run(&arguments);
+		quiet.expect_code(0);
+		assert_eq!(quiet.stdout, preview.stdout);
+		assert!(quiet.stderr.is_empty(), "{quiet:?}");
+	}
+	assert!(!repo.exists("docs/source-sentry.lock"));
 }
 
 /// Document paths are relative to the current directory, as in
@@ -596,6 +1011,47 @@ fn untrack_removes_a_source() {
 	assert_eq!(
 		document(&report, "docs/guide.md")["facts"],
 		json!(["fresh"])
+	);
+}
+
+#[test]
+fn a_registration_only_announces_a_root_when_the_lockfile_creates_one() {
+	let repo = TestRepo::init();
+	let run = repo.run(&[
+		"track",
+		"abstract:example",
+		"--remote",
+		"legal",
+		"--dry-run",
+	]);
+	run.expect_code(0);
+	assert!(run.stdout.contains(", a new lockfile)"), "{}", run.stdout);
+	assert!(!run.stdout.contains("becomes a root"), "{}", run.stdout);
+
+	let local = ["track", "docs/guide.md", "--dry-run"];
+	let run = repo.run(&local);
+	run.expect_code(0);
+	assert!(run.stdout.contains("becomes a root"), "{}", run.stdout);
+
+	repo.write("docs/source-sentry.yaml", "root: false\n");
+	let run = repo.run(&local);
+	run.expect_code(0);
+	assert!(run.stdout.contains(", a new lockfile)"), "{}", run.stdout);
+	assert!(!run.stdout.contains("becomes a root"), "{}", run.stdout);
+}
+
+#[test]
+fn untrack_without_sources_explains_how_to_remove_an_on_file_declaration() {
+	let repo = TestRepo::init();
+	repo.write("docs/guide.md", "---\nsource-sentry: {}\n---\n# Guide\n");
+	let run = repo.run(&["untrack", "docs/guide.md"]);
+	run.expect_code(64);
+	assert!(
+		run
+			.stderr
+			.contains("For an on-file document, delete its `source-sentry` key"),
+		"{}",
+		run.stderr
 	);
 }
 

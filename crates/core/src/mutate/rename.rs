@@ -6,7 +6,7 @@ mod validate;
 use super::edits::Edits;
 use super::repo::{LockfileEntry, Placed, Repo};
 use super::track::rediscovered;
-use super::verify::verify;
+use super::verify::{validate_contexts, verify};
 use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
 use crate::claims::{DiagnosticKind, Inventory, Location, Mode, Version};
@@ -53,6 +53,8 @@ pub enum RenameSourceKind {
 	Member,
 	/// A pattern no longer matches the renamed member and remains unchanged.
 	UnmatchedPattern,
+	/// A sealed record retains its historical member outside the pattern.
+	UnmatchedSealedPattern,
 }
 
 /// The document's place in a series before or after the rename.
@@ -123,8 +125,16 @@ pub fn rename<S: Snapshot, H: History>(
 	let inventory = &combined;
 	let repo = Repo::new(snapshot, inventory)?;
 	let destination_configs = ConfigSet::load_project(snapshot, new)?;
-	let (mut declaration, original, from) =
-		origin(&repo, history, request, old, new)?;
+	validate_contexts(&destination_configs)?;
+	let (mut declaration, original, from) = origin(
+		&repo,
+		history,
+		request,
+		configs,
+		&destination_configs,
+		old,
+		new,
+	)?;
 	let destination = destination(&repo, &original, &destination_configs, new)?;
 	let to = destination.location()?;
 	let mut changes = Vec::new();
@@ -228,6 +238,8 @@ fn origin<S: Snapshot, H: History>(
 	repo: &Repo<'_, S>,
 	history: &H,
 	request: &RenameRequest,
+	configs: &ConfigSet,
+	destination_configs: &ConfigSet,
 	old: &RepoPath,
 	new: &RepoPath,
 ) -> Result<(Declaration, Placed, Location), MutateError> {
@@ -253,12 +265,7 @@ fn origin<S: Snapshot, H: History>(
 			claim.location(),
 		));
 	}
-	let previous = committed_declaration(
-		repo.snapshot,
-		history,
-		&crate::config::project_of(&repo.inventory.projects, old),
-		old,
-	)?;
+	let previous = committed_declaration(repo.snapshot, history, configs, old)?;
 	let Some(previous) = previous else {
 		return Err(refused(
 			request,
@@ -279,28 +286,19 @@ fn origin<S: Snapshot, H: History>(
 		));
 	}
 	let bytes = repo.snapshot.read(new)?;
-	let arrived = frontmatter::read_in_project(
-		&crate::config::project_of(&repo.inventory.projects, old),
-		old,
-		&bytes,
-	)
-	.map_err(|error| MutateError::InvalidFrontmatter {
-		document: new.clone(),
-		error,
-	})?;
+	let arrived = frontmatter::read_in_project(configs.project(), old, &bytes)
+		.map_err(|error| MutateError::InvalidFrontmatter {
+			document: new.clone(),
+			error,
+		})?;
 	if arrived.as_ref() != Some(&previous) {
 		return Err(refused(
 			request,
 			"the destination declaration does not match the old file's committed frontmatter; restore the carried declaration before renaming",
 		));
 	}
-	if committed_declaration(
-		repo.snapshot,
-		history,
-		&crate::config::project_of(&repo.inventory.projects, new),
-		new,
-	)?
-	.is_some()
+	if committed_declaration(repo.snapshot, history, destination_configs, new)?
+		.is_some()
 	{
 		return Err(refused(
 			request,
@@ -336,13 +334,22 @@ fn requested_pair_duplicates(
 	})
 }
 
-/// Reads only the old path at `HEAD`, never guessing from equal content.
+/// Reads a path's declaration at `HEAD` when its configured adapter carries
+/// declarations. Provenance comes from this path alone.
 fn committed_declaration<S: Snapshot, H: History>(
 	snapshot: &S,
 	history: &H,
-	project: &RepoPath,
+	configs: &ConfigSet,
 	path: &RepoPath,
 ) -> Result<Option<Declaration>, MutateError> {
+	let Some(adapter) = configs
+		.adapter(path)
+		.filter(|adapter| adapter.carries_declaration())
+		.filter(|_| !crate::claims::is_source_sentry_file(path))
+	else {
+		return Ok(None);
+	};
+
 	let Revision::WorkingTree { head: Some(head) } = snapshot.revision() else {
 		return Ok(None);
 	};
@@ -356,12 +363,12 @@ fn committed_declaration<S: Snapshot, H: History>(
 	let Some(bytes) = history.blob(&oid)? else {
 		return Ok(None);
 	};
-	frontmatter::read_in_project(project, path, &bytes).map_err(|error| {
-		MutateError::InvalidFrontmatter {
+	adapter
+		.read_declaration(configs.project(), path, &bytes)
+		.map_err(|error| MutateError::InvalidFrontmatter {
 			document: path.clone(),
 			error,
-		}
-	})
+		})
 }
 
 /// Membership at a declared or unclaimed path. Config matching covers the

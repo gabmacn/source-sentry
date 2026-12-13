@@ -64,7 +64,7 @@ Snapshot + History + explicit Timestamp / Reviewer
   ├─► impact    (fast declaration/pattern inverse dependency BFS)
   │
   └─► mutate    (plan edits ─► round-trip parse ─► overlay re-discover ─► WritePlan)
-                    └─► GitRepository::apply (verify OID + BytesHash ─► atomic rename ─► intent-to-add)
+                    └─► GitRepository::apply (verify OID + BytesHash ─► rename or hard link ─► intent-to-add)
 ```
 
 ### Module layering

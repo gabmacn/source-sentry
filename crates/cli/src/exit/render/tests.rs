@@ -688,9 +688,9 @@ const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+[4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
-[4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- a.rs`; no oid was guessed
+[4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- a.rs`; no oid was guessed
 [4] cannot canonicalize `a.rs`: it is a submodule, and submodules are not supported; no oid was guessed
 [2] the selection names no source of `a.md`; name at least one declared path or pattern, or select all of them
 [2] `a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
@@ -787,9 +787,9 @@ const DIRECTORY_AT_ROOT: &str = r"[2] `docs/a.md` belongs to project docs, so it
 [2] `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+[4] cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
-[4] cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- docs/a.rs`; no oid was guessed
+[4] cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- docs/a.rs`; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: it is a submodule, and submodules are not supported; no oid was guessed
 [2] the selection names no source of `docs/a.md`; name at least one declared path or pattern, or select all of them
 [2] `docs/a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
@@ -886,9 +886,9 @@ const DIRECTORY_IN_PROJECT: &str = r"[2] `a.md` belongs to project ., so its dec
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+[4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
-[4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- a.rs`; no oid was guessed
+[4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- a.rs`; no oid was guessed
 [4] cannot canonicalize `a.rs`: it is a submodule, and submodules are not supported; no oid was guessed
 [2] the selection names no source of `a.md`; name at least one declared path or pattern, or select all of them
 [2] `a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
@@ -985,9 +985,9 @@ const DIRECTORY_BELOW_PROJECT: &str = r"[2] `../a.md` belongs to project .., so 
 [2] `../a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] `../a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `../a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
-[4] cannot canonicalize `../a.rs`: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; no oid was guessed
+[4] cannot canonicalize `../a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `../a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
-[4] cannot canonicalize `../a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../a.rs`; no oid was guessed
+[4] cannot canonicalize `../a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- ../a.rs`; no oid was guessed
 [4] cannot canonicalize `../a.rs`: it is a submodule, and submodules are not supported; no oid was guessed
 [2] the selection names no source of `../a.md`; name at least one declared path or pattern, or select all of them
 [2] `../a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
@@ -1069,13 +1069,13 @@ src/lib.rs: the file is not valid UTF-8
 [3] the configs are invalid:
   - docs/preset.yaml: `documents.ignore[1]`: the file is not valid UTF-8 (imported through docs/.source-sentry/source-sentry.yaml → src/lib.rs). Use '*.md'
   - src/lib.rs: the file is not valid UTF-8
-[4] cannot verify docs/a.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
+[4] cannot verify docs/a.rs: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; nothing was changed
 [4] cannot verify docs/a.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
-[4] cannot verify docs/a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- docs/a.rs`; nothing was changed
+[4] cannot verify docs/a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- docs/a.rs`; nothing was changed
 [4] cannot verify docs/a.rs: it is a submodule, and submodules are not supported; nothing was changed
-[4] cannot verify src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
+[4] cannot verify src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; nothing was changed
 [4] cannot verify src/lib.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
-[4] cannot verify src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- src/lib.rs`; nothing was changed
+[4] cannot verify src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- src/lib.rs`; nothing was changed
 [4] cannot verify src/lib.rs: it is a submodule, and submodules are not supported; nothing was changed
 [4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again
 [4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- src/link` and check again
@@ -1087,13 +1087,13 @@ src/lib.rs: the file is not valid UTF-8
 [3] the configs are invalid:
   - ../preset.yaml: `documents.ignore[1]`: the file is not valid UTF-8 (imported through ../.source-sentry/source-sentry.yaml → ../../src/lib.rs). Use '*.md'
   - ../../src/lib.rs: the file is not valid UTF-8
-[4] cannot verify ../a.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
+[4] cannot verify ../a.rs: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; nothing was changed
 [4] cannot verify ../a.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
-[4] cannot verify ../a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../a.rs`; nothing was changed
+[4] cannot verify ../a.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- ../a.rs`; nothing was changed
 [4] cannot verify ../a.rs: it is a submodule, and submodules are not supported; nothing was changed
-[4] cannot verify ../../src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Evaluate committed blobs with --rev, or use a supported conversion; nothing was changed
+[4] cannot verify ../../src/lib.rs: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; nothing was changed
 [4] cannot verify ../../src/lib.rs: its Git LFS pointer uses extensions, which are not supported; nothing was changed
-[4] cannot verify ../../src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> add --renormalize -- ../../src/lib.rs`; nothing was changed
+[4] cannot verify ../../src/lib.rs: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- ../../src/lib.rs`; nothing was changed
 [4] cannot verify ../../src/lib.rs: it is a submodule, and submodules are not supported; nothing was changed
 [4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again
 [4] the repository backend failed (the repository could not be read): `src/link` is an edited placeholder of a symbolic link that is marked assume-unchanged, so git does not compare it with the index, and what `git add` would store for it cannot be computed; clear the mark with `git -C <repo> update-index --no-assume-unchanged -- ../../src/link` and check again

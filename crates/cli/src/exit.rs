@@ -21,6 +21,8 @@ use crate::workspace::Workspace;
 
 mod render;
 
+pub(crate) use render::canonical_problem;
+
 /// The command did what was asked: it applied its plan, found nothing to
 /// change, printed a dry run, or printed what was asked for.
 pub(crate) const SUCCESS: u8 = 0;
@@ -46,6 +48,8 @@ pub(crate) struct Failure {
 	pub(crate) code: u8,
 	/// What happened and what to do, for standard error.
 	pub(crate) message: String,
+	/// The backend could not undo every change of a failed write plan.
+	pub(crate) rollback_failed: bool,
 }
 
 impl Failure {
@@ -54,6 +58,7 @@ impl Failure {
 		Self {
 			code,
 			message: message.into(),
+			rollback_failed: false,
 		}
 	}
 
@@ -126,7 +131,7 @@ impl Failure {
 			ApplyError::Unverifiable { path, reason } => format!(
 				"cannot verify {}: {}",
 				workspace.display_path(path),
-				render::canonical_problem(workspace, path, reason)
+				canonical_problem(workspace, path, reason)
 			),
 			_ => chain_in(workspace, error),
 		};
@@ -152,10 +157,19 @@ impl Failure {
 			let _ = write!(
 				message,
 				". A file that git does not track already exists at {path}; move \
-				 it aside, or add it with `{add}`, and run the command again"
+				 it aside, or add it with `{add}`, and run the command again for a fresh preview"
 			);
+		} else if matches!(
+			error,
+			ApplyError::Stale { .. } | ApplyError::ChangedDuringVerification(_)
+		) {
+			message.push_str(". Run the command again for a fresh preview");
 		}
-		Self::new(OPERATIONAL, message)
+		Self {
+			code: OPERATIONAL,
+			message,
+			rollback_failed: matches!(error, ApplyError::RollbackFailed { .. }),
+		}
 	}
 }
 
@@ -187,8 +201,11 @@ fn refusal_code(error: &MutateError) -> u8 {
 		MutateError::DoubleClaim { .. }
 		| MutateError::DocumentHasErrors { .. }
 		| MutateError::InvalidLockfile { .. }
+		| MutateError::InvalidOwnerLockfileName { .. }
 		| MutateError::InvalidFrontmatter { .. }
 		| MutateError::WouldIntroduce { .. }
+		| MutateError::ExistingInvalidConfigs { .. }
+		| MutateError::InvalidContexts { .. }
 		| MutateError::InvalidConfigs { .. }
 		| MutateError::UnreadableSchema { .. }
 		| MutateError::UnknownSchema { .. } => CONFIGURATION,
@@ -274,6 +291,13 @@ mod tests {
 				failure.message
 			);
 		}
+		let stale = Failure::apply(&workspace, &errors[2]);
+		assert!(stale.message.contains(path.as_str()));
+		assert!(
+			stale
+				.message
+				.contains("Run the command again for a fresh preview")
+		);
 	}
 
 	/// The advice for a file that changed to CRLF in the index while a plan
@@ -305,7 +329,7 @@ mod tests {
 		let failure = Failure::apply(&workspace, &error);
 		assert_eq!(failure.code, OPERATIONAL);
 		let expected = workspace.git_command(
-			&["add", "--renormalize"],
+			&["--literal-pathspecs", "add", "--renormalize"],
 			&[&RepoPath::new("src/a.rs").unwrap()],
 		);
 		assert!(expected.contains("-- ../src/a.rs"), "{expected}");

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::RepoPath;
 use crate::ports::{
-	BackendError, BytesHash, Canonical, PlannedWrite, Precondition, Snapshot,
-	WritePlan,
+	BackendError, BackendErrorKind, BytesHash, Canonical, PlannedWrite,
+	Precondition, Snapshot, WritePlan,
 };
 
 /// The files one answer wrote, kept so that the answer can be taken back:
@@ -39,7 +39,8 @@ impl Restore {
 	///
 	/// # Errors
 	///
-	/// Fails when a file that the plan expects to exist cannot be read.
+	/// Fails when a file the plan expects to exist cannot be read, or when
+	/// the bytes read differ from the plan's precondition.
 	pub fn capture<S: Snapshot>(
 		snapshot: &S,
 		plan: &WritePlan,
@@ -49,7 +50,19 @@ impl Restore {
 			.iter()
 			.map(|write| {
 				let before = match write.precondition {
-					Precondition::Present { .. } => Some(snapshot.read(&write.path)?),
+					Precondition::Present { read_hash, .. } => {
+						let bytes = snapshot.read(&write.path)?;
+						if BytesHash::of(&bytes) != read_hash {
+							return Err(BackendError::new(
+								BackendErrorKind::Io,
+								format!(
+									"{} changed before review could capture its undo",
+									write.path
+								),
+							));
+						}
+						Some(bytes)
+					}
 					Precondition::Absent => None,
 				};
 				Ok((write.path.clone(), (before, write.contents.clone())))

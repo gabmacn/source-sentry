@@ -117,12 +117,18 @@ impl RepoPath {
 			|| (self
 				.file_name()
 				.is_some_and(|name| name.strip_suffix(".lock").is_some())
-				&& self.parent().is_some_and(|remotes| {
-					remotes.file_name() == Some(crate::REMOTES_DIR_NAME)
-						&& remotes
-							.parent()
-							.is_some_and(|tool| tool.file_name() == Some(crate::DIR_NAME))
-				}))
+				&& self.in_owner_directory())
+	}
+
+	/// Whether the path is a direct child of a `.source-sentry/remotes`
+	/// directory, independent of its filename.
+	pub(crate) fn in_owner_directory(&self) -> bool {
+		self.parent().is_some_and(|remotes| {
+			remotes.file_name() == Some(crate::REMOTES_DIR_NAME)
+				&& remotes
+					.parent()
+					.is_some_and(|tool| tool.file_name() == Some(crate::DIR_NAME))
+		})
 	}
 
 	/// The components from the root down.

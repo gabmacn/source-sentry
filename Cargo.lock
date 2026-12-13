@@ -1398,6 +1398,7 @@ dependencies = [
  "jiff",
  "owo-colors",
  "ratatui",
+ "regex",
  "serde_json",
  "similar",
  "source-sentry-core",

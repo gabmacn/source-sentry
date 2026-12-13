@@ -15,6 +15,11 @@ formats are explained below.
 | `remote-config.example.yaml` | `.source-sentry/remotes/<owner>.yaml` |
 | `report.example.json` | The output of `check --format json` |
 
+In YAML files, dates and instants are text. An explicit `!!str` tag is
+allowed, for example `dtstart: !!str '2026-11-01'` in a cadence or
+`at: !!str '2026-11-01T00:00:00Z'` in a review. Source Sentry rejects
+`!!timestamp` in these fields.
+
 Every oid and every name in the examples is made up.
 
 The examples fit together. The directory config imports the preset as
@@ -58,9 +63,10 @@ file wins. Preset patterns are anchored at the importing config.
 A preset can contain `define` for classes and contexts, as well as ordinary
 settings. Only a project's own `.source-sentry/source-sentry.yaml` may import
 a defining preset directly. Directory configs, paired remote configs and
-other presets cannot import one. Two explicit definitions of the same class
-or context are an error naming both files; nothing silently overrides a
-definition. One explicit `default` context replaces the built-in default.
+other presets cannot import one. A repeated import of the same file counts
+each written definition once. Two distinct definitions of the same class or
+context are an error naming both files. One explicit `default` context
+replaces the built-in default.
 
 Local declarations must live inside the project containing their document.
 After `git mv` across a project boundary, `rename` previews every source
@@ -79,8 +85,10 @@ its own project independently. The report schema remains 1.
 
 ## Lockfiles
 
-Source Sentry writes lockfiles, so you should not need to edit them. They are
-meant to be easy to read in a pull request, and to merge.
+Source Sentry writes lockfiles as JSON, so you should not need to edit them.
+They are meant to be easy to read in a pull request, and to merge. A lockfile
+uses JSON strings for text and JSON numbers for numbers. Explicit tags are
+available only in the YAML formats.
 
 A lockfile has three keys:
 
@@ -91,7 +99,8 @@ A lockfile has three keys:
   non-empty list of tombstones, oldest first by `retired.at`, even when there
   is only one. Equal instants retain their written order. A record keeps its
   seal here, so its removal stays visible, and an entry of a `living` series
-  keeps its `completed`, so each window it credited stays credited.
+  keeps its `completed`, so each window it credited stays credited. A
+  local tombstone can also carry the document's `renamed` list.
 - **`schema`**: the version of the lockfile format.
 
 Unknown fields and duplicate object keys are errors. Local document keys
@@ -99,8 +108,9 @@ must already be canonical: no leading or trailing `/`, `.`, `..` or empty
 components, and no file named `source-sentry.lock`. Only the nearest ancestor
 lockfile may list or retire a document. A retired path may be reused, so a key
 may appear in both `documents` and `retired`. Retiring it again adds another
-tombstone, keeping every earlier seal and completion. Empty lists and lists
-that are not in chronological order are errors. The schema remains 1.
+tombstone, keeping every earlier seal, completion and rename list. Empty
+tombstone lists and lists outside chronological order are errors. The
+schema remains 1.
 
 Each document has the same fields as a declaration in frontmatter
 (`example.yaml`), plus **`seal`**: `at`, `by` and `oid`. A sealed document is
@@ -115,7 +125,9 @@ since only files that use it change; Source Sentry 0.1.0 refuses such a
 file as having an unknown field.
 
 **`completed`**, also allowed in frontmatter, holds `at` and `by` for a
-living-series entry's first complete source review. The preset example
+living-series entry's first transition to having all required sources
+attested. Removing a source can complete the entry if the retained sources
+are already attested at their current contents. The preset example
 explains how committed completion and seal markers credit series windows.
 
 **`renamed`**, also allowed in frontmatter, is an optional list of explicit
@@ -126,6 +138,14 @@ path outside that project from the repository root. Components are canonical,
 without `.` or `..`. Project moves re-express every earlier entry as well as
 sources, preserving the targets. The list follows command order, even when
 the recorded timestamps move backwards. The schema remains 1.
+
+A local tombstone's optional **`renamed`** uses the same list and path
+rules as a live declaration. The field preserves source drift dates and
+series credit when the rename and retirement are committed together. When
+the field is absent, history still looks for the rename list in the former
+live declaration. Moving a tombstone to another project's lockfile
+re-expresses the list relative to the receiving project. Older readers
+without this field reject tombstones that carry it. The schema remains 1.
 
 Evaluation follows each former identity only before the commit introducing
 its rename marker. Obligation clocks, seals and living-series completion
@@ -168,7 +188,9 @@ A remote lockfile tracks documents that live outside the repository. There is
 one per owner, beside an optional config of the same name that sets defaults
 for its documents. The owner name in `<owner>.lock` and `<owner>.yaml` uses
 ASCII letters, digits, `-`, `_` and `.`, with a letter, digit, `-` or `_`
-first. The format matches a local lockfile, with these differences:
+first. In the project's `.source-sentry/remotes/` directory, a bare `.lock`
+or `.yaml` is an owner file with an invalid empty name. The format matches
+a local lockfile, with these differences:
 
 - **Keys are identities rather than paths.** `google-drive:<file-id>`,
   `canva:<design-id>` and `miro:<board-id>` name a file on a supported
@@ -177,16 +199,17 @@ first. The format matches a local lockfile, with these differences:
 - **`url`** may be added to any document, for convenience. It never changes
   the document's identity.
 - **`retired` keys hold the same non-empty, ordered lists of tombstones.**
-- **An identity is tracked in one owner lockfile only, in the whole
-  repository.** The same identity in two owner lockfiles is a
-  `double-claim`, whether they belong to one project or to two; `check`
-  reports it in each project concerned. A move between projects' owners
-  takes the entry out of one owner lockfile and into the other at once.
+- **An identity's live entry and tombstones belong in one owner lockfile
+  across the repository.** Two live entries are a `double-claim`. If an
+  identity has a tombstone in one owner lockfile and an entry or tombstone
+  in another, `check` reports `retired-in-another-lockfile`. The diagnostics
+  appear in each project concerned. A move between owners carries the live
+  entry and its tombstones to the destination lockfile together.
 - **`seal` and `completed` are forbidden**, including in every tombstone:
   remote documents cannot be records or series members.
-- **Non-empty `renamed` lists are forbidden**: remote documents cannot be
-  renamed. `rename` refuses remote identities, and a move between owners
-  keeps the identity.
+- **Non-empty `renamed` lists are forbidden in live declarations.** Owner
+  tombstones forbid the field entirely. `rename` refuses remote identities,
+  and a move between owners keeps the identity.
 
 Sources of remote documents must start with `/` or `:/`, because a remote
 document has no directory to be relative to.
@@ -200,8 +223,10 @@ The object's keys are sorted, as in lockfiles, and `schema` versions the
 format for tools that read it, such as CI jobs.
 
 - **`at`, `revision`, `context` and `threshold`** say what was evaluated, and
-  how. `exit-code` and `gates` give both gates' answers; the continue gate
-  fails only on a failure.
+  how. `exit-code` gives the result at that threshold, and `gates` gives
+  both gates' answers. Configuration, integrity and operational errors
+  fail both gates. A failing outcome also fails both gates, and a warning
+  outcome fails the report gate.
 - Each subject and diagnostic location includes **`project`**, the repository
   path of its project root (`.` for the repository root). Paths in that
   subject or location are relative to its project, with `../` for sources
@@ -284,7 +309,7 @@ Context rules cannot downgrade errors.
 | `series-overlap` | configuration-error | A file matches multiple series. |
 | `duplicate-version` | configuration-error | Series entries share a parsed version. |
 | `invalid-version` | configuration-error | A series version does not parse. |
-| `case-collision` | warning | Tracked sibling names differ only in case. |
+| `case-collision` | warning | Tracked sibling names have the same Unicode lowercase spelling and may collide on a case-insensitive filesystem. |
 | `invalid-config` | configuration-error | Config loading failed. |
 | `unknown-context` | configuration-error | The requested context is not declared. |
 | `invalid-context` | configuration-error | A declared context has invalid rules. |

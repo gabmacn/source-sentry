@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::elsewhere::RemoteSites;
 use super::inventory::nearest_lockfile;
 use super::{
 	Claim, Diagnostic, DiagnosticKind, Location, LockfileInfo, Mode, Presence,
-	Tombstone,
+	Tombstone, stranded,
 };
 use crate::config::ConfigSet;
-use crate::model::DocumentId;
+use crate::model::{DocumentId, RepoPath};
 use crate::schedule::invalid_rules;
 
 /// Reports double claims, including a remote identity that another project's
@@ -24,18 +25,19 @@ pub(super) fn validate(
 	lockfiles: &[LockfileInfo],
 	claims: &[Claim],
 	tombstones: &[Tombstone],
-	elsewhere: &BTreeMap<DocumentId, BTreeSet<Location>>,
+	elsewhere: &RemoteSites,
+	tracked: &BTreeSet<RepoPath>,
 	configs: &ConfigSet,
 	diagnostics: &mut Vec<Diagnostic>,
 ) {
-	double_claims(claims, elsewhere, diagnostics);
-	shared_remote_identities(claims, tombstones, diagnostics);
+	double_claims(claims, &elsewhere.claims, diagnostics);
+	shared_remote_identities(claims, tombstones, elsewhere, diagnostics);
 	authority(lockfiles, claims, tombstones, diagnostics);
 	for claim in claims {
 		if let DocumentId::Local(path) = &claim.document
 			&& (!configs.owns(path) || !configs.owns(&claim.declared_in))
 		{
-			diagnostics.push(Diagnostic::new(DiagnosticKind::OutsideAuthority, claim.location(), format!("`{path}` is declared outside its project. From the repository root, run `source-sentry track {path} --from lockfile:{} --to lockfile:{}` to move the declaration into its project", crate::model::directory(&claim.declared_in.parent().unwrap_or(crate::model::RepoPath::ROOT)), crate::model::directory(&crate::config::project_of(configs.projects(), path)))).about(claim.document.clone()));
+			diagnostics.push(stranded::declaration(claim, path, tracked, configs));
 		}
 	}
 	for tombstone in tombstones {
@@ -126,11 +128,12 @@ fn double_claims(
 }
 
 /// Reports every remote identity that appears in more than one owner
-/// lockfile with a tombstone in at least one of them. Two live
-/// entries are a double claim instead.
+/// lockfile with a tombstone in at least one of them and a site in this
+/// project. Two live entries are a double claim.
 fn shared_remote_identities(
 	claims: &[Claim],
 	tombstones: &[Tombstone],
+	elsewhere: &RemoteSites,
 	diagnostics: &mut Vec<Diagnostic>,
 ) {
 	let mut lockfiles: BTreeMap<&DocumentId, BTreeSet<Location>> =
@@ -143,38 +146,46 @@ fn shared_remote_identities(
 			.or_default()
 			.insert(tombstone.location_of(tombstone.field.clone()));
 	}
-	for claim in claims {
-		if let Some(locations) = lockfiles.get_mut(&claim.document) {
-			locations.insert(claim.location());
+	for claim in claims.iter().filter(|claim| remote(&claim.document)) {
+		let document = &claim.document;
+		if lockfiles.contains_key(document)
+			|| elsewhere.tombstones.contains_key(document)
+		{
+			lockfiles
+				.entry(document)
+				.or_default()
+				.insert(claim.location());
 		}
 	}
-	for (document, locations) in lockfiles {
-		let files: BTreeSet<String> = locations
-			.iter()
-			.map(|location| location.file.to_string())
+
+	for (document, mut related) in lockfiles {
+		let Some(first) = related.pop_first() else {
+			continue;
+		};
+		for sites in [&elsewhere.claims, &elsewhere.tombstones] {
+			if let Some(sites) = sites.get(document) {
+				related.extend(sites.iter().cloned());
+			}
+		}
+		let files: BTreeSet<_> = std::iter::once(&first)
+			.chain(&related)
+			.map(|location| location.file.as_str())
 			.collect();
 		if files.len() < 2 {
 			continue;
 		}
-		let names: Vec<String> = files.into_iter().collect();
-		let mut locations = locations.into_iter();
-		let Some(first) = locations.next() else {
-			continue;
-		};
+		let names: Vec<_> = files.into_iter().collect();
+		let message = format!(
+			"`{document}` appears in {} owner lockfiles ({}), but a remote \
+			 identity may appear in only one. Keep its entry and its \
+			 tombstones in a single owner lockfile",
+			names.len(),
+			names.join(", ")
+		);
 		diagnostics.push(
-			Diagnostic::new(
-				DiagnosticKind::RetiredInAnotherLockfile,
-				first,
-				format!(
-					"`{document}` appears in {} owner lockfiles ({}), but a remote \
-					 identity may appear in only one. Keep its entry and its \
-					 tombstones in a single owner lockfile",
-					names.len(),
-					names.join(", ")
-				),
-			)
-			.with_related(locations.collect())
-			.about(document.clone()),
+			Diagnostic::new(DiagnosticKind::RetiredInAnotherLockfile, first, message)
+				.with_related(related.into_iter().collect())
+				.about(document.clone()),
 		);
 	}
 }

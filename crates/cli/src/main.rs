@@ -16,33 +16,40 @@ mod quote;
 mod workspace;
 
 use std::io::{self, IsTerminal as _};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::CommandFactory as _;
-
-use crate::cli::Cli;
+use crate::cli::{Cli, ColorWhen, Command};
+use crate::exit::Failure;
 use crate::output::Printer;
 
 fn main() -> ExitCode {
-	let cli = match parse() {
-		Ok(cli) => cli,
-		Err(error) => {
-			// Help and the version go to standard output and exit 0; every
-			// other parse error is invalid usage, which exits 64 rather than
-			// clap's 2, because 2 means a failure.
+	let code = match parse() {
+		Ok(cli) => {
+			let no_color =
+				std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+			output::set_color(command_color(&cli, no_color));
+			let result = change_directory(&cli.directory.paths)
+				.and_then(|()| commands::run(&cli, Printer::new(cli.quiet)));
+			if let Err(failure) = &result {
+				output::error(&failure.message);
+			}
+			result.unwrap_or_else(|failure| failure.code)
+		}
+		Err(error) if error.use_stderr() => {
+			// Clap uses exit 2 for invalid usage. Here it means a failure.
 			let _ = error.print();
-			return ExitCode::from(if error.use_stderr() { exit::USAGE } else { 0 });
+			return ExitCode::from(exit::USAGE);
+		}
+		Err(message) => {
+			// Help and version are requested output, so a failed write
+			// overrides the success code just as it does for commands.
+			if let Err(error) = message.print() {
+				output::keep_failure(error);
+			}
+			exit::SUCCESS
 		}
 	};
-	output::set_color(cli.color);
-	let printer = Printer::new(cli.quiet);
-	let result = commands::run(&cli, printer);
-	if let Err(failure) = &result {
-		output::error(&failure.message);
-	}
-	// Output that could not be written ends the command with exit 4, in
-	// place of the command's own exit code.
-	let code = result.unwrap_or_else(|failure| failure.code);
 	match output::finish(code) {
 		Ok(code) => ExitCode::from(code),
 		Err(failure) => {
@@ -52,22 +59,62 @@ fn main() -> ExitCode {
 	}
 }
 
+/// Changes directory once per option, using the operating system's path
+/// resolution as Git does. This runs before dispatch in the CLI process.
+fn change_directory(paths: &[PathBuf]) -> Result<(), Failure> {
+	for path in paths {
+		std::env::set_current_dir(path).map_err(|error| {
+			let reason =
+				if error.kind() == io::ErrorKind::NotADirectory || path.is_file() {
+					"it is not a directory".to_owned()
+				} else {
+					error.to_string()
+				};
+			Failure::new(
+				exit::OPERATIONAL,
+				format!("cannot change to `{}`: {reason}", path.display()),
+			)
+		})?;
+	}
+	Ok(())
+}
+
+/// Review uses line mode without colour when `NO_COLOR` is set, even if the
+/// general output colour option would otherwise override it.
+fn command_color(cli: &Cli, no_color: bool) -> ColorWhen {
+	if no_color && matches!(cli.command, Command::Review(_)) {
+		ColorWhen::Never
+	} else {
+		cli.color
+	}
+}
+
 /// Parses the command line, without exiting.
 fn parse() -> Result<Cli, clap::Error> {
+	let plain = colour_refused();
+
 	// On a terminal the top-level help opens with the mark, shaded where the
 	// terminal shows 24-bit colour; redirected help stays plain text for
 	// pagers and scripts.
 	let mark = io::stdout()
 		.is_terminal()
-		.then(|| mark::dressed(!colour_refused() && output::full_colour()));
-	let matches = command(mark.as_deref()).try_get_matches()?;
+		.then(|| mark::dressed(!plain && output::full_colour()));
+	let mut command = command(mark.as_deref());
+	if plain {
+		command = command.color(clap::ColorChoice::Never);
+	}
+
+	let matches = command.try_get_matches()?;
 	Cli::from_matches(&matches)
 }
 
-/// Whether the command line turns colour off. Help is printed before any
-/// option takes effect, so the mark's colour looks for this one itself.
+/// Whether the command line turns colour off before an end-of-options marker.
+/// Help and usage errors can be rendered before parsing returns any options.
 fn colour_refused() -> bool {
-	let arguments: Vec<_> = std::env::args_os().collect();
+	let arguments: Vec<_> = std::env::args_os()
+		.skip(1)
+		.take_while(|argument| argument != "--")
+		.collect();
 	arguments.iter().any(|argument| argument == "--color=never")
 		|| arguments
 			.windows(2)
@@ -77,7 +124,7 @@ fn colour_refused() -> bool {
 /// The command line's definition, with the mark that opens its top-level
 /// help, if any.
 fn command(mark: Option<&str>) -> clap::Command {
-	let command = Cli::command();
+	let command = Cli::definition();
 	match mark {
 		Some(mark) => command.before_help(mark.to_owned()),
 		None => command,
@@ -86,7 +133,21 @@ fn command(mark: Option<&str>) -> clap::Command {
 
 #[cfg(test)]
 mod tests {
-	use super::{command, mark};
+	use super::{Cli, ColorWhen, command, command_color, mark};
+
+	#[test]
+	fn no_color_disables_forced_colour_in_review() {
+		let parse = |name| {
+			let matches = command(None)
+				.try_get_matches_from(["source-sentry", "--color", "always", name])
+				.unwrap();
+			Cli::from_matches(&matches).unwrap()
+		};
+		let review = parse("review");
+		assert_eq!(command_color(&review, true), ColorWhen::Never);
+		assert_eq!(command_color(&review, false), ColorWhen::Always);
+		assert_eq!(command_color(&parse("check"), true), ColorWhen::Always);
+	}
 
 	/// The mark opens the top-level help with its indentation intact, and is
 	/// left out when the help is redirected.

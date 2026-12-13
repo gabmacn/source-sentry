@@ -36,47 +36,41 @@ pub(crate) struct Workspace {
 	/// paths start there, and displayed paths are relative to it, as git
 	/// takes them.
 	current: PathBuf,
-	/// `-C` as given, which commands printed for copying repeat.
-	repo_argument: Option<PathBuf>,
+	/// The written `-C` options, repeated in order in suggested commands.
+	repo_arguments: Vec<PathBuf>,
 }
 
 impl Workspace {
-	/// Opens the repository at `repo`, or the one containing the current
-	/// directory, searching upward as git does.
+	/// Opens the repository from the CLI's effective directory, searching
+	/// upward as git does. Keeps the directory options for suggestions.
 	///
 	/// # Errors
 	///
 	/// Exit 4 when no repository is found, it is bare, a directory cannot be
-	/// resolved, or `repo` is not a directory.
+	/// resolved, or the repository cannot be read.
+	pub(crate) fn open_current(
+		repo_arguments: &[PathBuf],
+	) -> Result<Self, Failure> {
+		Self::open_at(&current_directory()?, repo_arguments)
+	}
+
+	/// Opens a test workspace without changing the test process's directory.
+	#[cfg(test)]
 	pub(crate) fn open(repo: Option<&Path>) -> Result<Self, Failure> {
-		// The current directory is joined and opened as given: a verbatim
-		// `\\?\` path, which canonicalizing produces on Windows, keeps `..`
-		// literally.
-		let working = std::env::current_dir().map_err(|error| {
-			io_failure("cannot read the current directory", &error)
-		})?;
-		let working = repo.map_or(working.clone(), |path| working.join(path));
-		let resolved = working.canonicalize().map_err(|error| {
-			io_failure("cannot resolve the current directory", &error)
-		})?;
-		// `-C` names the directory to start in, as in git, which refuses
-		// any other kind of file.
-		if let Some(path) = repo
-			&& !resolved.is_dir()
-		{
-			return Err(Failure::new(
-				crate::exit::OPERATIONAL,
-				format!(
-					"cannot change to `{}`: it is not a directory",
-					path.display()
-				),
-			));
-		}
-		let start = working.clone();
+		let Some(path) = repo else {
+			return Self::open_current(&[]);
+		};
+		Self::open_at(&current_directory()?.join(path), &[path.to_path_buf()])
+	}
+
+	fn open_at(
+		start: &Path,
+		repo_arguments: &[PathBuf],
+	) -> Result<Self, Failure> {
 		// Git finds the repository, from the start directory and git's
 		// environment, so that the commands printed for the user's shell
 		// reach the same one.
-		let repository = GitRepository::open_from_env(&start)
+		let repository = GitRepository::open_from_env(start)
 			.map_err(|error| Failure::backend(&error))?;
 		let root_shown = repository
 			.work_dir()
@@ -112,7 +106,7 @@ impl Workspace {
 			root,
 			root_shown,
 			current,
-			repo_argument: repo.map(Path::to_path_buf),
+			repo_arguments: repo_arguments.to_vec(),
 		})
 	}
 
@@ -182,11 +176,21 @@ impl Workspace {
 		start: &Path,
 		argument: &Path,
 	) -> Result<RepoPath, Failure> {
+		let project = project_of(&self.projects, &self.scope);
+		self.source_path_in(start, argument, &project)
+	}
+
+	/// Resolves a source spelling using the project of the snapshot being planned.
+	fn source_path_in(
+		&self,
+		start: &Path,
+		argument: &Path,
+		project: &RepoPath,
+	) -> Result<RepoPath, Failure> {
 		let written = argument.to_string_lossy();
 		let absolute = if written.starts_with('/') || written.starts_with(":/") {
-			let project = project_of(&self.projects, &self.scope);
 			let path = source_sentry_core::model::resolve_project_source(
-				&project, None, &written,
+				project, None, &written,
 			)
 			.map_err(|error| Failure::usage(error.to_string()))?;
 			self.root_shown.join(path.as_str())
@@ -256,9 +260,9 @@ impl Workspace {
 		file
 	}
 
-	/// `-C` as given, if it was.
-	pub(crate) fn repo_argument(&self) -> Option<&Path> {
-		self.repo_argument.as_deref()
+	/// The `-C` options in their written order.
+	pub(crate) fn repo_arguments(&self) -> &[PathBuf] {
+		&self.repo_arguments
 	}
 
 	/// A git command for a hint, to be pasted into the shell the user
@@ -272,10 +276,20 @@ impl Workspace {
 		paths: &[&RepoPath],
 	) -> String {
 		git_command_line(
-			self.repo_argument(),
+			self.repo_arguments(),
 			arguments,
 			paths.iter().map(|path| self.display_path(path)),
 		)
+	}
+
+	/// The command that stages the normalized bytes of just `path`.
+	pub(crate) fn git_renormalize(&self, path: &RepoPath) -> String {
+		self.git_command(&["--literal-pathspecs", "add", "--renormalize"], &[path])
+	}
+
+	/// The command that stages the resolution of the conflict at `path`.
+	pub(crate) fn git_stage_resolution(&self, path: &RepoPath) -> String {
+		self.git_command(&["--literal-pathspecs", "add"], &[path])
 	}
 
 	/// A local document as a Source Sentry command argument, displayed from
@@ -294,20 +308,19 @@ impl Workspace {
 		}
 	}
 
-	/// The command prefix for a hint, including the repository argument.
+	/// The command prefix for a hint, including the directory options.
 	pub(crate) fn command_prefix(&self) -> String {
-		self.repo_argument().map_or_else(
-			|| source_sentry_core::SLUG.to_owned(),
-			|repo| {
-				let argument = repo.display().to_string();
-				let separator = if argument.starts_with('-') { "=" } else { " " };
-				format!(
-					"{} -C{separator}{}",
-					source_sentry_core::SLUG,
-					crate::quote::shell_word(&argument)
-				)
-			},
-		)
+		let mut prefix = source_sentry_core::SLUG.to_owned();
+		for repo in self.repo_arguments() {
+			let argument = repo.display().to_string();
+			let separator = if argument.starts_with('-') { "=" } else { " " };
+			let _ = write!(
+				prefix,
+				" -C{separator}{}",
+				crate::quote::shell_word(&argument)
+			);
+		}
+		prefix
 	}
 }
 
@@ -365,16 +378,16 @@ fn relative_path(
 	}
 }
 
-/// A git command for a hint: `git`, then `-C` and `repo_argument` when
+/// A git command for a hint: `git`, then the `-C` options when
 /// given, then `arguments`, then `--` and the displayed `paths`, each word
 /// quoted for the shell.
 fn git_command_line(
-	repo_argument: Option<&Path>,
+	repo_arguments: &[PathBuf],
 	arguments: &[&str],
 	paths: impl Iterator<Item = String>,
 ) -> String {
 	let mut words = vec!["git".to_owned()];
-	if let Some(repo) = repo_argument {
+	for repo in repo_arguments {
 		words.push("-C".to_owned());
 		words.push(repo.display().to_string());
 	}
@@ -419,6 +432,12 @@ fn repository_relative(path: &Path, root: &Path) -> Option<PathBuf> {
 		}
 	}
 	None
+}
+
+/// The process's current directory, as the operating system reports it.
+fn current_directory() -> Result<PathBuf, Failure> {
+	std::env::current_dir()
+		.map_err(|error| io_failure("cannot read the current directory", &error))
 }
 
 /// An I/O failure while resolving directories: exit 4.

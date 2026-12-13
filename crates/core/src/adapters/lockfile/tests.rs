@@ -28,6 +28,35 @@ fn parse_local(text: &str) -> Result<LocalLockfile, LockfileError> {
 	LocalLockfile::parse(&docs(), text.as_bytes())
 }
 
+#[test]
+fn both_lockfile_readers_keep_json_scalar_types() {
+	for (owners, grace, syntax_error) in [
+		("[!!str 123]", "2", true),
+		("[123]", "2", false),
+		("[\"123\"]", "\"2\"", false),
+	] {
+		for (key, parse) in [
+			(
+				"a.md",
+				(|text| parse_local(text).map(drop)) as fn(&str) -> _,
+			),
+			("abstract:a", |text: &str| {
+				RemoteLockfile::parse(text.as_bytes()).map(drop)
+			}),
+		] {
+			let text = format!(
+				r#"{{"schema": 1, "documents": {{"{key}": {{"owners": {owners}, "schedule": {{"grace": {grace}}}}}}}}}"#
+			);
+			let error = parse(&text).unwrap_err();
+			assert_eq!(
+				matches!(error, LockfileError::Syntax { .. }),
+				syntax_error,
+				"{error:?}"
+			);
+		}
+	}
+}
+
 fn parse_remote(text: &str) -> Result<RemoteLockfile, LockfileError> {
 	RemoteLockfile::parse(text.as_bytes())
 }
@@ -323,6 +352,21 @@ fn only_schema_1_is_read() {
 }
 
 #[test]
+fn the_schema_is_diagnosed_before_the_current_formats_object_shapes() {
+	for (text, found) in [
+		(r#"{"documents":{},"retired":{},"schema":[]}"#, "[]"),
+		(r#"{"documents":[],"retired":{},"schema":2}"#, "2"),
+	] {
+		assert_eq!(
+			parse_local(text),
+			Err(LockfileError::UnsupportedSchema {
+				found: found.to_owned()
+			})
+		);
+	}
+}
+
+#[test]
 fn syntax_errors_carry_a_position() {
 	assert!(matches!(
 		parse_local("{\"documents\": {},\n \"retired\": {}, \"schema\": 1,}"),
@@ -408,6 +452,13 @@ fn arrays_cannot_stand_in_for_objects() {
 			"documents[\"a.md\"].sources[0]",
 		),
 		(one_tombstone("a.md", "[]"), "retired[\"a.md\"][0]"),
+		(
+			one_document(
+				"a.md",
+				r#"{"schedule":{"cadence":["2026-01-01","FREQ=DAILY"]}}"#,
+			),
+			r#"documents["a.md"].schedule.cadence"#,
+		),
 	] {
 		let (at, _, message) = invalid(parse_local(&text));
 		assert_eq!(at, expected_at, "{text}");
@@ -518,6 +569,45 @@ fn local_keys_must_be_canonical() {
 	)));
 	assert_eq!(at, "retired[\"./a.md\"]");
 	assert!(matches!(error, KeyError::NotCanonical { .. }));
+}
+
+#[test]
+fn bare_owner_files_cannot_be_local_document_or_retirement_keys() {
+	for (name, expected) in [
+		(".lock", KeyError::Lockfile),
+		(".yaml", KeyError::EmptyOwnerConfig),
+	] {
+		let key = format!(".source-sentry/remotes/{name}");
+		let retired = format!("{{\"retired\": {REVIEW}}}");
+		for (section, bytes) in [
+			("documents", one_document(&key, "{}")),
+			("retired", one_tombstone(&key, &retired)),
+		] {
+			assert_eq!(
+				key_error(parse_local(&bytes)),
+				(format!("{section}[{key:?}]"), expected.clone())
+			);
+		}
+
+		let mut lockfile = LocalLockfile::new(docs());
+		lockfile
+			.documents
+			.insert(docs().join(&key).unwrap(), Declaration::default());
+		assert_eq!(
+			lockfile.to_bytes(),
+			Err(LockfileError::Key {
+				at: format!("documents[{key:?}]"),
+				error: expected,
+			})
+		);
+
+		for ordinary in [
+			format!("remotes/{name}"),
+			format!(".source-sentry/remotes/sub/{name}"),
+		] {
+			assert!(parse_local(&one_document(&ordinary, "{}")).is_ok());
+		}
+	}
 }
 
 #[test]
@@ -820,6 +910,33 @@ fn remote_documents_cannot_carry_renames() {
 	assert!(lockfile.to_bytes().is_err());
 }
 
+#[test]
+fn tombstone_renames_require_local_canonical_former_paths() {
+	let former =
+		r#"[{"at": "2026-11-07T00:00:00Z", "by": null, "from": "old.md"}]"#;
+	let tombstone = format!(r#"{{"retired": {REVIEW}, "renamed": {former}}}"#);
+	let error =
+		declaration_error(parse_local(&one_tombstone("a.md", &tombstone)));
+	assert!(matches!(
+		error,
+		DeclarationError::InvalidRename { at, .. }
+			if at == r#"retired["a.md"][0].renamed[0].from"#
+	));
+
+	for chain in ["[]", &former.replace("old.md", "/docs/old.md")] {
+		let tombstone = format!(r#"{{"retired": {REVIEW}, "renamed": {chain}}}"#);
+		let error = declaration_error(parse_remote(&one_tombstone(
+			"abstract:video",
+			&tombstone,
+		)));
+		assert!(matches!(
+			error,
+			DeclarationError::NotAllowed { at, .. }
+				if at == r#"retired["abstract:video"][0].renamed"#
+		));
+	}
+}
+
 // Writing.
 
 #[test]
@@ -881,6 +998,7 @@ fn writing_refuses_what_parsing_would_reject() {
 				oid: OID.parse().unwrap(),
 			}),
 			completed: None,
+			renamed: None,
 		}],
 	);
 	assert!(matches!(
@@ -970,6 +1088,7 @@ fn invalid_tombstone_lists_have_a_field_and_line() {
 fn writing_rejects_empty_and_out_of_order_tombstone_lists() {
 	let first = Retired {
 		completed: None,
+		renamed: None,
 		retired: review("2026-11-07T00:00:00Z", None),
 		seal: None,
 	};

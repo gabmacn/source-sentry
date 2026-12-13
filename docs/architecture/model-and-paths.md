@@ -58,7 +58,7 @@ Relative paths may climb outside their project via `..`, because citing a source
 When a document moves or is renamed, relative source spellings must be re-expressed from `from` to `to` while preserving rooted forms:
 
 - `rebase_path(declared, from, to)` leaves `/` and `:/` spellings untouched, resolves relative paths against `from`, and expresses them relative to `to`. `protect_relative` prepends `./` whenever the first relative component resembles a Windows drive prefix (`<ASCII-letter>:`) so the rebased spelling remains valid.
-- `rebase_pattern(declared, from, to)` leaves `/` and `:/` spellings untouched, validates characters and glob syntax (`globset::GlobBuilder` with `literal_separator(true)` and `backslash_escape(false)`), splits at the first component containing glob metacharacters (`* ? [ ] { }`), and rejects `..` after any wildcard (`RebaseError::ParentAfterWildcard`). Only the literal prefix is rebased; if re-expressing that prefix would introduce a directory name containing glob metacharacters into the pattern string, rebasing refuses with `RebaseError::PatternDirectory`.
+- `rebase_pattern(declared, from, to)` leaves `/` and `:/` spellings untouched and splits relative patterns at the first component containing glob metacharacters (`* ? [ ] { }`). It validates paths and glob syntax and uses the declaration compiler to resolve parents in brace alternatives from `from` and to reject an alternative that omits the entire body. If re-expressing the prefix would introduce a directory name containing glob metacharacters, rebasing refuses with `RebaseError::PatternDirectory`.
 
 > **Why rebasing refuses `PatternDirectory` and `ParentAfterWildcard`.** Emitting a literal directory name containing `[` or `*` into a glob string would silently change what the pattern matches. Refusing preserves exact match semantics; moving within the same directory or climbing past the directory via `..` avoids spelling it and succeeds.
 
@@ -82,14 +82,14 @@ The declaration and lockfile wire types use kebab-case keys and reject unknown f
 
 Key structural invariants:
 
-- **Unified `Declaration`:** Both frontmatter declarations and lockfile entries deserialize into `Declaration`. Format-specific rules (such as forbidding `seal` in frontmatter, restricting `url` to remotes, or forbidding `renamed`/`seal`/`completed` in remote lockfiles) are enforced by `adapters` rather than duplicating the struct.
+- **Unified `Declaration`:** Both frontmatter declarations and lockfile entries deserialize into `Declaration`. Format-specific rules (such as forbidding `seal` in frontmatter, restricting `url` to remotes, or forbidding non-empty `renamed` lists, `seal` and `completed` in remote lockfiles) are enforced by `adapters` rather than duplicating the struct.
 - **Mandatory `by` keys:** `Review`, `Rename`, and `Seal` deserialize `by: Option<String>` with `#[serde(deserialize_with = "required")]`. An omitted `by` key is a parse error; unknown reviewers must be written explicitly as `by: null`.
 - **Second-precision timestamps:** `Review::new` truncates `at: Timestamp` to whole seconds via `whole_second` using `RoundMode::Floor` (handling pre-1970 timestamps accurately).
 - **Three-state `CadenceSetting`:** Distinguishes omitted (`#[default] Inherit`, skipped on serialize), explicit `null` (`Remove`, clearing an inherited cadence or reread schedule), and `Set(Cadence)`.
   > **Why a three-state enum instead of `Option<Cadence>`.** A plain `Option` cannot distinguish "not specified here, inherit from parent config" from "explicitly clear the inherited schedule with `null`".
 - **Strict date-only `dtstart` (`parse_date`):** Accepts strictly 10-byte `YYYY-MM-DD`, rejecting time-of-day, time zones, signs, compact `YYYYMMDD`, and >4-digit years so the file format never drifts with parser leniency.
 - **Untagged `SourceDecl`:** `Path(PathSource)` and `Pattern(PatternSource)` rely on disjoint required keys (`path` and `pattern`) combined with `deny_unknown_fields`. A `PathSource` carries an `Option<Attestation>` that holds the OID and review together. The file format writes those as sibling `oid` and `reviewed` keys. `PatternSource::reviewed` is tracked independently of `members` so removing the last matching file can still be attested without rewriting whole-document `Declaration::reviewed`.
-- **`Lockfile` raw keys:** `Lockfile { documents: BTreeMap<String, Declaration>, retired: BTreeMap<String, Vec<Retired>>, schema: u32 }` keeps keys as raw strings (lockfile-relative paths for local lockfiles, identity strings for remote lockfiles) for `adapters` to parse and validate in context. `Retired` tombstones preserve both `seal` and `completed` (retaining living-series cadence credit after retirement).
+- **`Lockfile` raw keys:** `Lockfile { documents: BTreeMap<String, Declaration>, retired: BTreeMap<String, Vec<Retired>>, schema: u32 }` keeps keys as raw strings (lockfile-relative paths for local lockfiles, identity strings for remote lockfiles) for `adapters` to parse and validate in context. Local `Retired` tombstones preserve `seal`, `completed`, and any `renamed` list.
 
 ### Policy vocabulary and series (`rules.rs`, `series.rs`)
 
@@ -101,7 +101,7 @@ Key structural invariants:
 
 ## Interactions with other modules
 
-`model` depends only on `std`, `serde`, `jiff`, `globset`, `thiserror`, and the root constants in `crates/core/src/lib.rs`:
+The dependencies of `model` are `std`, `serde`, `jiff`, `globset`, `regex`, `thiserror`, and the root constants in `crates/core/src/lib.rs`.
 
 - `ports` re-exports `RepoPath`, `ObjectId`, `CommitId`, and `HashAlgorithm` so `source-sentry-git` and `source-sentry` share exact canonical types.
 - `adapters` deserializes frontmatter and lockfiles into `Declaration` / `Lockfile` and enforces cross-field and placement invariants.

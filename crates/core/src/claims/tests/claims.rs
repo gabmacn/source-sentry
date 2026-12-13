@@ -140,7 +140,7 @@ fn only_direct_children_of_the_remotes_folder_are_owner_lockfiles() {
 	let remote = lockfile(&[("abstract:video", "{}")], &[]);
 	let inventory = inventory(&[
 		(".source-sentry/remotes/team/legal.lock", &remote),
-		(".source-sentry/remotes/.lock", &remote),
+		(".source-sentry/remotes/team/.lock", &remote),
 		(".source-sentry/legal.lock", &remote),
 	]);
 	assert_clean(&inventory);
@@ -486,6 +486,42 @@ fn a_remote_identity_retired_in_another_owner_lockfile_is_an_error() {
 		Some(r#"retired["abstract:video"][0]"#)
 	);
 	assert_eq!(inventory.tombstones.len(), 2);
+}
+
+#[test]
+fn a_remote_retirement_conflict_is_reported_in_each_project() {
+	let root_lock = ".source-sentry/remotes/legal.lock";
+	let app_lock = "app/.source-sentry/remotes/team.lock";
+	let live = r#"documents["abstract:video"]"#;
+	let retired = r#"retired["abstract:video"][0]"#;
+	for (root, field) in [
+		(lockfile(&[("abstract:video", "{}")], &[]), live),
+		(lockfile(&[], &[("abstract:video", &tombstone())]), retired),
+	] {
+		let files = [
+			(root_lock, root.as_str()),
+			("app/.source-sentry/source-sentry.yaml", "version: 1\n"),
+			("lib/.source-sentry/source-sentry.yaml", "version: 1\n"),
+			(
+				app_lock,
+				&lockfile(&[], &[("abstract:video", &tombstone())]),
+			),
+		];
+		for (start, own, own_field, other, other_field) in [
+			("", root_lock, field, app_lock, retired),
+			("app", app_lock, retired, root_lock, field),
+		] {
+			let inventory = project_inventory(&files, start);
+			let diagnostic =
+				only(&inventory, DiagnosticKind::RetiredInAnotherLockfile);
+			assert_eq!(diagnostic.location.file, path(own));
+			assert_eq!(diagnostic.location.field.as_deref(), Some(own_field));
+			assert_eq!(diagnostic.related.len(), 1);
+			assert_eq!(diagnostic.related[0].file, path(other));
+			assert_eq!(diagnostic.related[0].field.as_deref(), Some(other_field));
+		}
+		assert_clean(&project_inventory(&files, "lib"));
+	}
 }
 
 /// Several tombstones alongside a live identity are valid in one owner,
@@ -874,6 +910,30 @@ fn paths_that_differ_only_in_case_are_a_warning() {
 		]
 	);
 	assert!(!inventory.has_errors());
+}
+
+#[test]
+fn unicode_case_warnings_describe_a_possible_collision() {
+	let kelvin = "\u{212a}.md";
+	let inventory = inventory(&[("K.md", "k"), (kelvin, "kelvin")]);
+	let [warning] = inventory.diagnostics.as_slice() else {
+		panic!("expected one warning: {:?}", inventory.diagnostics);
+	};
+	assert_eq!(warning.kind, DiagnosticKind::CaseCollision);
+	assert_eq!(warning.location.file, path("K.md"));
+	assert_eq!(warning.related[0].file, path(kelvin));
+	assert!(
+		warning.message.contains("same Unicode lowercase spelling"),
+		"{}",
+		warning.message
+	);
+	assert!(
+		warning
+			.message
+			.contains("may collide on a case-insensitive filesystem"),
+		"{}",
+		warning.message
+	);
 }
 
 /// The lookups keep their own copy of the key, so the key may be a

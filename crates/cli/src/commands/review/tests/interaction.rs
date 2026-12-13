@@ -7,6 +7,66 @@ use std::fmt::Write as _;
 use super::super::opening::Opening;
 use super::super::{Answer, session, state::State};
 use super::support::{Repo, Script, Step, local};
+use crate::commands::apply::tests::save_before_commit_check;
+use crate::exit;
+
+#[test]
+fn line_review_reasks_about_an_edited_document_unless_forced() {
+	for force in [false, true] {
+		let repo = Repo::new(json!({"docs/a.md": {}}));
+		let mut args = repo.args(&[]);
+		args.plain = true;
+		args.force = force;
+		let mut script = Script::new(
+			&repo,
+			[
+				Step::Change(
+					"docs/a.md",
+					"# Revised guide\n".to_owned(),
+					Answer::Reread,
+				),
+				Step::Answer(Some(Answer::Quit)),
+			],
+		);
+
+		session::run(&repo.workspace(), &args, &mut script).unwrap();
+
+		assert_eq!(script.shown.len(), if force { 1 } else { 2 });
+		assert_eq!(!repo.entry("docs/a.md")["reviewed"].is_null(), force);
+		let notice = script
+			.messages
+			.iter()
+			.find(|text| text.contains("changed after the question was asked"))
+			.unwrap();
+		assert!(notice.contains("--force"), "{notice}");
+		assert_eq!(notice.contains("Recording anyway"), force, "{notice}");
+	}
+}
+
+#[test]
+fn forced_on_file_reread_restages_after_a_body_edit() {
+	let repo = Repo::new(json!({}));
+	repo.write("docs/a.md", "---\nsource-sentry: {}\n---\n# Guide\n");
+	repo.commit();
+	let mut args = repo.args(&["docs/a.md"]);
+	args.plain = true;
+	args.force = true;
+	let mut script = Script::answers(&repo, &[Answer::Reread]);
+	let path = repo.directory.path().join("docs/a.md");
+	save_before_commit_check(move || {
+		std::fs::write(path, "---\nsource-sentry: {}\n---\n# Saved guide\n")
+			.unwrap();
+	});
+
+	session::run(&repo.workspace(), &args, &mut script).unwrap();
+
+	let document = repo.read("docs/a.md");
+	assert!(document.contains("reviewed:"), "{document}");
+	assert!(document.ends_with("# Saved guide\n"), "{document}");
+	assert_eq!(script.shown, [local("docs/a.md")]);
+	assert!(script.messages[0].contains("Recording anyway because of `--force`"));
+	assert_eq!(script.messages[1], "Recorded docs/a.md (reread).");
+}
 
 /// Every advertised answer works, Enter leaves a document, and `s` is absent.
 #[test]
@@ -242,6 +302,223 @@ fn changed_sources_refuse_yes_and_are_shown_again() {
 	assert!(script.summary().contains("Recorded 1 review"));
 }
 
+#[test]
+fn a_reread_added_at_the_prompt_is_preserved() {
+	let repo = Repo::new(json!({"docs/a.md": {}}));
+	let external = json!({
+		"schema": 1, "retired": {},
+		"documents": {"docs/a.md": {
+			"reviewed": {"at": "2026-11-01T10:00:00Z", "by": "External Editor"}
+		}}
+	})
+	.to_string();
+	let mut script = Script::new(
+		&repo,
+		[Step::Change(
+			"source-sentry.lock",
+			external.clone(),
+			Answer::Yes,
+		)],
+	);
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.shown, [local("docs/a.md")]);
+	assert!(script.messages[0].contains("was not recorded"));
+	assert!(script.summary().contains("Recorded 0 reviews"));
+	assert_eq!(repo.read("source-sentry.lock"), external);
+}
+
+#[test]
+fn a_source_review_edited_at_the_prompt_is_preserved_at_the_same_oid() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+	repo.attest("docs/a.md");
+	repo.commit();
+	repo.write("src/a.rs", "new a\n");
+	let mut lock: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	lock["documents"]["docs/a.md"]["sources"][0]["reviewed"] =
+		json!({"at": "2026-11-01T10:00:00Z", "by": "External Editor"});
+	let external = lock.to_string();
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Change("source-sentry.lock", external.clone(), Answer::Yes),
+			Step::Answer(Some(Answer::Quit)),
+		],
+	);
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/a.md")]);
+	assert_eq!(
+		script.comparisons[0].expectations,
+		script.comparisons[1].expectations
+	);
+	assert!(script.messages[0].contains("was not recorded"));
+	assert_eq!(repo.read("source-sentry.lock"), external);
+}
+
+#[test]
+fn a_review_can_record_after_an_unrelated_lockfile_entry_changes() {
+	let repo = Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}}));
+	let reviewed = json!({"at": "2026-11-01T10:00:00Z", "by": "External Editor"});
+	let external = json!({
+		"schema": 1, "retired": {},
+		"documents": {"docs/a.md": {}, "docs/b.md": {"reviewed": reviewed}}
+	})
+	.to_string();
+	let mut script = Script::new(
+		&repo,
+		[Step::Change("source-sentry.lock", external, Answer::Yes)],
+	);
+	repo.run(&["docs/a.md"], &mut script).unwrap();
+
+	assert!(script.summary().contains("Recorded 1 review"));
+	assert_eq!(repo.entry("docs/b.md")["reviewed"], reviewed);
+}
+
+#[test]
+fn a_save_to_the_same_lockfile_after_staging_leaves_the_question_open() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {}
+	}));
+	let root = repo.directory.path();
+	let index = root.join(".git/index");
+	let before_index = std::fs::read(&index).unwrap();
+	let lock = root.join("source-sentry.lock");
+	let mut external: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	external["documents"]["docs/b.md"]["reviewed"] =
+		json!({"at": "2026-11-01T10:00:00Z", "by": "External reviewer"});
+	let saved = serde_json::to_string_pretty(&external).unwrap();
+	let replacement = saved.clone();
+	save_before_commit_check(move || std::fs::write(lock, replacement).unwrap());
+
+	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Quit]);
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/a.md")]);
+	assert!(script.messages.iter().any(|message| {
+		message.contains("This review of docs/a.md was not recorded.")
+	}));
+	assert_eq!(repo.read("source-sentry.lock"), saved);
+	assert_eq!(std::fs::read(index).unwrap(), before_index);
+	assert!(std::fs::read_dir(root).unwrap().all(|entry| {
+		!entry
+			.unwrap()
+			.file_name()
+			.to_string_lossy()
+			.ends_with(".source-sentry.tmp")
+	}));
+}
+
+#[test]
+fn a_claim_removed_at_the_prompt_leaves_the_queue() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {}
+	}));
+	let external = json!({
+		"schema": 1, "retired": {}, "documents": {"docs/b.md": {}}
+	})
+	.to_string();
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Change("source-sentry.lock", external, Answer::Yes),
+			Step::Answer(Some(Answer::Yes)),
+		],
+	);
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/b.md")]);
+	assert!(
+		script.messages[0].contains("This review of docs/a.md was not recorded.")
+	);
+	assert!(repo.entry("docs/a.md").is_null());
+	assert_eq!(repo.entry("docs/b.md")["reviewed"]["by"], "Test Reviewer");
+}
+
+#[test]
+fn an_answer_after_a_file_disappears_reports_the_refresh_error() {
+	for (path, diagnostic) in [
+		("src/a.rs", "missing-source"),
+		("docs/a.md", "missing-document"),
+	] {
+		let repo =
+			Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+		let original = repo.read("source-sentry.lock");
+		let mut script = Script::new(&repo, [Step::Move(path, "saved")]);
+
+		let failure = repo.run(&[], &mut script).unwrap_err();
+
+		assert_eq!(script.shown, [local("docs/a.md")]);
+		assert_eq!(failure.code, exit::CONFIGURATION);
+		assert!(failure.message.starts_with(
+			"This review of docs/a.md was not recorded.\ncannot review this working tree:"
+		), "{}", failure.message);
+		assert!(failure.message.contains(diagnostic), "{}", failure.message);
+		assert_eq!(repo.read("source-sentry.lock"), original);
+	}
+}
+
+#[test]
+fn an_answer_after_the_config_becomes_invalid_reports_the_refusal() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+	let original = repo.read("source-sentry.lock");
+	let mut script = Script::new(
+		&repo,
+		[Step::Change(
+			".source-sentry/source-sentry.yaml",
+			"version: wrong\n".to_owned(),
+			Answer::Yes,
+		)],
+	);
+
+	let failure = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(script.shown, [local("docs/a.md")]);
+	assert_eq!(failure.code, exit::CONFIGURATION);
+	assert!(
+		failure.message.starts_with(
+			"This review of docs/a.md was not recorded.\nthe configs are invalid:"
+		),
+		"{}",
+		failure.message
+	);
+	assert!(failure.message.contains("`wrong` is not a whole number"));
+	assert_eq!(repo.read("source-sentry.lock"), original);
+}
+
+#[test]
+fn a_refused_stale_answer_is_reported_when_refresh_fails() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+	let original = repo.read("source-sentry.lock");
+	let config = repo
+		.directory
+		.path()
+		.join(".source-sentry/source-sentry.yaml");
+	save_before_commit_check(move || {
+		std::fs::write(config, "version: wrong\n").unwrap();
+	});
+	let mut script = Script::answers(&repo, &[Answer::Yes]);
+	let failure = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(failure.code, exit::CONFIGURATION);
+	assert!(
+		failure
+			.message
+			.starts_with("This review of docs/a.md was not recorded.\n"),
+		"{}",
+		failure.message
+	);
+	assert!(failure.message.contains("`wrong` is not a whole number"));
+	assert_eq!(repo.read("source-sentry.lock"), original);
+}
+
 /// Changes to pattern membership receive the same exact-expectation check.
 #[test]
 fn a_new_pattern_member_refuses_the_displayed_comparison() {
@@ -349,4 +626,117 @@ fn overdue_documents_are_queued_and_reviewed() {
 		assert_eq!(script.shown, [local("docs/a.md")]);
 		assert!(script.summary().contains("0 documents still need review"));
 	}
+}
+
+/// Losing the last member invalidates the displayed expectation before an
+/// empty new pattern can be refused on its own terms.
+#[test]
+fn losing_the_last_member_of_a_new_pattern_redisplays_it() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"pattern": "/src/a*.rs"}]}}));
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Move("src/a.rs", "src/a.saved"),
+			Step::Answer(Some(Answer::Quit)),
+		],
+	);
+	repo.run(&[], &mut script).unwrap();
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/a.md")]);
+	assert_eq!(script.comparisons[1].expectations, []);
+	assert!(script.messages[0].contains("was not recorded"));
+	assert!(repo.entry("docs/a.md")["sources"][0]["members"].is_null());
+}
+
+/// A failed batch names its own successful writes, the failure, and the
+/// documents left alone. Earlier answers belong to the session alone.
+#[test]
+fn a_failed_bulk_write_accounts_for_every_item_in_the_batch() {
+	let repo = Repo::new(json!({
+		"docs/0.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"zz/c.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	repo.write("z/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("z/b.md", "# B\n");
+	repo.write("z/code.rs", "code\n");
+	repo.write("z/source-sentry.lock", r#"{"schema":1,"documents":{"b.md":{"sources":[{"path":"/code.rs"}]}},"retired":{}}"#);
+	repo.commit();
+	let before = repo.read("z/source-sentry.lock");
+	repo.git(&["update-index", "--skip-worktree", "z/source-sentry.lock"]);
+
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::Yes)),
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+		],
+	);
+	let failure = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(failure.code, crate::exit::OPERATIONAL);
+	assert!(
+		failure
+			.message
+			.contains("Recorded in this batch:\n    - docs/a.md\n"),
+		"{}",
+		failure.message
+	);
+	assert!(
+		failure.message.contains(
+			"Failed while reviewing z/b.md: cannot change z/source-sentry.lock"
+		),
+		"{}",
+		failure.message
+	);
+	assert!(failure.message.ends_with("Not attempted: none"));
+	assert!(!failure.message.contains("docs/0.md"));
+	assert_eq!(
+		script.messages,
+		[
+			"Recorded docs/0.md.",
+			"Recorded docs/a.md.",
+			"Recorded zz/c.md."
+		]
+	);
+	assert!(repo.entry("docs/a.md")["sources"][0]["oid"].is_string());
+	assert_eq!(repo.read("z/source-sentry.lock"), before);
+	assert!(repo.entry("zz/c.md")["sources"][0]["oid"].is_string());
+}
+
+/// A failure to reevaluate after a write leaves that review recorded.
+#[test]
+fn a_failed_refresh_after_a_bulk_write_reports_the_review_as_recorded() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+			Step::ChangeAfterReview(
+				".source-sentry/source-sentry.yaml",
+				"version: 999\n".to_owned(),
+			),
+		],
+	);
+	let failure = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(failure.code, crate::exit::CONFIGURATION);
+	assert!(
+		failure
+			.message
+			.contains("Recorded in this batch:\n    - docs/a.md\n")
+	);
+	assert!(
+		failure
+			.message
+			.contains("Failed while reviewing docs/b.md:")
+	);
+	assert!(failure.message.ends_with("Not attempted: none"));
+	assert_eq!(script.messages, ["Recorded docs/a.md."]);
+	assert!(repo.entry("docs/a.md")["sources"][0]["oid"].is_string());
 }

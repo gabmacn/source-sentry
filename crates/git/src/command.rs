@@ -2,6 +2,7 @@
 
 use std::{
 	ffi::OsString,
+	fs::File,
 	io::{self, Write as _},
 	path::{Path, PathBuf},
 	process::{Command, ExitStatus, Stdio},
@@ -73,6 +74,9 @@ pub(crate) struct Git {
 	directory: PathBuf,
 	work_dir: Option<PathBuf>,
 	redirects: Vec<(&'static str, OsString)>,
+	ignore_attribute_source: bool,
+	attribute_file: Option<PathBuf>,
+	filter_config: Option<PathBuf>,
 }
 
 impl Git {
@@ -83,7 +87,35 @@ impl Git {
 			directory: git_dir.to_path_buf(),
 			work_dir: work_dir.map(Path::to_path_buf),
 			redirects: Vec::new(),
+			ignore_attribute_source: false,
+			attribute_file: None,
+			filter_config: None,
 		}
+	}
+
+	/// Binds a conversion probe to its scratch repository and its own
+	/// attributes, even if the caller selected a tree of attributes.
+	pub(crate) fn for_attribute_probe(git_dir: &Path, work_dir: &Path) -> Self {
+		let mut git = Self::new(git_dir, Some(work_dir));
+		git.ignore_attribute_source = true;
+		git
+	}
+
+	/// Keeps the original git directory and configuration, but reads
+	/// in-tree attributes from the scratch checkout. `attribute_file`
+	/// preserves the configured global attribute file across the change.
+	/// `filter_config` disables drivers during hashing in the checkout.
+	pub(crate) fn with_attribute_checkout(
+		&self,
+		checkout: &Path,
+		attribute_file: Option<&Path>,
+		filter_config: PathBuf,
+	) -> Self {
+		let mut git = self.clone();
+		git.work_dir = Some(checkout.to_path_buf());
+		git.attribute_file = attribute_file.map(Path::to_path_buf);
+		git.filter_config = Some(filter_config);
+		git
 	}
 
 	/// Gives every command `variable`, one of the redirecting variables,
@@ -166,12 +198,25 @@ impl Git {
 	/// settings and without its standard streams set.
 	fn command(&self, args: &[&str]) -> Command {
 		let mut command = safe_command();
+		if let Some(file) = &self.attribute_file {
+			let mut setting = OsString::from("core.attributesFile=");
+			setting.push(file);
+			command.arg("-c").arg(setting);
+		}
+		if let Some(file) = &self.filter_config {
+			let mut setting = OsString::from("include.path=");
+			setting.push(file);
+			command.arg("-c").arg(setting);
+		}
 		command.args(args).env("GIT_DIR", &self.directory);
 		for variable in REDIRECTING_VARIABLES {
 			command.env_remove(variable);
 		}
 		for (variable, value) in &self.redirects {
 			command.env(variable, value);
+		}
+		if self.ignore_attribute_source {
+			command.env_remove("GIT_ATTR_SOURCE");
 		}
 
 		match &self.work_dir {
@@ -202,6 +247,32 @@ impl Git {
 			Ok(finished.stdout)
 		} else {
 			Err(exit_failure(args, &finished))
+		}
+	}
+
+	/// Runs Git with a file as its standard input. This lets an attribute
+	/// checkout hash a working-tree file without loading it into memory.
+	pub(crate) fn output_from_file(
+		&self,
+		args: &[&str],
+		file: File,
+	) -> Result<Vec<u8>, BackendError> {
+		let output = self
+			.command(args)
+			.stdin(file)
+			.output()
+			.map_err(|error| spawn_failure(args, error))?;
+		if output.status.success() {
+			Ok(output.stdout)
+		} else {
+			Err(exit_failure(
+				args,
+				&Finished {
+					status: output.status,
+					stdout: output.stdout,
+					stderr: output.stderr,
+				},
+			))
 		}
 	}
 }

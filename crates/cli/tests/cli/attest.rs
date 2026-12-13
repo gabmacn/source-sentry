@@ -4,17 +4,52 @@ use serde_json::{Value, json};
 
 use crate::support::{TestRepo, document};
 
+/// An explicit expectation can name an older blob restored for the review.
+#[test]
+fn an_explicit_expectation_can_attest_a_restored_revision() {
+	let repo = TestRepo::init();
+	repo
+		.run(&["track", "docs/guide.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	let oid = repo.git(&["rev-parse", "HEAD:src/a.rs"]);
+	repo.write("src/a.rs", "fn newer() {}\n");
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo.git(&["restore", "--source=HEAD^", "--worktree", "--", "src/a.rs"]);
+
+	let expectation = format!("/src/a.rs@sha1:{oid}");
+	repo
+		.run(&["attest", "docs/guide.md", "--expect", &expectation, "--yes"])
+		.expect_code(0);
+	let lock: Value =
+		serde_json::from_str(&repo.read("docs/source-sentry.lock")).unwrap();
+	assert_eq!(
+		lock["documents"]["guide.md"]["sources"][0]["oid"],
+		format!("sha1:{oid}")
+	);
+}
+
 /// A removal acknowledgement retains source review evidence without a reread.
 #[test]
 fn acknowledging_the_last_pattern_removal_keeps_the_document_reviewed() {
 	let repo = emptied_pattern();
-	let pending =
-		repo.run(&["check", "--format", "json", "--at", "2026-02-10T12:00:00Z"]);
-	pending.expect_code(1);
-	let report = pending.json();
-	let guide = document(&report, "guide.md");
-	assert_eq!(guide["facts"], json!(["stale", "due", "overdue"]));
-	assert_eq!(guide["deadline"]["due"], "2026-02-02");
+	for revision in [&[][..], &["--rev", "HEAD"][..]] {
+		let mut args =
+			vec!["check", "--format", "json", "--at", "2026-02-10T12:00:00Z"];
+		args.extend_from_slice(revision);
+		let pending = repo.run(&args);
+		pending.expect_code(1);
+		let report = pending.json();
+		let guide = document(&report, "guide.md");
+
+		assert_eq!(guide["facts"], json!(["stale", "due", "overdue"]));
+		assert_eq!(guide["deadline"]["due"], "2026-02-02");
+		assert_eq!(guide["sources"][0]["state"], "removed");
+		assert_eq!(
+			guide["sources"][0]["clock"]["since"],
+			"2026-01-03T12:00:00Z"
+		);
+	}
 	repo
 		.run(&[
 			"attest",

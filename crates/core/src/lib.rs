@@ -41,6 +41,7 @@ pub mod report;
 pub mod review;
 pub mod schedule;
 
+mod graph;
 mod yaml;
 
 #[cfg(any(test, feature = "testing"))]

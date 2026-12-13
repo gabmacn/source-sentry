@@ -36,8 +36,9 @@ pub(super) fn find_presets(
 	}
 }
 
-/// The project's explicit imports and own file, in resolution order. An
-/// import that passes a limit on imports is reported in `errors`.
+/// The project's definition files in resolution order, each source once.
+/// Expansion still counts every import toward its limits and reports in
+/// `errors` any import that passes a limit.
 pub(super) fn definitions(
 	files: &Files,
 	errors: &mut Vec<ConfigError>,
@@ -49,6 +50,14 @@ pub(super) fn definitions(
 	definitions.push(Expanded {
 		preset: std::sync::Arc::clone(repository),
 		chain: Vec::new(),
+	});
+
+	// Each name in a file has just one written location: YAML rejects
+	// duplicate keys before expansion. Repeated visits reuse that file.
+	let mut sources = BTreeSet::new();
+	definitions.retain(|definition| {
+		definition.preset.define.is_some()
+			&& sources.insert(definition.preset.path.clone())
 	});
 	definitions
 }

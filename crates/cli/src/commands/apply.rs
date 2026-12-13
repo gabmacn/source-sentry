@@ -5,10 +5,14 @@
 //! Without a terminal and without `--yes`, it refuses, so CI never changes
 //! files silently.
 
-use std::fmt::Write as _;
-use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
+use std::fmt::{Display, Write as _};
+use std::io::{self, BufRead as _, IsTerminal as _};
 
-use source_sentry_core::ports::{Precondition, WritePlan};
+use source_sentry_core::mutate::{CompletionCheck, MutateError, Planned};
+use source_sentry_core::ports::{Precondition, Snapshot, WritePlan};
+use source_sentry_git::{
+	ApplyError, CheckedApplyError, Unwritable, WorkingTreeSnapshot,
+};
 
 use crate::cli::ConfirmArgs;
 use crate::exit::{self, Failure};
@@ -19,13 +23,14 @@ use crate::workspace::Workspace;
 /// plan through the backend, all or nothing.
 ///
 /// Returns 0 when the plan was applied, was empty, or `--dry-run` was
-/// given, and 1 when the user declined. Under `--quiet`, the plan is printed
-/// only when a question needs it.
+/// given, and 1 when the user declined. Under `--quiet`, an explicit
+/// dry run still prints to stdout, and a plan with a question goes to stderr.
 ///
 /// # Errors
 ///
 /// Exit 1 without a terminal and without `--yes`, and 4 when the plan
-/// cannot be applied or the answer cannot be read.
+/// cannot be applied, the plan or question cannot be shown, or the answer
+/// cannot be read.
 pub(super) fn confirm_and_apply(
 	workspace: &Workspace,
 	plan: &WritePlan,
@@ -33,21 +38,134 @@ pub(super) fn confirm_and_apply(
 	confirm: ConfirmArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
+	confirm_and_apply_with(workspace, plan, summary, confirm, printer, || {
+		workspace
+			.repository
+			.apply(plan)
+			.map_err(|error| Failure::apply(workspace, &error))
+	})
+}
+
+/// Confirms a plan and validates its command-specific inputs before commit.
+pub(super) fn confirm_checked(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	summary: &str,
+	confirm: ConfirmArgs,
+	printer: Printer,
+	check: impl FnOnce(&WorkingTreeSnapshot<'_>) -> Result<(), Failure>,
+) -> Result<u8, Failure> {
+	confirm_and_apply_with(workspace, plan, summary, confirm, printer, || {
+		apply_checked(workspace, plan, check)
+	})
+}
+
+/// Applies the approved plan, preserving the validator's failure.
+pub(super) fn apply_checked(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	check: impl FnOnce(&WorkingTreeSnapshot<'_>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+	checked_write(workspace, plan, check).map_err(|error| match error {
+		CheckedApplyError::Apply(error) => Failure::apply(workspace, &error),
+		CheckedApplyError::Check(error) => error,
+	})
+}
+
+/// Runs a checked write for a caller that handles stale input itself.
+pub(super) fn checked_write<E>(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	check: impl FnOnce(&WorkingTreeSnapshot<'_>) -> Result<(), E>,
+) -> Result<(), CheckedApplyError<E>> {
+	workspace.repository.apply_checked(plan, |snapshot| {
+		#[cfg(test)]
+		tests::before_commit_check();
+		check(snapshot)
+	})
+}
+
+/// Reports the input that invalidated a plan after its context was shown.
+pub(super) fn stale_decision(changed: impl Display) -> Failure {
+	Failure::new(
+		exit::OPERATIONAL,
+		format!(
+			"the approved plan is stale: {changed}\n\
+			 Nothing was changed. Run the command again for a fresh preview"
+		),
+	)
+}
+
+/// A configuration failure during validation invalidates the preview.
+pub(super) fn recheck_load(error: Failure) -> Failure {
+	if error.code == exit::CONFIGURATION {
+		stale_decision(error.message)
+	} else {
+		error
+	}
+}
+
+/// A refusal on a fresh snapshot invalidates the preview. Preserve errors
+/// from an unavailable backend, which may prevent making that comparison.
+pub(super) fn recheck_mutation(
+	workspace: &Workspace,
+	error: &MutateError,
+) -> Failure {
+	let failure = Failure::mutate(workspace, error);
+	if matches!(error, MutateError::Backend(_)) {
+		failure
+	} else {
+		stale_decision(failure.message)
+	}
+}
+
+/// Validates a replay that produced the same writes and preview decisions.
+pub(super) fn same_plan<T: PartialEq>(
+	approved: &Planned<T>,
+	fresh: &Planned<T>,
+	changed: impl FnOnce() -> String,
+) -> Result<(), Failure> {
+	if approved == fresh {
+		Ok(())
+	} else {
+		Err(stale_decision(changed()))
+	}
+}
+
+/// Shows the plan and calls `apply` only when a nonempty plan is approved.
+///
+/// # Errors
+///
+/// Returns failures from preview, confirmation or `apply`.
+pub(super) fn confirm_and_apply_with(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	summary: &str,
+	confirm: ConfirmArgs,
+	printer: Printer,
+	apply: impl FnOnce() -> Result<(), Failure>,
+) -> Result<u8, Failure> {
 	let mut text = summary.trim_end().to_owned();
 	if plan.writes.is_empty() && plan.deletes.is_empty() {
 		text.push_str("\n\nNothing to change.");
-		printer.print(&text);
+		if confirm.dry_run {
+			output::data(&text);
+		} else {
+			printer.print(&text);
+		}
 		return Ok(exit::SUCCESS);
 	}
 	text.push_str("\n\n");
-	text.push_str(&files(workspace, plan));
+	text.push_str(&files(workspace, plan, confirm.dry_run));
 	if confirm.dry_run {
+		preview_notes(workspace, plan, &mut text);
 		text.push_str("\n\nDry run: nothing was written.");
-		printer.print(&text);
+		output::data(&text);
 		return Ok(exit::SUCCESS);
 	}
 	if confirm.yes {
 		printer.print(&text);
+		output::flush_out()?;
 	} else {
 		if !io::stdin().is_terminal() {
 			printer.print(&text);
@@ -60,25 +178,50 @@ pub(super) fn confirm_and_apply(
 		// The question is never asked blind, so the plan is shown even under
 		// `--quiet`, on standard error with the question.
 		if printer.is_quiet() {
-			output::write_err(&text);
+			write_confirmation(anstream::stderr(), format_args!("{text}\n"))?;
 		} else {
 			printer.print(&text);
+			output::flush_out()?;
 		}
 		if !ask("Apply these changes? [y/N] ")? {
 			printer.note("Nothing was changed.");
 			return Ok(exit::NOT_CONFIRMED);
 		}
 	}
-	workspace
-		.repository
-		.apply(plan)
-		.map_err(|error| Failure::apply(workspace, &error))?;
+	apply()?;
 	printer.print(&applied(workspace, plan));
 	Ok(exit::SUCCESS)
 }
 
+/// Checks whether the approved living-series completion decision still
+/// holds, using the fresh snapshot's source membership and contents.
+/// # Errors
+/// Exit 2 asks for a new preview when completion or its inputs changed.
+/// Loading or reading the repository can also fail.
+pub(super) fn recheck_completion(
+	workspace: &Workspace,
+	snapshot: &impl Snapshot,
+	check: &CompletionCheck,
+	command: &str,
+) -> Result<(), Failure> {
+	let (_, inventory) = super::load(workspace, snapshot)?;
+	if !check
+		.still_matches(snapshot, &inventory)
+		.map_err(|error| Failure::mutate(workspace, &error))?
+	{
+		return Err(Failure::new(
+			exit::REFUSED,
+			format!(
+				"The inputs for series completion changed after the plan was shown. \
+				 Nothing was written. Run `{command}` again for a fresh preview"
+			),
+		));
+	}
+	Ok(())
+}
+
 /// The files a plan writes, creates and deletes.
-fn files(workspace: &Workspace, plan: &WritePlan) -> String {
+fn files(workspace: &Workspace, plan: &WritePlan, preview: bool) -> String {
 	let mut lines = Vec::new();
 	for write in &plan.writes {
 		let verb = match write.precondition {
@@ -99,13 +242,45 @@ fn files(workspace: &Workspace, plan: &WritePlan) -> String {
 		.iter()
 		.any(|write| write.precondition == Precondition::Absent)
 	{
-		// The plan says so before it is applied.
+		let verb = if preview { "would" } else { "will" };
+		let _ = write!(text, "\nCreated files {verb} be marked intent-to-add");
 		text.push_str(
-			"\nCreated files will be marked intent-to-add: git records their \
+			": git records their \
 			 paths, and you stage their contents as usual.",
 		);
 	}
 	text
+}
+
+/// Adds advisory findings about what Git could record at preview time.
+fn preview_notes(workspace: &Workspace, plan: &WritePlan, text: &mut String) {
+	let blockers = match workspace.repository.preview_blockers(plan) {
+		Ok(blockers) => blockers,
+		Err(error) => vec![error],
+	};
+	for blocker in blockers {
+		match blocker {
+			ApplyError::Unwritable {
+				path,
+				reason:
+					reason @ (Unwritable::Ignored
+					| Unwritable::SparseCheckout
+					| Unwritable::TemporaryIndex),
+			} => {
+				let _ = write!(
+					text,
+					"\n\nPreview note: cannot currently change {}: {reason}.",
+					workspace.display_path(&path)
+				);
+			}
+			error => {
+				let _ = write!(
+					text,
+					"\n\nPreview note: could not check Git blockers: {error}."
+				);
+			}
+		}
+	}
 }
 
 /// What was done. Created files are marked intent-to-add, so the next
@@ -136,9 +311,8 @@ fn applied(workspace: &Workspace, plan: &WritePlan) -> String {
 /// Asks `question` on standard error and reads the answer from standard
 /// input: `y` or `yes`, in any case, confirms.
 fn ask(question: &str) -> Result<bool, Failure> {
-	let mut stderr = anstream::stderr();
-	let _ = write!(stderr, "{question}");
-	let _ = stderr.flush();
+	write_confirmation(anstream::stderr(), format_args!("{question}"))?;
+
 	let mut answer = String::new();
 	io::stdin().lock().read_line(&mut answer).map_err(|error| {
 		Failure::new(
@@ -149,3 +323,23 @@ fn ask(question: &str) -> Result<bool, Failure> {
 	let answer = answer.trim();
 	Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
+
+/// Writes and flushes the plan or question sent to standard error before
+/// reading an answer.
+fn write_confirmation(
+	mut stderr: impl io::Write,
+	text: std::fmt::Arguments<'_>,
+) -> Result<(), Failure> {
+	stderr
+		.write_fmt(text)
+		.and_then(|()| stderr.flush())
+		.map_err(|error| {
+			Failure::new(
+				exit::OPERATIONAL,
+				format!("could not write the confirmation to standard error: {error}"),
+			)
+		})
+}
+
+#[cfg(test)]
+pub(super) mod tests;

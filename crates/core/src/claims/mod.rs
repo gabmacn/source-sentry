@@ -147,6 +147,7 @@ pub fn discover<S: Snapshot>(
 		&claims,
 		&tombstones,
 		&elsewhere,
+		&tracked,
 		configs,
 		&mut diagnostics,
 	);
@@ -172,7 +173,7 @@ pub fn discover<S: Snapshot>(
 		lockfiles,
 		claims,
 		tombstones,
-		elsewhere,
+		elsewhere: elsewhere.claims,
 		dependencies,
 		unclaimed,
 		series,
@@ -222,31 +223,56 @@ impl<'c> Directories<'c> {
 /// What a file that git does not track would be, once added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outside {
-	/// One of Source Sentry's own files: anything under `.source-sentry/`, a
-	/// lockfile or a directory config.
+	/// A config, project marker or lockfile used by Source Sentry.
 	Own,
-	/// A file that a root's scan would take as a document.
+	/// A file that would be checked through a root's scan or on-file discovery.
 	Document,
 }
 
-/// The files among `paths`, which git does not track, that would count once
-/// added, in the order given. `check` reads only the index, so these are
-/// the files it silently leaves out.
+/// The untracked configs, lockfiles and root candidates, in input order.
+/// Use [`outside_the_index_with_declarations`] to also inspect contents.
 #[must_use]
 pub fn outside_the_index(
 	paths: &[RepoPath],
 	configs: &ConfigSet,
 ) -> Vec<(RepoPath, Outside)> {
+	outside_the_index_with_declarations(paths, configs, |_| None)
+}
+
+/// As [`outside_the_index`], also listing paths that would supply an on-file
+/// declaration or a declaration diagnostic once staged. `read` supplies
+/// current bytes for candidates it can read and `None` for unavailable
+/// contents. Untracked contents never become part of the check itself.
+pub fn outside_the_index_with_declarations(
+	paths: &[RepoPath],
+	configs: &ConfigSet,
+	mut read: impl FnMut(&RepoPath) -> Option<Vec<u8>>,
+) -> Vec<(RepoPath, Outside)> {
 	let mut directories = Directories::new(configs);
-	paths
-		.iter()
-		.filter(|path| configs.owns(path))
+	let owned = paths.iter().filter(|path| configs.owns(path));
+	let config_files =
+		configs.candidate_config_paths(owned.clone().cloned().collect());
+	owned
 		.filter_map(|path| {
-			let outside = if is_source_sentry_file(path) {
+			let lockfile = path
+				.strip_prefix(configs.project())
+				.and_then(|relative| RepoPath::new(relative).ok())
+				.is_some_and(|relative| read::lockfile_kind(&relative).is_some());
+			let outside = if config_files.contains(path) || lockfile {
 				Outside::Own
-			} else if configs.root_of(path).is_some()
-				&& directories.of(path).eligibility(path).is_eligible()
-			{
+			} else if !is_source_sentry_file(path)
+				&& ((configs.root_of(path).is_some()
+					&& directories.of(path).eligibility(path).is_eligible())
+					|| read::on_file_adapter(path, &mut directories).is_some_and(
+						|adapter| {
+							read(path).is_some_and(|bytes| {
+								!matches!(
+									adapter.read_declaration(configs.project(), path, &bytes),
+									Ok(None)
+								)
+							})
+						},
+					)) {
 				Outside::Document
 			} else {
 				return None;

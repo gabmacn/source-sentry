@@ -4,22 +4,28 @@ This is the reference for each command. For the model behind them and the
 reason for each rule, see [`how-it-works.md`](how-it-works.md).
 
 ```
-source-sentry [-C <path>] [--color <auto|always|never>] [--quiet] <command>
+source-sentry [-C <path>]... [--color <auto|always|never>] [--quiet] <command>
 source-sentry help [<command>]
 ```
 
 - `-C <path>` runs as if started in that directory, as in git. Relative
   arguments and project selection normally start there. Relative and absolute
-  filesystem paths are accepted. Without it, use the current directory.
+  filesystem paths are accepted. Repeat `-C` before or after the command
+  to change directories in order. Each relative path starts in the
+  directory reached by the previous options. A failed step names its path
+  and stops the command, even if a later path is absolute. Without `-C`,
+  use the current directory.
   The repository is the one git would use from there; see
   [The repository](#the-repository).
 - `--color` defaults to `auto`, which respects `NO_COLOR` and redirected
-  output.
-- `--quiet` prints only errors and what was asked for: the JSON of
-  `--format json` and, on a terminal, the review session or a change's plan
-  with its question.
+  output. `--color never` also keeps help and usage errors plain.
+- `--quiet` keeps errors and requested output. The JSON of `--format json`,
+  the requested completion script and an explicit `--dry-run` plan
+  (including an empty plan) go to standard output. On a terminal it also
+  keeps the review session and a change's plan with its question.
 - `-h` or `--help` describes a command; `-V` or `--version` prints the
-  version. On a terminal, the top-level help opens with the Source Sentry
+  version. Both exit 4 if standard output cannot be written. On a terminal,
+  the top-level help opens with the Source Sentry
   mark, drawn in half-block characters; redirected help is plain text, and a
   command's own help never carries it. Where the terminal shows 24-bit
   colour, the mark is shaded with a gradient, one colour for each
@@ -98,6 +104,10 @@ git which they are. Git's variables apply as they do for git:
 The commands printed for copying, such as `git add`, therefore reach the
 same repository when they are run in the same place and environment.
 
+Source Sentry supports only Git's default `files` ref storage format.
+A command that opens a `reftable` repository reports this requirement and
+exits 4.
+
 A bare repository needs a working tree from `GIT_WORK_TREE`, even with
 `--rev`. A starting directory inside the git directory, a working tree that
 does not exist, and a directory where git finds no repository or refuses
@@ -126,7 +136,7 @@ source-sentry check [--context <name>] [--fail-on <warn|fail>]
 | `--context` | The context that decides outcomes | `default` |
 | `--fail-on` | The threshold that makes the exit non-zero | `warn` |
 | `--rev` | Check a committed snapshot instead of the working tree | the working tree |
-| `--at` | The evaluation instant, in RFC 3339 | now |
+| `--at` | The evaluation instant in RFC 3339. Fractions are truncated to nanoseconds. The supported range in UTC is `-000001-12-31T00:01:00Z` (written as `0000-01-01T00:00:00+23:59`) through `9999-12-30T22:00:00.999999999Z`, inclusive. | now |
 | `--no-cache` | Reserved: no cache exists yet, so it changes nothing | |
 | `--format` | `human`, or `json` as in `structure/report.example.json` | `human` |
 
@@ -134,14 +144,13 @@ source-sentry check [--context <name>] [--fail-on <warn|fail>]
 using its own configs and contexts. Nested projects are excluded, and human
 output names them in a note. Run `source-sentry -C <project> check` for each.
 A source document in another project contributes its freshness under that
-project's own declarations and schedules, without applying its contexts.
-Only that document and what it depends on are evaluated. The report
-includes that project's configuration errors, such as an invalid time zone,
-the errors met while hashing the document's own sources, and an unreadable
-lockfile in the document's directory or one above it in that project, which
-could hold its declaration; a fault in an unrelated document of that project,
-or an unreadable lockfile elsewhere in it, is not reported and does not stop
-the check.
+project's own declarations and schedules. Context and scoped-rule errors
+belong to checks of that project. The citing check evaluates the cited
+document and its dependencies. Its report includes errors in the rest of
+that project's configuration, such as an invalid time zone, and errors met
+while hashing the document's sources. It includes an unreadable lockfile
+when that file could hold the cited declaration, in the document's
+directory or a directory above it within its project.
 
 The exit code is:
 
@@ -162,7 +171,9 @@ report even when the gate passes.
 Every written cadence and reread schedule is validated when its config or
 declaration loads, including unused presets, overridden settings and sealed
 records. An invalid one is reported once at its written line as
-`invalid-schedule`, a configuration error (exit 3). A reread schedule in a
+`invalid-schedule`, a configuration error (exit 3). An invalid start date
+points to `dtstart`. When that date prevents a lockfile from loading, the
+report also says the lockfile could not be read. A reread schedule in a
 series' own schedule is an `invalid-config` error that points to the
 config's own `schedule`, and a whole-document reread dated after `--at`, on
 a document with a reread schedule, is a `future-reread` configuration error
@@ -219,7 +230,9 @@ commit's own.
   dated: the document is `timing-unknown`, and also stale, due and overdue.
   Its line reads `overdue, timing unknown`: a deadline that its other
   sources set is called missed only once it has passed, and the JSON report
-  and `explain` give that deadline either way.
+  and `explain` give that deadline either way. When unknown timing is why
+  an upstream document is due, the lines naming it under its direct and
+  transitive dependants also say `overdue, timing unknown`.
 - **A clock up to 24 hours after `--at`** counts from `--at` when deciding
   whether the document is due. One further ahead is a `future-dated` error,
   exit 4, rather than being moved to the evaluation instant.
@@ -234,6 +247,9 @@ A diagnostic about a document, such as a missing source, is shown under that
 document, which is then listed even when it passes. Other diagnostics follow
 the subjects.
 
+A document that waits on an upstream review names the due document and its
+review deadline when known, including through an intermediate source.
+
 For a document whose reread is all it needs, `reread-due` or
 `reread-overdue` and no other fact, `check` and `explain` show the
 `source-sentry attest <document> --reread` command that records the reread.
@@ -244,9 +260,10 @@ whose declaration it would inherit. The JSON unclaimed subject adds
 `inherit-from` with that predecessor's project-relative path.
 
 `check` reads the files that git tracks: a new document or config counts
-once it is added with `git add`, even if it is not committed. On the working
-tree, a note names the files that would count but that git does not track
-yet. It never changes the exit code.
+once it is added with `git add`, even if it is not committed. In a working-tree
+check, the human report notes files that would count but that git does not
+track yet. The note names up to ten paths and gives a count for any remaining
+paths. It never changes the exit code.
 
 `explain <document|path|series>` prints each subject it names in full: its
 effective settings and where each comes from, its facts, the rules that
@@ -256,9 +273,11 @@ never reread, the clock of its declaration, with its reread deadline. A
 document claimed twice is explained once per claim, and a series name
 defined in several scopes once per scope. It takes the same `--context`,
 `--rev` and `--at` as `check`, but it is not a gate: a failing subject still
-exits 0. The diagnostics about the subject follow: those about its document,
-those about a file that its declaration names as a source, such as one that
-cannot be hashed, and the errors of its own project that stop it being
+exits 0. The diagnostics about the subject follow. They include errors that
+name its declaration, such as a dependency cycle, and errors about its
+sources, such as a file that cannot be hashed or an on-file source document.
+For a series, they include errors dating its completions.
+They also include the errors of its own project that stop it being
 judged, such as a `--context` that the project does not declare. An error
 among them sets the exit code as it would for `check`: 3, or 4 when, for
 example, a clock cannot be dated. Under `--quiet`, only those errors are
@@ -269,7 +288,13 @@ subject, are left to `check`.
 gets a "Cited by" section: the documents whose sources name it, each with
 the source as declared. A file that is no document but that documents cite,
 such as `explain src/auth.rs`, is explained as a source, by the same list. A
-directory is no file here either, by the rule of `impact`, so that the two
+context named with `--context` must exist in the source's own project.
+An unknown context is reported alongside the citations and sets exit 3.
+If the source's own project has an invalid config, `explain` reports the
+configuration error and exits 3. It lists the direct citations it could
+read from projects that loaded and names the invalid project as the
+reason the search was incomplete.
+A directory is no file here either, by the rule of `impact`, so that the two
 commands agree on what they look up. Only direct citations are listed;
 [`impact`](#impact) follows them further. The citing documents are searched
 from where `explain` runs, in that project and the projects nested in it, as
@@ -278,9 +303,9 @@ a file depends on how far one searches, not on the file's own project, and
 run from the same place, the two commands then agree. A note names the
 projects that were not searched. An unreadable lockfile or config among the
 searched projects, which may hide a citing document, sets the exit code to
-3, as it does for `impact`. A name that matches nothing, and that no
-document cites, exits 2; the message names any such error, since it may hide
-a document that cites the name.
+3, as it does for `impact`. With a valid context, a name that matches
+nothing and that no document cites exits 2. The message names any error
+in the search, since it may hide a document that cites the name.
 
 ## Impact
 
@@ -327,12 +352,14 @@ lists files as `git status` does, untracked files one by one, and a renamed
 file under both its names. `--staged`, for a `pre-commit` hook, reads the
 index that git gives the hook, including the temporary index of `git commit
 -a`. `--rev` reads a commit's declarations, as `check` and `explain` do, and
-cannot be combined with `--changed` or `--staged`. A directory is refused:
-name its files. A directory is one in git's view of the snapshot read, so a
-submodule, which git tracks as one entry, is a file; in the working tree, a
-directory on disk that git does not track is one too. `impact` without any input is a usage error, so that an
-empty variable in a script fails loudly; `--changed` on a clean tree, or
-empty standard input, is an empty answer.
+cannot be combined with `--changed` or `--staged`. Only positional arguments
+are checked for directories. Name the files of a directory when passing them
+as arguments. Paths from standard input and git are taken as given.
+A directory is one in git's view of the snapshot read, so a submodule, which
+git tracks as one entry, is a file. In the working tree, a directory on disk
+that git does not track is a directory too. `impact` without any input is a
+usage error, so that an empty variable in a script fails loudly.
+`--changed` on a clean tree or empty standard input gives an empty answer.
 
 A file matches a document when a source, as declared, names it: a path by
 its path, a pattern by its pattern. A file that a pattern would take once
@@ -407,22 +434,24 @@ since asking what a deleted file affects is one of its purposes.
 ```
 source-sentry diff <document> [--source <path-or-pattern>]... [--format <human|json>]
 source-sentry review [<document>...] [--context <name>] [--reviewer <name>]
-                     [--plain] [--all]
+                     [--plain [--force]] [--all]
 source-sentry attest <document> [--source <path-or-pattern>]...
                      [--expect <path@oid|path@absent>]... [--reviewer <name>]
                      [--reread] [--dry-run] [--yes]
 ```
 
-`diff` shows each source's changes since its attestation, and ends with the
-`attest` command line that binds exactly what was shown, expectations
-included. It is quoted so that POSIX shells and PowerShell read it alike;
+`diff` shows each source's changes since its attestation. The heading counts
+each changed file path once. The output ends with the `attest` command line
+that binds exactly what was shown, expectations included. It is quoted so
+that POSIX shells and PowerShell read it alike;
 only a path that holds both an apostrophe and one of `` $ ` \ ! `` or a
 double quotation mark is quoted for POSIX shells alone. `diff` exits 0
 whether or not anything changed.
 
-- **When the attested version is no longer in the repository,** the whole
-  current file is shown against an empty baseline, and `diff` says so. A
-  file that is not UTF-8 text has no line diff. A working-tree file whose
+- **When the attested version is no longer in the repository,** `diff`
+  reports that the baseline is unavailable. It shows any current UTF-8 text
+  against an empty baseline. A missing or empty current file has no lines
+  to show, and binary content has no line diff. A working-tree file whose
   canonical text cannot be rebuilt is shown once it is staged.
 - **A document without sources** is reviewed by rereading it, so its command
   carries `--reread`. A pattern that never matched a file and was never
@@ -461,6 +490,17 @@ from the header of the full-screen review. Each key takes the value git
 itself uses; an empty one counts as unset, even when another level sets a
 name. `--reread` also records that the whole document was reread.
 
+Before applying the shown plan, `attest` checks the selected sources again,
+with or without `--expect`. If a selected source's canonical OID or a selected
+pattern's membership changed while the plan was awaiting confirmation,
+`attest` exits 2, writes nothing, and asks you to run it again for a fresh
+preview.
+
+For a living-series entry without a completion marker, `attest` also
+rechecks the completion decision and the sources that keep their reviews.
+A change to the decision, a retained source's canonical OID, or a retained
+pattern's membership also requires a fresh preview.
+
 Attesting a selected pattern records its own `reviewed` and the same review
 on every current member, and removes former members. Selection covers whole
 sources; individual pattern members cannot be selected. Attesting a path
@@ -491,7 +531,8 @@ question.
 
 Where the terminal shows 24-bit colour and has at least 80 columns and 20
 rows, `review` takes over the screen. Elsewhere, and with `--plain`,
-`--color never` or `NO_COLOR`, it runs in the line mode below. Windows
+`--color never` or `NO_COLOR`, it runs in the line mode below. A nonempty
+`NO_COLOR` takes precedence over `--color always` for `review`. Windows
 consoles are taken to show 24-bit colour; other terminals announce it in
 `COLORTERM`. A session with nothing to review prints its closing alone.
 
@@ -602,9 +643,10 @@ narrow screen leaves out the last column, so that the paths keep their room.
 newest first, each with its date, its author and the first line of its
 message. The list starts at the commit where the file came to differ from
 its reviewed version, as `explain` dates it, and takes the commits of a
-merged branch with it. A first row says when the working tree changes the
-file further, and a file changed in the working tree alone has no commit
-to list. Where the reviewed version cannot be placed in the history, or
+merged branch with it. When the drift clock follows a rename that Source
+Sentry recorded, the list follows the source's earlier paths. A first row
+says when the working tree changes the file further. A file changed in the
+working tree alone has no commit to list. Where the reviewed version cannot be placed in the history, or
 the file was never reviewed, its latest commits are listed instead. At most
 50 commits are listed.
 
@@ -615,9 +657,11 @@ there. A click or a drag made with `Ctrl` or `Shift`
 held does nothing, so that it keeps the meaning a terminal gives it, such as
 opening a path or selecting text.
 
-`y` and `r` only hold an answer: nothing is written until Enter. A recorded
-review is bound to the source versions shown, exactly as in the line mode,
-and a source changed since refuses the write and shows the document again.
+`y` and `r` only hold an answer: nothing is written until Enter. Changing
+the set of picked sources, including with a mouse drag, withdraws the held
+answer. A recorded review is bound to the source versions shown, exactly
+as in the line mode, and a source changed since refuses the write and shows
+the document again.
 The reviewed document then moves to the other documents, and the cursor to
 the next one that needs review. So does a document that still waits on an
 upstream one after its review, since reviewing it again would add nothing;
@@ -687,15 +731,16 @@ record by a reread are named under the question and tagged `left out`; `r`
 includes them, each then tagged `reread` and recorded as reread, and `r`
 again leaves them out. The arrow keys, `PgUp`, `PgDn`
 and the wheel scroll the list; any other key that the screen uses goes
-back. A source that changes during the batch stops it, and a
-document that cannot be compared is left out. A document counts as seen
+back. A document that cannot be compared is left out. If a source changes
+after confirmation, the batch reports the affected review and continues
+with other eligible reviews. A document counts as seen
 once the cursor stops on it: moved there by a key or a click, or acted on
 while it is shown. The wheel over the sidebar passes over documents
 without seeing them, and a document read ahead is not seen either.
 
-The confirmations of `a` and of picked rows, a path or a name shown whole,
-the list of projects and the answers that `u` lists scroll inside their box
-when they do not fit, so that everything they cover can be read. In these boxes the arrow keys,
+The confirmations of `a` and of picked rows, batch refusal details, a path
+or a name shown whole, the list of projects and the answers that `u` lists
+scroll inside their box when they do not fit. In these boxes the arrow keys,
 `PgUp`, `PgDn` and the wheel scroll, and never close the box.
 
 In the header, `←` and `→` select a field and Enter changes it. The
@@ -741,9 +786,7 @@ one-letter answer and submit it with Enter:
 | `e` | Open the document in an editor, wait for it to close, then evaluate and show it again if it still needs review |
 | `q` | Quit, preserving earlier reviews |
 
-For a document without sources, `y` and `r` both record a reread. A source
-changed after display refuses that answer and shows the document again with
-its current changes.
+For a document without sources, `y` and `r` both record a reread.
 
 For a document whose reread is due, `reread-due` or `reread-overdue`:
 
@@ -759,6 +802,12 @@ For a document whose reread is due, `reread-due` or `reread-overdue`:
 The prompt says which applies before the answer. Each accepted review is
 written immediately through the same planner and atomic write path as
 `attest`. The answer confirms that write; there is no further plan question.
+
+If the local document's text changes after its question was prepared, line
+mode explains the refusal and shows the question again so you can answer
+for the current document. `review --plain --force` lets the answer stand
+despite a text change and reports the change when recording it. The
+declaration, source versions and write preconditions still apply.
 
 `a` records a reread only when the reviewer says so, so that no reread is
 recorded without the word before the person who confirms it. Its
@@ -781,11 +830,20 @@ document returns only if one of its sources changes. A reviewed document
 returns if a later change requires another review.
 
 Bulk confirmation covers the current remaining queue and its source
-versions. Every write still rebuilds the queue: newly stale documents
+versions. In line mode, the queue is refreshed before the confirmation.
+Every write still rebuilds the queue: newly stale documents
 outside the confirmed batch receive individual prompts, documents that no
 longer need review drop out, and changed expectations require another
 review. When documents were named, newly stale documents outside that
 selection appear in the closing summary.
+
+When an item of a confirmed batch fails, both modes name the document and
+its error and keep recording the remaining eligible reviews. Line mode
+lists the reviews recorded in the batch, the failures, and which documents
+were not attempted. If the failure is recoverable, the session offers a
+fresh question. A failure that prevents the batch from continuing, such as
+a failed rollback, leaves the remaining answers unattempted. If a rollback
+fails, the write error explains which changes could not be undone.
 
 `d` uses `VISUAL`, then `EDITOR`, then git's `core.editor`; without an editor
 it tries `GIT_PAGER`, `PAGER` and git's `core.pager`, then plain output. The
@@ -799,6 +857,26 @@ application.
 
 `review` requires both standard input and standard output to be terminals.
 Otherwise it exits 1 and points to `diff` and `attest`. There is no `--yes`.
+
+The document text check applies to source reviews and rereads, including
+each answer in a batch. In the full screen a text change opens a confirmation.
+Press `y` to record the answer as given, or `Esc` to go back to the changed
+document without recording that answer. Use `v` to switch panes. Going back
+from a batch leaves its earlier reviews recorded and returns the remaining
+documents to the queue.
+
+If a source changes, the document goes missing, its stored declaration is
+edited or removed, or its configuration becomes invalid while its question
+is open, the session refreshes the queue and reports that it did not record
+the answer. This includes edits to a previous review or reread. If the
+refresh fails, the session reports the refused answer along with the refresh
+error and exits with that error's status.
+
+If another program saves the same lockfile after `review` has staged its
+replacement and before the write, the answer is refused even if the save
+only changed another document's entry. The external save is preserved,
+the staged replacement is discarded, and the refreshed session asks again.
+
 End of input or cancellation quits. A completed or quit session exits 0;
 the closing lists what was recorded and what still needs review. Its mark
 is printed at once, with the number of documents remaining shown as being
@@ -824,14 +902,20 @@ source-sentry retire <document> [--by <name>] [--dry-run] [--yes]
   freezes its sources. A record must never change, and is never resealed.
   Only a lockfile entry can be sealed, so an on-file document moves to a
   lockfile first. Remote documents, and the living head of a series, cannot
-  be sealed.
+  be sealed. The command refuses to write if the document's canonical oid
+  has changed since the plan was made.
 - **`retire`** stops tracking a lockfile entry and leaves a tombstone, which
-  keeps a record's seal and a series entry's completion. The file itself is
-  not touched. A reused path or remote identity may be tracked and retired
-  again: each retirement adds a tombstone to its list, keeping every earlier
-  seal and completion. Lists are ordered by retirement instant, oldest
-  first; equal instants retain their order. The living head of a series is
-  retired only with its series.
+  keeps a record's seal and a series entry's completion. It also keeps a
+  local document's `renamed` list, preserving drift dates and series credit
+  when rename and retirement are committed together. A record with a broken
+  seal can be retired. When Source Sentry computes a current canonical object
+  ID that differs from the seal, the plan shows both IDs. If the comparison
+  cannot be made, the plan says why and retirement can still proceed.
+  Both messages appear under `--dry-run`. The file itself is not touched.
+  A reused path or remote identity may be tracked and retired again, and each
+  retirement adds to its tombstone list. Lists are ordered by retirement
+  instant, oldest first, with equal instants retaining their order. The living
+  head of a series is retired only with its series.
 
 `--by` has the same default as `--reviewer`.
 
@@ -864,7 +948,10 @@ source-sentry migrate [--dry-run] [--yes]
   Existing reviews are kept. A source already declared is refused, under
   any spelling that resolves to it: `/docs/src/*.rs` repeats `src/*.rs`
   declared in `docs/guide.md`. So are a source inside or naming a
-  submodule and a placement option that names another placement.
+  submodule and a placement option that names another placement. A pattern
+  rooted entirely inside a submodule, such as `/vendor/library/**`, is
+  refused with exit 2. The message names the submodule because its files
+  belong to it and cannot match as sources of the parent repository.
 - **`track` on an unclaimed series entry** starts with the newest earlier
   entry, ordered by parsed version, that still has a declaration. A sealed
   predecessor qualifies; a retired entry has no declaration to copy. Both
@@ -893,8 +980,12 @@ source-sentry migrate [--dry-run] [--yes]
   metacharacters, which would read as glob syntax, are refused with a usage
   error explaining why they cannot be rebased safely. Directories that the
   stored pattern does not name, such as the document's own directory, may
-  contain these characters. A remote document's sources
-  are stored with `/` or `:/` because it has no directory.
+  contain these characters. A brace alternative that leaves a trailing
+  slash or an empty pattern body, or resolves to the repository root,
+  gives an invalid-pattern diagnostic (exit 3) for both relative and rooted
+  input.
+  A remote document's sources are stored with `/` or `:/` because it has
+  no directory.
 - **`--lockfile <directory>`** names a directory from the current directory,
   or by an absolute filesystem path; the flag alone chooses the nearest
   lockfile.
@@ -924,7 +1015,14 @@ source-sentry migrate [--dry-run] [--yes]
 - **`untrack`** removes the declared sources it names. A path is matched by
   the file it resolves to from the current directory, `/` or `:/`, and a
   pattern by its declared spelling or `/`- or `:/`-rooted form. The other
-  sources keep their reviews. To stop tracking a document altogether, `retire` it;
+  sources keep their reviews. A living-series entry can complete when the
+  sources it keeps are all attested at their current contents. Before
+  applying the plan, `untrack` rechecks the completion decision and the
+  retained sources for a living entry that can still complete. If the
+  decision, a retained source's canonical OID, or a retained pattern's
+  membership changed, it exits 2, writes nothing, and asks for a fresh
+  preview. To stop tracking
+  a document altogether, `retire` it;
   for an on-file document, delete its `source-sentry` key instead.
 - **`rename`** updates Source Sentry's records after you move a document:
 
@@ -960,8 +1058,9 @@ source-sentry migrate [--dry-run] [--yes]
   before and after committing the move. Informational timestamps never date
   those clocks. Other documents' path sources follow the new path and retain
   their reviews. A reviewed pattern member follows only when the pattern
-  also matches the new path; otherwise the pattern stays unchanged and
-  `check` reports the membership change. A source or member that follows
+  also matches the new path. Otherwise the pattern stays unchanged.
+  For a live document, `check` reports the membership change. A sealed
+  record keeps the reviewed member as historical evidence. A source or member that follows
   keeps its clock, including when the document that cites it is in another
   project. Conflicting destination member
   reviews are refused. A changed sealed record is refused; other content
@@ -998,13 +1097,63 @@ source-sentry migrate [--dry-run] [--yes]
   creates a root: `track` a first document, or add a directory config with
   `root: true`.
 
+  If a candidate's nearest lockfile cannot be read, the preview reports that
+  error and exits 3. Correct the lockfile to see which documents are unclaimed.
+
   Series entries inherit as with `track`, using the declarations present
   when the command starts. Classes and owners given to `init` add to the
   copied declaration. The plan shows each predecessor and what is copied.
-- **`migrate`** upgrades lockfiles to the current schema. Schema 1 is the
-  only one so far, so it confirms that every lockfile is current, and refuses
-  a schema it does not know and a schema 1 lockfile that is invalid. It
-  applies the same remote owner-name rule as `check`.
+  Before writing, `init` checks that the planned candidates are still
+  unclaimed and eligible.
+- **`migrate`** upgrades the starting project's local and owner lockfiles to
+  the current schema. Run it separately in each nested project. Schema 1 is
+  the only one so far, so it confirms that the project's lockfiles are current
+  and refuses an unknown schema or an invalid schema 1 lockfile. It applies
+  the same remote owner-name rule as `check`.
+
+### Moving a project directory
+
+When moving a nested project from `old` to `new` in the same repository,
+use these steps from the repository root.
+
+1. Stage the destination's `new/.source-sentry/source-sentry.yaml` with
+   the configuration the moved declarations need, including their explicit
+   classes. Keep the old project marker and declarations discoverable
+   during the moves.
+2. Create the destination directories. Move each declared local document
+   with `git mv`, then use `rename` to move its declaration. Preview the
+   plan before applying it.
+
+   ```sh
+   git mv -- old/docs/guide.md new/docs/guide.md
+   source-sentry rename old/docs/guide.md new/docs/guide.md --dry-run
+   source-sentry rename old/docs/guide.md new/docs/guide.md --yes
+   ```
+
+3. Move any remote declarations while both projects are still marked.
+   This command moves `abstract:demo` between the two `example` owner
+   lockfiles.
+
+   ```sh
+   source-sentry track abstract:demo --from remote:example@old --to remote:example@new --yes
+   ```
+
+   These moves remove old lockfiles they leave empty. `rename` leaves
+   local tombstones at their old paths. Keep the old marker and any
+   lockfiles with tombstones at their original paths for as long as
+   Source Sentry needs to read that retirement history. Otherwise, once
+   all live declarations have moved, remove the old marker and any
+   remaining lockfiles from their discovery paths. To keep archival
+   copies in Git, move them to ordinary filenames such as
+   `metadata-archive/old-project.yaml` and `metadata-archive/old-local.json`.
+4. Move the remaining files and check the destination and every project
+   that cites the moved files. Direct citations to a renamed document
+   follow it. Check for patterns that no longer match and references to
+   other moved files. Use `untrack` to remove an outdated path or pattern,
+   `track` to add its replacement and `attest` to review the new source.
+   Stage and commit the moves and metadata changes together, then repeat
+   the checks. If you kept the old project for its retirement history,
+   check it separately too.
 
 ## Shell completions
 
@@ -1029,6 +1178,8 @@ A command that changes files, except `review`, prints its plan first. On a
 terminal it then asks for confirmation; `--yes` skips the question, and
 `--dry-run` prints the plan only. Without a terminal and without `--yes`, it
 refuses, so CI never changes files silently.
+If the plan or confirmation question cannot be written, the command exits
+4 before changing any files.
 
 New files are marked intent-to-add in git's index, so the next `check` reads
 them; stage their contents with the rest of your change. A change that git
@@ -1036,6 +1187,10 @@ could not record is refused before anything is written: a new file that git
 ignores, or a path outside a sparse checkout, behind a symbolic link or
 inside a submodule, and any new file while git commits with a temporary
 index (see [The repository](#the-repository)).
+
+A dry run includes any ignored new paths, sparse-checkout exclusions and
+temporary-index restrictions it finds at preview time. These notes leave
+the plan visible and the dry run successful.
 
 These commands exit with:
 

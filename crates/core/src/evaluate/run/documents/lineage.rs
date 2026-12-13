@@ -1,7 +1,9 @@
 //! The files that may declare a document across history, and the rename
 //! lineage that a drift search follows.
 
-use super::super::history::{Condition, Query, Site, SiteKind};
+use super::super::history::{
+	Condition, Query, Site, SiteKind, TombstoneLineage,
+};
 use super::super::scopes::Scopes;
 use crate::LOCKFILE_NAME;
 use crate::claims::{Claim, Inventory, Mode};
@@ -30,10 +32,13 @@ impl Elsewhere<'_> {
 			.projects
 			.iter()
 			.find(|(configs, _)| configs.owns(path))?;
-		match inventory.claims_of(document).next() {
-			Some(claim) => lineage(claim, inventory, &mut Scopes::new(configs, None)),
-			None => retired_lineage(document, inventory),
-		}
+		inventory
+			.claims_of(document)
+			.next()
+			.and_then(|claim| {
+				lineage(claim, inventory, &mut Scopes::new(configs, None))
+			})
+			.or_else(|| retired_lineage(document, inventory))
 	}
 }
 
@@ -54,6 +59,7 @@ pub(super) fn lineage(
 		project: inventory.project.clone(),
 		projects: inventory.projects.clone(),
 		renamed: claim.declaration.renamed.clone(),
+		tombstone: TombstoneLineage::None,
 		document: claim.document.clone(),
 		sites: sites(claim, inventory, scopes),
 		condition: Condition::Declared,
@@ -63,40 +69,71 @@ pub(super) fn lineage(
 /// The query that reads the declaration that `document`, a document that
 /// `inventory` has retired and no longer tracks, had before its
 /// retirement, so that a drift search follows it to its earlier paths if
-/// it was renamed. A tombstone keeps no rename marker, so the query carries
-/// none: the search learns them from the last committed declaration, read
-/// in the lockfile that holds the tombstone and in the document's former
-/// sites. A document without a tombstone in `inventory` has none, and so
-/// costs nothing.
+/// it was renamed. Use the stored chain when the tombstones agree on one.
+/// Otherwise the search can still learn a chain from the last committed
+/// live declaration. A document without a tombstone has no query.
 pub(super) fn retired_lineage(
 	document: &DocumentId,
 	inventory: &Inventory,
 ) -> Option<Query> {
-	let mut sites = Vec::new();
-	for tombstone in &inventory.tombstones {
-		if &tombstone.document == document
-			&& !sites
-				.iter()
-				.any(|site: &Site| site.path == tombstone.lockfile)
-		{
-			sites.push(local_lockfile_site(
-				crate::config::project_of(&inventory.projects, &tombstone.lockfile),
-				tombstone.lockfile.clone(),
-			));
-		}
-	}
-	if sites.is_empty() || !matches!(document, DocumentId::Local(_)) {
+	if !matches!(document, DocumentId::Local(_)) {
 		return None;
 	}
+	let mut tombstones = inventory
+		.tombstones
+		.iter()
+		.filter(|tombstone| &tombstone.document == document)
+		.peekable();
+	let first = *tombstones.peek()?;
+	let project = crate::config::project_of(&inventory.projects, &first.lockfile);
+	let mut shared_renames = first.retired.renamed.as_ref();
+	let mut sites = Vec::new();
+	for tombstone in tombstones {
+		let owner =
+			crate::config::project_of(&inventory.projects, &tombstone.lockfile);
+		if owner != project || tombstone.retired.renamed.as_ref() != shared_renames
+		{
+			shared_renames = None;
+		}
+		if !sites
+			.iter()
+			.any(|site: &Site| site.path == tombstone.lockfile)
+		{
+			sites.push(local_lockfile_site(owner, tombstone.lockfile.clone()));
+		}
+	}
+	let mut query = historical_lineage(document, inventory, sites);
+	if let Some(renamed) = shared_renames.filter(|renamed| !renamed.is_empty()) {
+		query.project = project;
+		query.renamed.clone_from(renamed);
+		query.tombstone = TombstoneLineage::Chain;
+	}
+	Some(query)
+}
+
+/// Looks for previously committed renames of a pattern member that has
+/// left the pattern. The walk begins at the last matching path.
+pub(super) fn removed_lineage(path: &RepoPath, inventory: &Inventory) -> Query {
+	historical_lineage(&DocumentId::Local(path.clone()), inventory, Vec::new())
+}
+
+/// A query that learns renames from committed declarations, beginning with
+/// the supplied authoritative sites and then checking former sites.
+fn historical_lineage(
+	document: &DocumentId,
+	inventory: &Inventory,
+	mut sites: Vec<Site>,
+) -> Query {
 	add_former_sites(document, inventory, &mut sites);
-	Some(Query {
+	Query {
 		project: inventory.project.clone(),
 		projects: inventory.projects.clone(),
 		renamed: Vec::new(),
+		tombstone: TombstoneLineage::None,
 		document: document.clone(),
 		sites,
 		condition: Condition::Declared,
-	})
+	}
 }
 
 /// The files that may declare `claim`'s document in any commit: its own
@@ -184,7 +221,7 @@ pub(in crate::evaluate::run) fn add_former_sites(
 			// Its own frontmatter, whatever adapter reads it now: an on-file
 			// declaration may have moved out when the adapter changed.
 			add(Site {
-				project: inventory.project.clone(),
+				project: crate::config::project_of(&inventory.projects, path),
 				path: path.clone(),
 				kind: SiteKind::Frontmatter,
 				former: true,

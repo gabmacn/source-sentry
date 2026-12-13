@@ -268,6 +268,22 @@ pub(super) fn area_at(columns: u16, x: u16) -> Area {
 	}
 }
 
+/// Describes an empty pane without mistaking an exhausted queue for a
+/// repository with no pending documents.
+fn empty_message(app: &App) -> &'static str {
+	if app
+		.session
+		.state
+		.documents
+		.values()
+		.any(|document| document.pending)
+	{
+		"No more review prompts."
+	} else {
+		"Nothing is left to review."
+	}
+}
+
 /// Draws the whole screen.
 ///
 /// Returns what the controller needs to know of the screen as drawn: what a
@@ -322,13 +338,7 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 	match &app.shown {
 		Some(shown) => pane(app, shown, &mut pen, right),
 		None => {
-			pen.text(
-				right.x,
-				right.y,
-				"Nothing is left to review.",
-				dim(),
-				right.width,
-			);
+			pen.text(right.x, right.y, empty_message(app), dim(), right.width);
 		}
 	}
 	question(app, &mut pen, body.bottom() + 1, area.width);

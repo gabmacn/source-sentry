@@ -1,18 +1,21 @@
 //! Phrases for people: subjects, facts, clocks, rules and origins.
 //! `check` and `explain` share them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
 use source_sentry_core::config::{Origin, Scope};
-use source_sentry_core::evaluate::schedule::{Deadline, DeadlineKind};
+use source_sentry_core::evaluate::schedule::{
+	Deadline, DeadlineKind, TimeZone,
+};
 use source_sentry_core::evaluate::settings::SettingOrigin;
 use source_sentry_core::evaluate::{
 	DocumentState, Evaluation, RuleOrigin, SourceReport, SourceState, Subject,
 	SubjectKind, Timing,
 };
 use source_sentry_core::model::{
-	ClassName, CommitId, DocumentId, Fact, ObjectId, Rule,
+	ClassName, CommitId, DocumentId, Fact, ObjectId, RepoPath, Rule,
 };
 use source_sentry_core::policy::Basis;
 use source_sentry_core::ports::Revision;
@@ -39,6 +42,20 @@ pub(crate) fn instant(at: Timestamp) -> String {
 	} else {
 		at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
 	}
+}
+
+/// A recorded review instant in its configured project time zone.
+pub(crate) fn review_instant(at: Timestamp, zone: &str) -> String {
+	let Ok(zone) = TimeZone::new(zone) else {
+		return instant(at);
+	};
+	let local = zone.local_time(at);
+	let format = if local.second() == 0 && at.subsec_nanosecond() == 0 {
+		"%Y-%m-%d %H:%M %Z"
+	} else {
+		"%Y-%m-%d %H:%M:%S %Z"
+	};
+	local.strftime(format).to_string()
 }
 
 /// The date of an instant, in UTC.
@@ -328,14 +345,95 @@ pub(crate) fn timing_suffix(timing: &Timing) -> String {
 	}
 }
 
+/// The citation edges and reasons documents are due.
+pub(crate) struct Upstreams<'a> {
+	edges: BTreeMap<&'a RepoPath, Vec<&'a RepoPath>>,
+	due: BTreeMap<&'a RepoPath, DueCause>,
+}
+
+/// How to describe an upstream document that is itself due.
+#[derive(Clone, Copy)]
+enum DueCause {
+	UnknownTiming,
+	Scheduled(Option<Deadline>),
+}
+
+impl DueCause {
+	/// Uses the change deadline when it is due on its own, or unknown timing
+	/// when it is what makes the document due.
+	fn for_subject(subject: &Subject, at: Timestamp) -> Self {
+		let deadline = change_deadline(subject);
+		if subject.facts.contains(&Fact::TimingUnknown)
+			&& deadline.is_none_or(|deadline| !deadline.is_due(at))
+		{
+			Self::UnknownTiming
+		} else {
+			Self::Scheduled(deadline)
+		}
+	}
+
+	/// The status after a direct or transitive upstream's name.
+	fn phrase(self) -> String {
+		match self {
+			Self::UnknownTiming => "overdue, timing unknown".to_owned(),
+			Self::Scheduled(Some(deadline)) => {
+				format!("due ({})", review_by(&deadline, "review"))
+			}
+			Self::Scheduled(None) => "due".to_owned(),
+		}
+	}
+}
+
+impl<'a> Upstreams<'a> {
+	/// Indexes current citations, including those of unjudged intermediates,
+	/// and the reasons the documents that are themselves due are due.
+	pub(crate) fn new(evaluation: &'a Evaluation) -> Self {
+		let mut edges: BTreeMap<_, Vec<_>> = BTreeMap::new();
+		for dependency in &evaluation.dependencies {
+			if let DocumentId::Local(path) = &dependency.dependent {
+				edges.entry(path).or_default().push(&dependency.upstream);
+			}
+		}
+		let mut due = BTreeMap::new();
+		for subject in evaluation.subjects.iter().chain(&evaluation.cited) {
+			if subject.facts.contains(&Fact::Due)
+				&& let Some(document) = subject.document()
+				&& let DocumentId::Local(path) = &document.document
+			{
+				due
+					.entry(path)
+					.or_insert_with(|| DueCause::for_subject(subject, evaluation.at));
+			}
+		}
+		Self { edges, due }
+	}
+
+	/// Collects each due document reachable through this citation.
+	fn causes(&self, upstream: &'a RepoPath) -> BTreeMap<&'a RepoPath, DueCause> {
+		let mut due = BTreeMap::new();
+		let mut seen = BTreeSet::new();
+		let mut pending = vec![upstream];
+		while let Some(path) = pending.pop() {
+			if !seen.insert(path) {
+				continue;
+			}
+			if let Some(&cause) = self.due.get(path) {
+				due.insert(path, cause);
+			}
+			pending.extend(self.edges.get(path).into_iter().flatten().copied());
+		}
+		due
+	}
+}
+
 /// The stale sources of a reviewed document and its stale upstreams, one
 /// line each. An unattested document's sources are all unattested, which
 /// its facts already say. An upstream document that is due is named with
-/// its own deadline, from `evaluation`.
-pub(crate) fn changes(
+/// the reason it is due, from `upstreams`, even through intermediate sources.
+pub(crate) fn changes<'a>(
 	workspace: &Workspace,
-	evaluation: &Evaluation,
-	subject: &Subject,
+	upstreams: &Upstreams<'a>,
+	subject: &'a Subject,
 ) -> Vec<String> {
 	let Some(document) = subject.document() else {
 		return Vec::new();
@@ -343,6 +441,7 @@ pub(crate) fn changes(
 	let DocumentState::Live(live) = &document.state else {
 		return Vec::new();
 	};
+	let mut mentioned = BTreeSet::new();
 	live
 		.sources
 		.iter()
@@ -353,16 +452,37 @@ pub(crate) fn changes(
 			if !live.due_upstreams.contains(upstream) {
 				return format!("its source {path} is not up to date");
 			}
-			let due = evaluation
-				.upstream_subjects_of(&DocumentId::Local(upstream.clone()))
-				.find(|found| found.facts.contains(&Fact::Due));
-			match due.and_then(change_deadline).as_ref() {
-				Some(deadline) => format!(
-					"its source {path} is due ({})",
-					review_by(deadline, "review")
+
+			let mut due = upstreams.causes(upstream);
+			let direct = due.remove(upstream);
+			let causes: Vec<_> = due
+				.into_iter()
+				.filter(|(path, _)| {
+					// A direct citation gets its own line. Name other due
+					// documents on the first route that reaches them.
+					!live.due_upstreams.contains(path) && mentioned.insert(*path)
+				})
+				.map(|(path, cause)| {
+					let name = workspace.display_path(path);
+					format!("{name}, which is {}", cause.phrase())
+				})
+				.collect();
+
+			match (direct, causes.is_empty()) {
+				(Some(cause), true) => {
+					format!("its source {path} is {}", cause.phrase())
+				}
+				(Some(cause), false) => format!(
+					"its source {path} is {} and waits on {}",
+					cause.phrase(),
+					causes.join(" and ")
 				),
-				None if due.is_some() => format!("its source {path} is due"),
-				None => format!("its source {path} waits on a document that is due"),
+				(None, true) => {
+					format!("its source {path} waits on a document that is due")
+				}
+				(None, false) => {
+					format!("its source {path} waits on {}", causes.join(" and "))
+				}
 			}
 		}))
 		.collect()

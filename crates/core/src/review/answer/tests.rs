@@ -136,8 +136,8 @@ fn a_reviewed_checkpoint_holds_the_sources_the_review_was_bound_to() {
 		stamp.sources,
 		BTreeMap::from([
 			(path("src/a.rs"), Some(fake_oid(b"bound"))),
-			(path("src/b.rs"), Some(fake_oid(b"b"))),
 			(path("db/0.sql"), None),
+			(path("src/other.rs"), Some(fake_oid(b"other"))),
 		])
 	);
 	assert_eq!(stamp.upstreams, [path("up.md")]);

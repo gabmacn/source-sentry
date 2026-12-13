@@ -48,7 +48,7 @@ pub(super) fn document(
 		paint.with(&position, output::bold),
 		paint.with(&rule, output::dim)
 	);
-	let name = workspace.display_document(&view.compared.document);
+	let name = workspace.display_document(&view.compared.diff.document);
 	let outcome = output::outcome_name(view.outcome);
 	let label = match paint {
 		Paint::Styled => output::outcome_label(view.outcome),
@@ -72,14 +72,15 @@ pub(super) fn document(
 	text.push('\n');
 	text.push_str(&changes(
 		workspace,
-		&view.compared,
+		&view.compared.diff,
 		Some(PREVIEW_LINES),
 		paint,
 		width,
 	));
-	if view.rereads && !view.compared.sources.is_empty() {
+	if view.rereads && !view.compared.diff.sources.is_empty() {
 		let changed = view
 			.compared
+			.diff
 			.sources
 			.iter()
 			.flat_map(|source| &source.entries)

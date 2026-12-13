@@ -218,6 +218,19 @@ fn other_tools_odd_yaml_never_fails_reading() {
 // Locating the key.
 
 #[test]
+fn a_leading_key_with_an_anchor_allows_a_declaration() {
+	let prefix = "---\n&heading title: Example\nkey-copy: *heading\n";
+	let before = format!("{prefix}source-sentry: {{owners: [docs]}}\n---\n");
+	assert_eq!(read_str(&before), Ok(Some(owned_by(&["docs"]))));
+
+	let legal = owned_by(&["legal"]);
+	assert_eq!(
+		write_str(&before, Some(&legal)).unwrap(),
+		format!("{prefix}source-sentry:\n  owners: ['legal']\n---\n")
+	);
+}
+
+#[test]
 fn a_second_key_is_an_error() {
 	assert_eq!(
 		read_str("---\nsource-sentry: {}\ntitle: x\n'source-sentry': {}\n---\n"),
@@ -235,6 +248,7 @@ fn spellings_that_cannot_be_located_are_errors() {
 	for (text, line) in [
 		("---\n? source-sentry\n: {}\n---\n", 2),
 		("---\n{source-sentry: {}}\n---\n", 2),
+		("---\n&anchor source-sentry: {}\n---\n", 2),
 		("---\ntitle: x\n&anchor source-sentry: {}\n---\n", 3),
 		("---\n  title: x\n  source-sentry: {}\n---\n", 3),
 	] {
@@ -479,6 +493,34 @@ fn a_closed_flow_collection_stays_closed_before_an_unclosed_quote() {
 }
 
 #[test]
+fn multiline_siblings_keep_their_continuations_when_whole_yaml_fails() {
+	for sibling in [
+		"title:\n  [\"first\nsource-sentry: {}\nlast\"]\n",
+		"title: # continued\n# before the value\n  &heading\n  [\"first\nsource-sentry: {}\nlast\"]\n",
+		"title: [&heading \"first\n]\nsource-sentry: {}\nlast\"]\n",
+		"title: [!<tag:example.com,2026:title> \"first\n]\nsource-sentry: {}\nlast\"]\n",
+		"&heading title: 'first\nsource-sentry: {}\nlast'\n",
+	] {
+		let before = format!(
+			"---\n{sibling}source-sentry:\n  owners: [docs]\nbroken: [\n---\n# Body\n"
+		);
+		assert!(super::whole::parse(before.as_bytes()).is_none());
+		assert_eq!(
+			read_str(&before),
+			Ok(Some(owned_by(&["docs"]))),
+			"{sibling:?}"
+		);
+
+		assert_eq!(
+			write_str(&before, Some(&owned_by(&["legal"]))).unwrap(),
+			format!(
+				"---\n{sibling}source-sentry:\n  owners: ['legal']\nbroken: [\n---\n# Body\n"
+			)
+		);
+	}
+}
+
+#[test]
 fn values_after_one_that_never_closes_are_read_as_written() {
 	// `tags` never closes. The lines after it are read as written: the title
 	// is quoted text that closes, and the declaration follows it.
@@ -540,6 +582,7 @@ fn a_quote_in_the_declaration_does_not_close_an_earlier_unclosed_value() {
 	// a quoted owner, and the unclosed value after the declaration.
 	for text in [
 		"---\ntitle: \"unclosed\nsource-sentry:\n  owners: [docs]\n---\n",
+		"---\ntitle:\n  \"unclosed\nsource-sentry:\n  owners: [docs]\n---\n",
 		"---\ntags: [a,\nsource-sentry:\n  owners: [\"docs\"]\n---\n",
 		"---\nsource-sentry:\n  owners: [\"docs\"]\ntitle: \"unclosed\n---\n",
 	] {
@@ -600,14 +643,34 @@ fn yaml_1_1_booleans_are_never_numbers_or_booleans() {
 		message.starts_with("`no` is not a whole number"),
 		"{message}"
 	);
-	// Under strict booleans, `no` stays the string it looks like.
+	let (_, at, message) =
+		yaml_error("---\nsource-sentry:\n  sources:\n    - path: no\n---\n");
+	assert_eq!(at, "source-sentry.sources[0].path");
+	assert!(message.contains("quote it: use 'no'"), "{message}");
+
 	let declaration = read_str(
-		"---\nsource-sentry:\n  owners: [yes]\n  sources:\n    - path: no\n---\n",
+		"---\nsource-sentry:\n  owners: ['yes']\n  sources:\n    - path: 'no'\n---\n",
 	)
 	.unwrap()
 	.unwrap();
 	assert_eq!(declaration.owners, ["yes"]);
 	assert_eq!(declaration.sources, [path_source("no")]);
+}
+
+#[test]
+fn frontmatter_resolves_an_explicit_scalar_tag_before_checking_its_type() {
+	let declaration = read_str(
+		"---\nsource-sentry:\n  owners: [!!str true, !!str 123]\n  schedule: \
+		 {grace: !!int '2'}\n---\n",
+	)
+	.unwrap()
+	.unwrap();
+	assert_eq!(declaration.owners, ["true", "123"]);
+	assert_eq!(declaration.schedule.unwrap().grace, Some(2));
+
+	let (_, field, _) =
+		yaml_error("---\nsource-sentry:\n  schedule: {grace: !!str 2}\n---\n");
+	assert_eq!(field, "source-sentry.schedule.grace");
 }
 
 /// A declaration is typed as strictly as a config: a plain number or boolean
@@ -671,6 +734,47 @@ fn a_declaration_is_typed_as_strictly_as_a_config() {
 		declaration.reviewed,
 		Some(review("2026-11-07T14:32:05Z", None))
 	);
+}
+
+#[test]
+fn schedule_is_a_mapping_with_optional_whole_number_grace() {
+	for value in ["2", "[null, 2]"] {
+		let text = format!("---\nsource-sentry:\n  schedule: {value}\n---\n");
+		let (_, field, message) = yaml_error(&text);
+		assert_eq!(field, "source-sentry.schedule");
+		assert!(message.contains("expected mapping start"), "{message}");
+	}
+
+	for (mapping, expected) in [("{}", None), ("{grace: 2}", Some(2))] {
+		let text = format!("---\nsource-sentry:\n  schedule: {mapping}\n---\n");
+		assert_eq!(
+			read_str(&text).unwrap().unwrap().schedule.unwrap().grace,
+			expected
+		);
+	}
+
+	let (_, field, _) =
+		yaml_error("---\nsource-sentry:\n  schedule: {grace: null}\n---\n");
+	assert_eq!(field, "source-sentry.schedule.grace");
+}
+
+#[test]
+fn legacy_booleans_are_rejected_as_bare_text_in_the_declaration_only() {
+	for value in ["on", "OFF", "Yes", "no", "y", "N"] {
+		let text = format!(
+			"---\ntitle: {value}\nsource-sentry:\n  owners: [{value}]\n---\n"
+		);
+		let (position, field, message) = yaml_error(&text);
+		assert_eq!(position.unwrap().line, 4);
+		assert_eq!(field, "source-sentry.owners[0]");
+		assert!(message.contains(&format!("quote it: use '{value}'")));
+	}
+
+	for value in ["'on'", "!!str on"] {
+		let text =
+			format!("---\ntitle: on\nsource-sentry:\n  owners: [{value}]\n---\n");
+		assert_eq!(read_str(&text).unwrap(), Some(owned_by(&["on"])));
+	}
 }
 
 #[test]
@@ -823,6 +927,16 @@ fn an_unpaired_source_is_reported_in_declaration_order() {
 		read("", "    - path: 'a'\n    - path: 'a'\n"),
 		DeclarationError::Duplicate { at, .. } if at == "source-sentry.sources[1].path"
 	));
+
+	// A valid preceding source leaves the unpaired source at its own index.
+	assert_eq!(
+		read("", "    - path: 'a'\n"),
+		DeclarationError::Unpaired {
+			at: "source-sentry.sources[1]".to_owned(),
+			present: "oid",
+			missing: "reviewed",
+		}
+	);
 
 	// A source's own pairing comes before its path.
 	assert_eq!(
@@ -1033,6 +1147,37 @@ fn rewriting_preserves_every_other_byte() {
 	let platform = owned_by(&["platform"]);
 	assert_eq!(write_str(before, Some(&platform)).unwrap(), after);
 	assert_eq!(read_str(after), Ok(Some(platform)));
+}
+
+#[test]
+fn trailing_blank_lines_in_a_block_scalar_survive_a_rewrite() {
+	for (header, owner, separator) in [
+		("|+", "Guidance\n\n\n", ""),
+		(">2+ # keep", "Guidance\n\n\n", ""),
+		("|", "Guidance\n", "\n\n"),
+	] {
+		for suffix in ["category: examples\n", "broken: [\n", "# kept\n", ""] {
+			for eol in ["\n", "\r\n"] {
+				let before = format!(
+					"---\ntitle: Example\nsource-sentry:\n  owners:\n    - {header}\n      Guidance\n\n\n{suffix}---\n# Body\n"
+				)
+				.replace('\n', eol);
+				let declaration = read_str(&before).unwrap().unwrap();
+				assert_eq!(declaration, owned_by(&[owner]));
+
+				let revised = Declaration {
+					sources: vec![path_source("src.txt")],
+					..declaration
+				};
+				let after = write_str(&before, Some(&revised)).unwrap();
+				assert_eq!(read_str(&after), Ok(Some(revised)));
+				let ending =
+					format!("    - path: 'src.txt'\n{separator}{suffix}---\n# Body\n")
+						.replace('\n', eol);
+				assert!(after.ends_with(&ending), "{after:?}");
+			}
+		}
+	}
 }
 
 #[test]

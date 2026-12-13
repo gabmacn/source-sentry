@@ -21,6 +21,8 @@
 
 mod shape;
 
+pub(crate) use shape::check_json;
+
 use std::{collections::BTreeMap, fmt};
 
 use serde::{
@@ -198,6 +200,9 @@ pub enum KeyError {
 	/// A local key that names a lockfile, which lockfiles never declare.
 	#[error("a lockfile declares documents, never other lockfiles")]
 	Lockfile,
+	/// A local key that names a paired config with an empty owner name.
+	#[error("the key names a paired config with an empty owner name")]
+	EmptyOwnerConfig,
 	/// A local key that no repository path may use.
 	#[error(transparent)]
 	Path(PathError),
@@ -224,7 +229,8 @@ impl LocalLockfile {
 	/// Fails when the bytes are not valid JSON or repeat a key in any object;
 	/// when `schema` is not [`SCHEMA`]; when a field is unknown, missing or
 	/// malformed; when a key is not a canonical path strictly inside `directory`
-	/// (no leading `/`, `./`, `..` or empty component) or names a lockfile; and
+	/// (no leading `/`, `./`, `..` or empty component) or names a lockfile or
+	/// a paired config with an empty owner name; and
 	/// when a tombstone list is empty or not in chronological retirement order;
 	/// when a declaration carries `url`, has a path source with only one of `oid`
 	/// and `reviewed`, repeats a source, or has a source path that does not
@@ -277,7 +283,8 @@ impl LocalLockfile {
 	/// # Errors
 	///
 	/// Fails when a document is not strictly inside [`Self::directory`],
-	/// when its key would name a lockfile, and when a declaration breaks a
+	/// when its key would name a lockfile or a paired config with an empty
+	/// owner name, and when a declaration breaks a
 	/// rule that [`Self::parse`] checks, so that every written lockfile
 	/// parses again.
 	pub fn to_bytes(&self) -> Result<Vec<u8>, LockfileError> {
@@ -532,8 +539,13 @@ fn validate_tombstones(
 
 /// Parses `bytes` up to the point where keys need interpreting.
 fn parse_raw(bytes: &[u8]) -> Result<RawLockfile, LockfileError> {
+	if let Err(error) = check_schema(bytes) {
+		check_json(bytes)?;
+		return Err(error);
+	}
+
 	shape::check(bytes)?;
-	check_schema(bytes)?;
+
 	let mut deserializer = serde_json::Deserializer::from_slice(bytes);
 	// `shape::check` has already rejected anything after the value.
 	let raw: RawLockfile = serde_path_to_error::deserialize(&mut deserializer)
@@ -559,8 +571,8 @@ fn parse_raw(bytes: &[u8]) -> Result<RawLockfile, LockfileError> {
 /// interpreted, since another schema may lay its fields out differently. A
 /// missing `schema` is left to the full parse, which reports it.
 ///
-/// `shape::check` has already accepted `bytes` as one JSON value. A value
-/// that is not an object has no `schema`, and the full parse reports it too.
+/// A value that is not a JSON object has no `schema`. The full parse
+/// reports errors from that input.
 fn check_schema(bytes: &[u8]) -> Result<(), LockfileError> {
 	let Ok(WrittenSchema(Some(schema))) = serde_json::from_slice(bytes) else {
 		return Ok(());
@@ -620,7 +632,8 @@ impl<'de> Visitor<'de> for WrittenSchemaVisitor {
 ///
 /// The key must be exactly the canonical spelling of a path strictly inside
 /// `directory`: no leading `/`, no `.`, `..` or empty components, no
-/// trailing `/`, and not a lockfile.
+/// trailing `/`. A lockfile or paired config with an empty owner name is
+/// metadata and cannot be a local key.
 fn local_key(directory: &RepoPath, key: &str) -> Result<RepoPath, KeyError> {
 	if key.starts_with('/') {
 		return Err(KeyError::Rooted);
@@ -637,10 +650,15 @@ fn local_key(directory: &RepoPath, key: &str) -> Result<RepoPath, KeyError> {
 			canonical: relative.as_str().to_owned(),
 		});
 	}
-	if relative.file_name() == Some(crate::LOCKFILE_NAME) {
+	let path = directory.join(key).map_err(KeyError::Path)?;
+	if path.is_lockfile() {
 		return Err(KeyError::Lockfile);
 	}
-	directory.join(key).map_err(KeyError::Path)
+	if path.file_name() == Some(".yaml") && path.in_owner_directory() {
+		return Err(KeyError::EmptyOwnerConfig);
+	}
+
+	Ok(path)
 }
 
 /// Parses a remote key.

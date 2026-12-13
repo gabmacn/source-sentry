@@ -142,8 +142,9 @@ with `git add`, even before it is committed.
   content is known.
 - A **submodule** is not supported, and is reported.
 - A file whose line endings in the index contradict its attributes is
-  reported with the remedy, `git add --renormalize .`, because hashing and
-  adding would otherwise disagree about its content.
+  reported with a `git add --renormalize` command for that file, because
+  hashing and adding would otherwise disagree about its content. If the
+  file is in a merge conflict, resolve it and stage the resolution first.
 - A **symbolic link** is compared as git stores it and is never followed.
   Declare the file it points to as a source of its own.
 
@@ -154,9 +155,14 @@ the document's schedule turns the clock into a deadline. From the start of
 its due day the document is also `due`, and past the deadline it is also
 `overdue`.
 
-**A clock starts at the commit where the source first differed from its
-reviewed version.** Source Sentry finds it by walking the history backwards
-from the commit being checked.
+**Source Sentry dates a change to the commit where the source first
+differed from its reviewed version.** It walks the history backwards from
+the commit being checked. The clock starts no earlier than the commit that
+introduced the source or pattern membership.
+
+A reviewed pattern member that stops matching because the pattern was
+narrowed starts its clock at the narrowing commit if it was still fresh.
+An already-drifted member keeps its earlier clock.
 
 > **Why.** Dating from history gives the same answer on a laptop and in CI,
 > today and next month. A date taken from the machine that runs the check
@@ -311,9 +317,10 @@ never to a context.**
 
 `cadence: null` removes an inherited cadence without cutting the rest of
 the inheritance. The supported rules have limits: no time of day, no count
-or end date, no list mixing plain and numbered weekdays, numbered weekdays
-from -4 to 5 in a monthly rule and from -52 to 53 in a yearly one, and no
-occurrence more than 400 years ahead.
+or end date, no list mixing plain and numbered weekdays, and numbered weekdays
+from -4 to 5 in a monthly rule and from -52 to 53 in a yearly one.
+`INTERVAL` can be at most 65,535. Each search for the next occurrence
+looks up to 400 years ahead.
 
 ## Reread schedules
 
@@ -581,7 +588,10 @@ are errors.
 
 **So does being due,** as `upstream-due`: a document is treated as its
 upstream document is, a notice while that document waits for its review
-day, and a warning once it is due.
+day, and a warning once it is due. The human `check` report names the
+immediate citations and each upstream document that is itself due, with
+its deadline when known. A due document reached by several citation paths
+is named once in the dependant's details.
 
 > **Why.** Otherwise the documents that depend on a scheduled document
 > would turn CI red while it waits, and the batching would be lost for the
@@ -596,8 +606,12 @@ Updating a declaration in frontmatter leaves every other key, the text and
 the line endings exactly as they were.
 
 **A declaration in frontmatter is typed as strictly as a config:** a bare
-number or boolean where text belongs, such as `owners: [123]`, and a quoted
-number where a number belongs, such as `grace: '2'`, are errors.
+number or boolean where text belongs, such as `owners: [123]` or the old
+Boolean spelling in `owners: [on]`, is an error. A quoted number where a
+number belongs, such as `grace: '2'`, is also an error. A supported
+explicit YAML tag sets the scalar's type, so `owners: [!!str 123]` and
+`grace: !!int '2'` are valid. An explicit `!!null` tag requires one of
+the [null spellings below](#configuration).
 
 ## Paths
 
@@ -630,8 +644,22 @@ Paths are stored in one canonical spelling, with `/` separators.
 > differ between machines.
 
 Paths are matched with globs, and series versions with regular expressions.
-Source patterns allow `{a,b}` alternation. Config patterns, such as
-`documents.ignore`, use `.gitignore` syntax, in which braces are literal.
+Source patterns allow `{a,b}` alternation. The spelling of the declaration
+chooses the base directory before braces are interpreted. Each arm matches
+as it would on its own from that base, so `input/{**,a}/leaf.rs` also
+matches `input/leaf.rs` because `**` can match zero directories. An empty
+arm can omit part of the pattern. For example, `{,a}b.txt` matches `b.txt`
+and `ab.txt`. Empty and `.` components are skipped in each arm. For
+example, `{/a,./b}` beside
+`docs/guide.md` matches `docs/a` and `docs/b`. Each arm resolves `..`
+against its preceding component, so `/input/{a/..,b}/leaf.rs` matches
+`input/leaf.rs` and `input/b/leaf.rs` from the project root. An invalid
+arm makes the entire pattern invalid. This includes an empty pattern
+body, as in `{,leaf.txt}` or `/{,leaf.txt}`, or an arm that resolves to
+the repository root, as in `/{.,leaf.txt}` in the root project. An arm
+is also invalid if it goes above the repository root or uses `..` to
+remove a wildcard component. Config patterns such as `documents.ignore`
+use `.gitignore` syntax, in which braces are literal.
 
 > **Why.** Globs are what `.gitignore` taught everyone, and the punctuation
 > and anchoring of regular expressions are error-prone for paths. Parsing a
@@ -642,6 +670,14 @@ Source patterns allow `{a,b}` alternation. Config patterns, such as
 **A pattern expands into files that are each reviewed at their own
 version.** A file that newly matches is a source that was never reviewed; a
 file that no longer matches is a change too.
+
+A source pattern cannot end with `/`, including after substituting any
+brace alternative. For example, `dir/{,leaf.txt}` is invalid because its
+empty arm leaves `dir/`. An empty arm can still omit an interior
+component, so `dir/{,sub}/leaf.txt` matches both `dir/leaf.txt` and
+`dir/sub/leaf.txt`.
+Remove a trailing slash to name a file, or use a glob such as `dir/**` for
+the files beneath a directory.
 
 > **Why.** Patterns give finer control than naming a directory, and new
 > files are picked up without anyone remembering to declare them.
@@ -679,7 +715,13 @@ are no longer checked.
 
 **Removing a document is explicit.** `retire` replaces its lockfile entry
 with a tombstone that keeps its seal. A record deleted without one is an
-integrity error.
+integrity error. You can retire a record if its seal is broken or if the
+seal could not be checked. The retirement plan shows the sealed and current
+object IDs when they differ, or reports why the record could not be
+compared with its seal, including in a dry run.
+A local tombstone also keeps the document's rename history, so its series
+credit and the drift clocks of documents that cite it survive a rename and
+retirement committed together.
 
 > **Why.** The removal of a record should be as visible as the record was.
 > Tombstones sit in their own section, so a path can be used again later.
@@ -711,11 +753,12 @@ declaration without any review. `check` points to the command but never
 registers anything itself.
 
 **A cadence on a series asks for one completed entry per window.** An entry
-completes once: a record when its seal is committed, a living entry when
-all its sources are first reviewed, a pattern that matches nothing
-included: it must have been reviewed itself. A window that closes without
-a completion is `overdue`; once a later entry completes, the skipped window
-becomes `missed`.
+completes once. A record completes when its seal is committed. A living
+entry completes when its first set of fully attested sources is recorded.
+Removing a source can complete the entry if its remaining sources are all
+attested. A pattern that matches nothing still needs its own review. A
+window that closes without a completion is `overdue`. When a later entry
+completes, the skipped window becomes `missed`.
 
 > **Why.** Counting completions accepts work finished early, refuses to
 > count a file that merely exists, and keeps later changes from rewriting
@@ -742,7 +785,11 @@ documents in one file, merge keys, unsupported tags, the old booleans
 such as `yes` and `no`, a bare number or boolean where text belongs, such
 as `owners: [123]`, and a quoted one where a number or boolean belongs,
 such as `grace: '2'`, are errors, each naming the file, the setting and
-the correction.
+the correction. A supported explicit YAML tag sets the scalar's type before
+the field is checked. For example, `!!str 123` is text, `!!int '2'` is an
+integer, and `!!bool 'true'` is a boolean. An explicit `!!null` tag accepts
+`null`, `Null`, `NULL`, `~`, or an empty value. Other values under that
+tag are errors in configs, presets and declarations.
 
 > **Why.** YAML was chosen to match frontmatter, and its loose corners are
 > where a policy file silently means something other than what was
@@ -764,14 +811,18 @@ most 32 deep, and one config's imports may expand to at most 4,096 presets,
 each repeated import counted every time; passing either limit is a
 configuration error.
 
-**Classes and contexts are declared in one place,** the project's config.
+**Declare classes and contexts in the project's config or in a preset it
+imports directly.** Directory configs, paired configs and other presets
+cannot import a preset that declares classes or contexts. Repeated imports of
+the same preset count each written definition once. Definitions of the same
+class or context in two files are a configuration error.
 
-> **Why.** A preset is then valid or invalid on its own, whoever imports
-> it.
+> **Why.** The project's config shows where all of its class and context
+> definitions come from, including definitions shared across projects.
 
-**Settings never live in lockfiles.** Lockfiles are written by commands;
-policy is written by people. `explain` shows where each effective setting
-comes from.
+**A lockfile declaration can add classes and owners and set the
+document's schedule.** Classes and contexts are defined in project
+configuration. `explain` shows where each effective setting comes from.
 
 ## Projects
 
@@ -793,9 +844,10 @@ settings only by importing a preset by name.
 
 **A document belongs to the project its path lies in,** and its declaration
 lives there. When a source is a document of another project, only that
-document's freshness is read, never the other project's contexts. Of that
-project, `check` evaluates only the cited document and what it depends on.
-Its report includes that project's configuration errors, the errors met
+document's freshness and dependencies are evaluated. The other project's
+contexts and scoped rules are ignored, so errors in them stay with that
+project. The citing report includes errors in the rest of that project's
+configuration, the errors met
 while hashing the cited document's own sources, and an unreadable lockfile
 in the cited document's directory or one above it in that project, which
 could hold its declaration. A fault in an unrelated document of that
@@ -822,19 +874,22 @@ tracked by identity:
 
 Remote documents are kept in one lockfile per **owner**, under
 `.source-sentry/remotes/`. The owner's name is the lockfile's name without
-`.lock`, and it uses ASCII letters, digits, `-`, `_` and `.`, and does not
-start with `.`. `check` refuses an owner lockfile or a paired config with
-any other name.
+`.lock`. A valid name starts with an ASCII letter, digit, `-` or `_`, and
+can also contain `.` after the first character. A file named just `.lock`
+or `.yaml` in that directory is an owner file with an invalid empty name.
+`check` and `migrate` report the invalid name.
 
 > **Why.** Conflicts follow the people who edit, not the services that
 > host, and a file per owner lets `CODEOWNERS` protect, for example, the
 > legal team's reviews.
 
-An identity is tracked in one owner lockfile only, in the whole
-repository. A remote document may move between owners, in its project or
-into another, but the same identity in two owner lockfiles at once is a
-double claim, even when they belong to different projects: `check`
-reports it in each of those projects, and `track` refuses to create it.
+Keep a remote identity's live entry and all its tombstones in one owner
+lockfile across the repository. A remote document may move between owners
+within or across projects, carrying its tombstones. `check` reports a
+double claim when two owner lockfiles have a live entry for the same
+identity, and a retirement conflict when an identity's tombstones and
+other entries span owner lockfiles. It reports the conflict in each
+project concerned, and `track` refuses to create it.
 
 Source Sentry does not contact the services. Whether a remote document
 still exists is unknown to it, and a remote document cannot be a record or
@@ -856,6 +911,13 @@ the question, `--dry-run` prints the plan only, and without a terminal or
 
 **A change is applied completely or not at all,** and a refusal says what is
 wrong and what to do. `--yes` never overrides a refusal.
+
+**Creating a file or restoring a deleted file requires a free path.** If
+another program creates something there before placement, the command
+leaves it in place and reports a stale plan (exit 4). During rollback the
+error also names the backup so you can recover the deleted file. Both
+placements require hard-link support on the volume. Source Sentry refuses
+the placement if hard linking fails.
 
 **A file that a command creates is marked intent-to-add,** and the command
 says so. This is the only change Source Sentry ever makes to the index.

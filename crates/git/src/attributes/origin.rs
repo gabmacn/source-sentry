@@ -18,7 +18,7 @@ use std::{
 use source_sentry_core::ports::RepoPath;
 
 use super::{
-	State,
+	MAX_LINE_LENGTH, State,
 	wildmatch::{Flags, wildmatch},
 };
 use crate::{
@@ -26,8 +26,6 @@ use crate::{
 	quote::unquote,
 };
 
-/// Git ignores attribute lines this long or longer (`ATTR_MAX_LINE_LENGTH`).
-const MAX_LINE_LENGTH: usize = 2048;
 /// Bounds macro expansion, which git leaves to its "fill each attribute once"
 /// rule; a cycle cannot recurse further than the number of macros anyway.
 const MAX_MACRO_DEPTH: usize = 64;

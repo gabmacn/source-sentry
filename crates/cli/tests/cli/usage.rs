@@ -1,6 +1,6 @@
 //! Usage: invalid command lines exit 64, help and the version exit 0.
 
-use crate::support::TestRepo;
+use crate::support::{BINARY, TestRepo};
 
 #[test]
 fn invalid_usage_exits_64() {
@@ -72,6 +72,41 @@ fn invalid_usage_exits_64() {
 }
 
 #[test]
+fn evaluation_instant_range_errors_explain_the_utc_bounds() {
+	let repo = TestRepo::init();
+	for at in [
+		"9999-12-31T00:00:00Z",
+		"9999-12-30T22:00:01Z",
+		"9999-12-30T00:02:00-21:59",
+	] {
+		let run = repo.run(&["check", "--at", at]);
+		run.expect_code(64);
+		assert!(
+			run.stderr.contains(
+				"is outside the supported range (-000001-12-31T00:01:00Z through 9999-12-30T22:00:00.999999999Z, in UTC)"
+			),
+			"{run:?}"
+		);
+		assert!(!run.stderr.contains("not an RFC 3339 instant"), "{run:?}");
+		assert!(!run.stderr.contains("Unix timestamp seconds"), "{run:?}");
+	}
+	for at in [
+		"0000-01-01T00:00:00+23:59",
+		"9999-12-30T22:00:00.999999999Z",
+		"9999-12-31T00:00:00.999999999+02:00",
+	] {
+		repo.run(&["check", "--at", at]).expect_code(0);
+	}
+
+	let invalid = repo.run(&["check", "--at", "2026-02-30T00:00:00Z"]);
+	invalid.expect_code(64);
+	assert!(
+		invalid.stderr.contains("not an RFC 3339 instant"),
+		"{invalid:?}"
+	);
+}
+
+#[test]
 fn help_and_version_exit_0() {
 	let repo = TestRepo::init();
 	for args in [
@@ -94,6 +129,62 @@ fn help_and_version_exit_0() {
 	// The mark is for terminals; redirected help is plain text.
 	let top = repo.run(&["--help"]);
 	assert!(!top.stdout.contains('█'), "{}", top.stdout);
+}
+
+#[test]
+fn color_never_keeps_help_and_usage_plain_even_when_the_shell_forces_color() {
+	for (args, code, expected) in [
+		(&["--color", "never", "--help"][..], 0, "Usage:"),
+		(&["--color", "never", "help", "review"], 0, "Usage:"),
+		(&["review", "--color=never", "--help"], 0, "Usage:"),
+		(
+			&["--color", "never", "review", "--bad"],
+			64,
+			"unexpected argument",
+		),
+		(
+			&["review", "--color=never", "--bad"],
+			64,
+			"unexpected argument",
+		),
+	] {
+		let output = std::process::Command::new(BINARY)
+			.args(args)
+			.env_remove("NO_COLOR")
+			.env("CLICOLOR_FORCE", "1")
+			.output()
+			.unwrap();
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		let stderr = String::from_utf8(output.stderr).unwrap();
+
+		assert_eq!(output.status.code(), Some(code), "{args:?}");
+		assert!(if code == 0 { &stdout } else { &stderr }.contains(expected));
+		assert!(
+			!stdout.contains('\x1b') && !stderr.contains('\x1b'),
+			"{args:?}"
+		);
+	}
+}
+
+#[test]
+fn quiet_help_describes_the_output_the_option_keeps() {
+	let repo = TestRepo::init();
+	for command in ["check", "completions"] {
+		let help = repo.run(&[command, "--help"]);
+		help.expect_code(0);
+		let text = help.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+		assert!(
+			text
+				.contains("keeping errors, requested output and terminal interactions"),
+			"{command}: {text}"
+		);
+	}
+
+	let ordinary = repo.run(&["completions", "bash"]);
+	let quiet = repo.run(&["--quiet", "completions", "bash"]);
+	ordinary.expect_code(0);
+	quiet.expect_code(0);
+	assert_eq!(quiet.stdout, ordinary.stdout);
 }
 
 /// The JSON `attest` array is written to run from the document's project

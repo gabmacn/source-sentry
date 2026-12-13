@@ -17,6 +17,467 @@ use crate::model::{
 };
 use crate::testing::path;
 
+#[test]
+fn brace_arms_match_like_their_standalone_patterns() {
+	let tracked = [
+		"leaf.rs",
+		"input/leaf.rs",
+		"input/a/leaf.rs",
+		"input/a/deep/leaf.rs",
+		"input/d/n/leaf.rs",
+		"input/other.txt",
+		"input/.a/leaf.rs",
+		"input/preleaf.rs",
+		"input/pre0/leaf.rs",
+		"input/pre0/deep/leaf.rs",
+		"input/ax/leaf.rs",
+		"input/{}/leaf.rs",
+		"elsewhere/leaf.rs",
+		"input/source-sentry.lock",
+	]
+	.into_iter()
+	.map(path)
+	.collect();
+	for (braced, arms) in [
+		(
+			"/input/{**,a}/leaf.rs",
+			["/input/**/leaf.rs", "/input/a/leaf.rs"],
+		),
+		(
+			"/input/{a,**}/leaf.rs",
+			["/input/a/leaf.rs", "/input/**/leaf.rs"],
+		),
+		("/input/{**,a}", ["/input/**", "/input/a"]),
+		("/{**,a}/leaf.rs", ["/**/leaf.rs", "/a/leaf.rs"]),
+		(
+			"/input/{*,a}*/leaf.rs",
+			["/input/**/leaf.rs", "/input/a*/leaf.rs"],
+		),
+		(
+			"/input/{**,a}x/leaf.rs",
+			["/input/**x/leaf.rs", "/input/ax/leaf.rs"],
+		),
+		(
+			"/input/pre{**/leaf,leaf}.rs",
+			["/input/pre**/leaf.rs", "/input/preleaf.rs"],
+		),
+		(
+			"/input/{**,a}{/leaf.rs}",
+			["/input/**/leaf.rs", "/input/a/leaf.rs"],
+		),
+		(
+			"/input/{{**,a},b}/leaf.rs",
+			["/input/**/leaf.rs", "/input/{a,b}/leaf.rs"],
+		),
+		(
+			"/input/{[{}]?,**}/leaf.rs",
+			["/input/[{}]?/leaf.rs", "/input/**/leaf.rs"],
+		),
+		(
+			"/input/{/other.txt,**/leaf.rs}",
+			["/input//other.txt", "/input/**/leaf.rs"],
+		),
+		(
+			"/input/{./a,d/**}/leaf.rs",
+			["/input/./a/leaf.rs", "/input/d/**/leaf.rs"],
+		),
+		(
+			"/input/{{.,.a},a///}/leaf.rs",
+			["/input/{.,.a}/leaf.rs", "/input/a////leaf.rs"],
+		),
+		(
+			"/input/{**/.,other.txt}",
+			["/input/**/.", "/input/other.txt"],
+		),
+		(
+			"/input/{other.txt/,a/leaf.rs}/.",
+			["/input/other.txt//.", "/input/a/leaf.rs/."],
+		),
+	] {
+		let expected: BTreeSet<_> = arms
+			.iter()
+			.flat_map(|arm| SourceGlob::compile(None, arm).unwrap().expand(&tracked))
+			.collect();
+		let found = SourceGlob::compile(None, braced).unwrap().expand(&tracked);
+		assert_eq!(found, expected, "{braced}");
+	}
+}
+
+#[test]
+fn empty_brace_arms_match_like_their_standalone_patterns() {
+	let tracked = paths(&[
+		"ab.txt",
+		"b.txt",
+		"b.txtx",
+		"ab.txtx",
+		"leaf.rs",
+		"input",
+		"input/a",
+		"input/leaf.rs",
+		"input/a/leaf.rs",
+		"input/a/deep/leaf.rs",
+		"input/c/leaf.rs",
+		"docs/a",
+		"docs/b",
+	])
+	.into_iter()
+	.collect();
+	for (braced, arms) in [
+		("/{,a}b.txt", &["/b.txt", "/ab.txt"][..]),
+		("/{a,,}b.txt", &["/b.txt", "/ab.txt"]),
+		("/{{},a}{,}b.txt", &["/b.txt", "/ab.txt"]),
+		(
+			"/{{a,},}b.txt{,x}",
+			&["/ab.txt", "/b.txt", "/ab.txtx", "/b.txtx"],
+		),
+		("/{,input}/leaf.rs", &["/leaf.rs", "/input/leaf.rs"]),
+		(
+			"/input/{,a}/leaf.rs",
+			&["/input/leaf.rs", "/input/a/leaf.rs"],
+		),
+		(
+			"/input/{a/,}leaf.rs",
+			&["/input/leaf.rs", "/input/a/leaf.rs"],
+		),
+		("/input/{,a}/.", &["/input", "/input/a"]),
+		(
+			"/input/{,**,b/..}/leaf.rs",
+			&["/input/leaf.rs", "/input/**/leaf.rs", "/input/b/../leaf.rs"],
+		),
+		(
+			"/input/{,c}/{,a/..}/leaf.rs",
+			&["/input/leaf.rs", "/input/c/leaf.rs"],
+		),
+		(
+			"/input/a/.{,b}./leaf.rs",
+			&["/input/a/../leaf.rs", "/input/a/.b./leaf.rs"],
+		),
+		("/docs/{/,}a", &["/docs/a"]),
+	] {
+		let expected = arms
+			.iter()
+			.flat_map(|arm| SourceGlob::compile(None, arm).unwrap().expand(&tracked))
+			.collect();
+		let glob = SourceGlob::compile(None, braced).unwrap();
+		assert_eq!(glob.expand(&tracked), expected, "{braced}");
+		let rooted = glob.rooted();
+		assert_eq!(
+			SourceGlob::compile(None, &rooted).unwrap().expand(&tracked),
+			expected,
+			"{braced} rooted as {rooted}"
+		);
+	}
+}
+
+#[test]
+fn a_brace_arm_cannot_end_the_pattern_with_a_slash() {
+	for pattern in [
+		"/input/{a/,b}",
+		"/input/{a,{b/,c}}{}",
+		"/input/{a,b}/{}",
+		"/input/{,a}",
+		"/input/{,a,}",
+		"/input/{{,a},b}",
+		"/input/{a,b/}{,{,a}}",
+		":/input/{a,b/}{,a}{b,}",
+		"/input/{,}",
+		"/./{}",
+	] {
+		assert_eq!(
+			SourceGlob::compile(None, pattern).unwrap_err(),
+			PatternProblem::TrailingSlash,
+			"{pattern}"
+		);
+	}
+
+	// A slash in a class isn't a path separator.
+	assert!(SourceGlob::compile(None, "/input/{a,[/-0]}").is_ok());
+}
+
+#[test]
+fn brace_arms_normalize_slash_delimited_class_components_like_standalone_patterns()
+ {
+	let tracked = ["input/leafx", "input/ax", "input/bx", "input/.x"]
+		.into_iter()
+		.map(path)
+		.collect();
+	for class in [
+		"[a/./b]",
+		"[a//b]",
+		"[a/c/../b]",
+		"[a/z-a/../b]",
+		"[!a/./b]",
+	] {
+		let pattern = format!("/input/{{a/../leaf,{class}}}x");
+		let expected: BTreeSet<_> =
+			["/input/a/../leafx".to_owned(), format!("/input/{class}x")]
+				.iter()
+				.flat_map(|arm| {
+					SourceGlob::compile(None, arm).unwrap().expand(&tracked)
+				})
+				.collect();
+		assert_eq!(
+			SourceGlob::compile(None, &pattern)
+				.unwrap()
+				.expand(&tracked),
+			expected,
+			"{pattern}"
+		);
+	}
+
+	assert_eq!(
+		SourceGlob::compile(None, "/input/{leaf,[a/../b]}x").unwrap_err(),
+		PatternProblem::ParentAfterWildcard
+	);
+	let pattern = "/input/{a/../leaf,[a/./b]}x";
+	assert_eq!(
+		SourceGlob::compile(None, pattern).unwrap().rooted(),
+		pattern
+	);
+}
+
+#[test]
+fn a_brace_arm_cannot_change_the_authored_anchor() {
+	let document = path("docs/guide.md");
+	for pattern in ["/{/a,./b}", "/./{/a,./b}", ":/{/a,./b}", "../{/a,./b}"] {
+		let glob = SourceGlob::compile(Some(&document), pattern).unwrap();
+		assert_eq!(glob.rooted(), "/{/a,./b}");
+		assert!(glob.is_match(&path("a")), "{pattern}");
+		assert!(glob.is_match(&path("b")), "{pattern}");
+		assert!(!glob.is_match(&path("docs/a")), "{pattern}");
+	}
+
+	for pattern in ["{/a,./b}", "/docs/{/a,./b}"] {
+		let glob = SourceGlob::compile(Some(&document), pattern).unwrap();
+		assert_eq!(glob.rooted(), "/docs/{/a,./b}");
+		assert!(glob.is_match(&path("docs/a")), "{pattern}");
+		assert!(glob.is_match(&path("docs/b")), "{pattern}");
+		assert!(!glob.is_match(&path("a")), "{pattern}");
+	}
+
+	let project = path("project");
+	let document = path("project/docs/guide.md");
+	let glob =
+		SourceGlob::compile_project(&project, Some(&document), "/{/a,b}").unwrap();
+	for file in ["project/a", "project/b"] {
+		assert!(glob.is_match(&path(file)), "{file}");
+	}
+	for file in ["a", "project/docs/a"] {
+		assert!(!glob.is_match(&path(file)), "{file}");
+	}
+}
+
+#[test]
+fn braces_resolve_parents_per_arm() {
+	let tracked = paths(&[
+		"leaf.rs",
+		"input/leaf.rs",
+		"input/a/leaf.rs",
+		"input/b/leaf.rs",
+		"input/c/leaf.rs",
+		"input/x/deep/leaf.rs",
+		"docs/[draft]/leaf.rs",
+		"docs/leaf.rs",
+	])
+	.into_iter()
+	.collect();
+	for (pattern, expected) in [
+		(
+			"/input/{a/..,b}/leaf.rs",
+			&["input/leaf.rs", "input/b/leaf.rs"][..],
+		),
+		(
+			"/input/{a/../leaf.rs,b/leaf.rs}",
+			&["input/leaf.rs", "input/b/leaf.rs"][..],
+		),
+		("/input/{..,b}/leaf.rs", &["leaf.rs", "input/b/leaf.rs"][..]),
+		(
+			"/input/{{a/..,b/./../c},b}/leaf.rs",
+			&["input/leaf.rs", "input/b/leaf.rs", "input/c/leaf.rs"][..],
+		),
+		(
+			"/input/{a/./../**,b}/leaf.rs",
+			&[
+				"input/leaf.rs",
+				"input/a/leaf.rs",
+				"input/b/leaf.rs",
+				"input/c/leaf.rs",
+				"input/x/deep/leaf.rs",
+			][..],
+		),
+		("/input/a/{.,b}./leaf.rs", &["input/leaf.rs"][..]),
+		(
+			"{../leaf.rs,leaf.rs}",
+			&["docs/[draft]/leaf.rs", "docs/leaf.rs"][..],
+		),
+	] {
+		let document = path("docs/[draft]/guide.md");
+		let glob = SourceGlob::compile(Some(&document), pattern).unwrap();
+		assert_eq!(
+			glob.expand(&tracked),
+			paths(expected).into_iter().collect(),
+			"{pattern}"
+		);
+	}
+}
+
+#[test]
+fn any_invalid_parent_rejects_the_whole_source_pattern() {
+	for (pattern, problem) in [
+		(
+			"/input/{a/..,*/..}/leaf.rs",
+			PatternProblem::ParentAfterWildcard,
+		),
+		(
+			"/input/{a/../leaf.rs,b/[ab]/../leaf.rs}",
+			PatternProblem::ParentAfterWildcard,
+		),
+		(
+			"/input/{../..,b}/leaf.rs",
+			PatternProblem::EscapesRepository,
+		),
+		(
+			"/input/{a,../..}/leaf.rs",
+			PatternProblem::EscapesRepository,
+		),
+		(
+			"/input/{../..,b/./../c}/leaf.rs",
+			PatternProblem::EscapesRepository,
+		),
+		("/{a/..,b/..}", PatternProblem::Root),
+	] {
+		assert_eq!(
+			SourceGlob::compile(None, pattern).unwrap_err(),
+			problem,
+			"{pattern}",
+		);
+	}
+}
+
+#[test]
+fn a_brace_arm_cannot_name_the_repository_root() {
+	for pattern in [
+		"/.",
+		"/{.,.}",
+		":/{.,/.}",
+		"/{.,{.,.}}",
+		"/{.,leaf.rs}",
+		":/{{sub/..,leaf.rs},other.rs}",
+		"/{,leaf.rs}/.",
+	] {
+		assert_eq!(
+			SourceGlob::compile(None, pattern).unwrap_err(),
+			PatternProblem::Root,
+			"{pattern}"
+		);
+	}
+
+	let project = path("nested");
+	let document = path("nested/docs/guide.md");
+	let tracked = paths(&[
+		"nested",
+		"nested/leaf.rs",
+		"nested/docs",
+		"nested/docs/leaf.rs",
+	])
+	.into_iter()
+	.collect();
+	for (braced, alternatives) in [
+		("/{.,.}", &["/."][..]),
+		("/{.,leaf.rs}", &["/.", "/leaf.rs"]),
+		("{.,leaf.rs}", &[".", "leaf.rs"]),
+		("{sub/..,leaf.rs}", &["sub/..", "leaf.rs"]),
+	] {
+		let compile = |pattern| {
+			SourceGlob::compile_project(&project, Some(&document), pattern).unwrap()
+		};
+		let expected = alternatives
+			.iter()
+			.flat_map(|arm| compile(arm).expand(&tracked))
+			.collect();
+		assert_eq!(compile(braced).expand(&tracked), expected, "{braced}");
+	}
+}
+
+#[test]
+fn a_brace_arm_cannot_omit_the_entire_pattern_body() {
+	for (pattern, problem) in [
+		("/{}", PatternProblem::TrailingSlash),
+		("/{,leaf.rs}", PatternProblem::TrailingSlash),
+		(":/{{,a},leaf.rs}", PatternProblem::TrailingSlash),
+		("{,leaf.rs}", PatternProblem::Empty),
+		("{{,},leaf.rs}", PatternProblem::Empty),
+		("{leaf,}{.rs,}", PatternProblem::Empty),
+		("{,}", PatternProblem::Empty),
+	] {
+		assert_eq!(
+			SourceGlob::compile_project(
+				&path("nested"),
+				Some(&path("nested/docs/guide.md")),
+				pattern
+			)
+			.unwrap_err(),
+			problem,
+			"{pattern}"
+		);
+	}
+}
+
+#[test]
+fn rooted_reexpression_preserves_a_literal_base_that_an_arm_leaves() {
+	let project = path("draft[1]");
+	let tracked = paths(&[
+		"leaf.rs",
+		"lib/leaf.rs",
+		"draft[1]/leaf.rs",
+		"draft[1]/xleaf.rs",
+		"draft[1]/xxxleaf.rs",
+		"draft[1]/lib/leaf.rs",
+		"draft1/leaf.rs",
+	])
+	.into_iter()
+	.collect();
+	let optional = format!("/{{../leaf.rs,{}leaf.rs}}", "{,x}".repeat(27));
+	for pattern in [
+		"/{../leaf.rs,leaf.rs}",
+		"/{../**,lib}/leaf.rs",
+		"/{{../.,lib},sub/..}/leaf.rs",
+		&optional,
+	] {
+		let original =
+			SourceGlob::compile_project(&project, None, pattern).unwrap();
+		let rooted = original.reexpress_rooted().unwrap();
+		assert!(
+			rooted.len() < 10_000,
+			"re-expression expanded the alternatives"
+		);
+		let moved = SourceGlob::compile(None, &rooted).unwrap();
+		assert_eq!(
+			original.expand(&tracked),
+			moved.expand(&tracked),
+			"{rooted}"
+		);
+	}
+}
+
+#[test]
+fn source_classes_do_not_match_a_separator() {
+	for (pattern, matches_component) in [
+		("/thin[/]leaf.rs", false),
+		("/thin[!x]leaf.rs", true),
+		("/thin[/-0]leaf.rs", true),
+		("/thin{[/-0],a}leaf.rs", true),
+	] {
+		let glob = SourceGlob::compile(None, pattern).unwrap();
+		assert!(!glob.is_match(&path("thin/leaf.rs")), "{pattern}");
+		assert_eq!(
+			glob.is_match(&path("thin0leaf.rs")),
+			matches_component,
+			"{pattern}"
+		);
+	}
+}
+
 /// Both local and remote lockfiles are forbidden, even for sealed records;
 /// diagnostics retain the source's written line and document.
 #[test]

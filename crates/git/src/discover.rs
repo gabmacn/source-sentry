@@ -147,6 +147,14 @@ pub(crate) fn locate(start: &Path) -> Result<Location, BackendError> {
 	))
 }
 
+/// Whether git reports reftable for the repository it locates from `start`.
+/// Older versions of git may print the unrecognized option itself.
+pub(crate) fn uses_reftable(start: &Path) -> bool {
+	unbound(start, &["rev-parse", "--show-ref-format"]).is_ok_and(|output| {
+		output.status.success() && output.stdout.trim_ascii() == b"reftable"
+	})
+}
+
 /// The object directories that git adds as alternates, absolute, when
 /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` is set: git is asked, with
 /// `git count-objects -v`, because it takes a relative entry from the

@@ -27,7 +27,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 
 | File | Responsibility |
 |---|---|
-| `apply.rs` | Shared mutation plan preview, `--dry-run` / `--yes` / `--quiet` precedence, interactive confirmation (`ask`), `GitRepository::apply`, and intent-to-add follow-up hints. |
+| `apply.rs` | Shared mutation plan preview, `--dry-run` / `--yes` / `--quiet` precedence, interactive confirmation (`ask`), `GitRepository::apply_checked`, and intent-to-add follow-up hints. |
 | `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), untracked-file notes, nested-project notices, and diagnostic deduplication. |
 | `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
 | `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), and partial-failure reporting. |
@@ -38,7 +38,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `untrack.rs` | Selective source/pattern removal (`UntrackRequest`). |
 | `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`exists_exactly`). |
 | `moved.rs` | What moving a document changes, as `rename` and `track --from` both preview it: the effective settings that change (`settings_preview`) and the rewritten sources and reviewed members (`source_changes`). |
-| `init.rs` | Adoption preview and candidate registration (`init`). |
+| `init.rs` | Adoption preview and candidate registration (`init`), with fresh discovery to recheck the approved plan before applying it. |
 | `migrate.rs` | Schema validation and lockfile migration (`migrate`). |
 | `completions.rs` | Buffered shell completion generation via `clap_complete` (requires no repository). |
 
@@ -77,11 +77,11 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
                                                                 │
                                      ┌──────────────────────────┴──────────────────────┐
                                      ▼ (read-only)                                     ▼ (mutation)
-                          check / diff / explain / impact                      apply::confirm_and_apply
+                          check / diff / explain / impact                      apply::confirm_checked
                                                                                        │
                                                                       dry-run? ─► yes? ─► TTY confirm?
                                                                                        │
-                                                                               GitRepository::apply
+                                                                               GitRepository::apply_checked
                                                                                        │
                                                                           output::finish(exit_code)
 ```
@@ -112,12 +112,16 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 ### Confirmation and `--quiet` precedence
 
-`apply::confirm_and_apply` enforces a strict decision order:
+`apply::confirm_checked` enforces a strict decision order:
 
-1. Empty plan: exit `0`.
-2. `--dry-run`: print the plan and exit `0` (takes precedence over `--yes`).
+1. Empty plan: print the result unless `--quiet`, then exit `0`. An
+   explicit `--dry-run` prints even an empty plan under `--quiet`.
+2. `--dry-run`: print the plan on stdout even under `--quiet` and exit
+   `0` (takes precedence over `--yes`).
 3. `--yes`: print the plan unless `--quiet`, then apply.
 4. Interactive confirmation: require `stdin.is_terminal()` (otherwise exit `1`), print the plan (routing it to `stderr` under `--quiet` so a user is never asked to confirm blind), prompt `Apply these changes? [y/N]` on `stderr`, and apply only on `y` or `yes`.
+
+The command checks that the plan was written and flushed before asking for confirmation or applying the change. A failed write or flush of the question also stops the command with exit 4. Once staging succeeds, the command checks the inputs its approval depended on using a fresh snapshot. If those inputs changed, the staged files are discarded and the command exits 4 with a fresh-preview instruction. Existing confirmation-time refusals keep their own exit codes.
 
 `output::data` ignores `--quiet` so structured outputs (such as `--format json`) remain intact; `output::error` always writes to `stderr`.
 
@@ -138,7 +142,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 - `State::load_with` evaluates the starting project and every nested project, returning both `State` and the `WorkingTreeSnapshot` used to produce it. Any fatal diagnostic across those projects stops `review` before entering the session.
 - `State::queue` calls `review::queue`, which orders pending documents by worst `Outcome` first, then topologically upstream-before-downstream within equal outcomes (refusing a cycle), and finally by path. Line mode queues due documents by default (`--all` includes pending non-due ones); full-screen displays all pending documents and labels non-due items `not due`.
-- Every review action (`y` or `r`) calls `mutate::attest` with `expectations: Some(compared.expectations)` and writes immediately through `GitRepository::apply`.
+- Every review action (`y` or `r`) retains the declaration and its placement from the inventory it compared. Before planning the answer, the session checks that the declaration still matches, including previous reviews and rereads. It calls `mutate::attest` with `expectations: Some(compared.expectations)` and writes immediately through `GitRepository::apply_checked`. The validator checks the approved comparison per source, the planned write and any series completion. Batch writes also check the current eligibility of each approved item before it commits. An outdated answer refreshes the session. Undo checks that the written files still match the answer by bytes and the restore plan by canonical identity.
 
 > **Why `review` writes immediately and exits `0` on completion or quit.** Interactive review is a human workflow rather than a CI gate. Persisting each confirmed answer immediately ensures Ctrl-C, quitting, or a crash never loses completed reviews, while the in-session undo log provides safe local reversal.
 
@@ -148,8 +152,10 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 ### Checkpoints, seen tracking, and reread protection
 
 - **Checkpoints:** Line-mode skip (`n`) records `Checkpoint::Skipped(stamp)`, suppressing the document until a direct source changes. A whole-document review that remains pending (for example, while waiting on an upstream document) records `Checkpoint::reviewed`, pinned to the bound expectation OIDs—never freshly re-read OIDs—so a concurrent edit between write and reload still re-queues the document.
-- **Seen tracking:** `Seen { expectations, baselines }` records what the reviewer actually viewed. Background prefetching and sidebar wheel-scrolling do not mark documents seen; partial reviews or source edits invalidate seen status so bulk approval (`a`) accurately reports unseen counts.
+- **Seen tracking:** `Seen` records the expectations, baselines, declaration and local document text behind the question. Background prefetching and sidebar wheel-scrolling do not mark documents seen. Partial reviews or edits to the text, sources or declaration invalidate seen status so bulk approval (`a`) accurately reports unseen counts.
+- **Document text:** The comparison supplies the same local bytes that the full screen can display. Review checks those bytes before staging and again before commit. Line mode can accept text changes with `--force`. The full screen asks for approval of the changed text while keeping the original answer and selection.
 - **Reread isolation:** Bulk `Batch` partitions documents that can only be cleared by `--reread` (the core's `review::reread_only`, `RereadOnly::{Due, NoSources}`) so rereads are never silently recorded alongside source attestations without explicit confirmation.
+- **Batch diagnostics:** The queue is still evaluated after each write. A confirmed batch defers errors outside the current item's document, project-wide settings and upstream dependencies. Each item with valid evidence and eligibility can record even when another item fails. The batch names each failure and reports remaining deferred errors after its writes.
 
 ### Session undo
 
@@ -157,7 +163,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 
 ### Full-screen responsiveness and terminal safety
 
-- **Caching and idle prefetching:** `App` compares documents against the current evaluation's `WorkingTreeSnapshot`, caches `Rc<Shown>` entries across reloads whenever stamp, outcome, facts, record, and file text are unchanged, and prefetches upcoming documents inside `events()` whenever `event::poll(Duration::ZERO)` reports idle. Writes always open a fresh snapshot and enforce expectations.
+- **Caching and idle prefetching:** `App` compares documents against the current evaluation's `WorkingTreeSnapshot`, caches `Rc<Shown>` entries across reloads whenever stamp, outcome, facts, declaration, placement, and file text are unchanged, and prefetches upcoming documents inside `events()` whenever `event::poll(Duration::ZERO)` reports idle. Writes always open a fresh snapshot and enforce expectations.
 - **Undersized terminal guard:** When the terminal shrinks below `80×20`, `App::fits` blocks all input except `q` and `Ctrl-C` while preserving armed answers and modal overlays. Any unrecognized key (`Key::Other`) withdraws an armed answer without acting.
 - **Terminal teardown guarantees:** `take_over`, `hand_back` (used around external editor launches), and `release_mouse_on_panic` guarantee raw mode, alternate screen, and mouse capture are restored on normal exit, errors, editor hand-off, and panics.
 - **Two-part closing (`closing.rs`):** Immediately after leaving the alternate screen, `review` prints `Part::Known` (emblem, recorded counts, and `checking…`), then runs a final `Session::refresh()` so external edits and cascades are reported truthfully. When terminal width permits, it moves the cursor up to overwrite the `Remaining` line in place before printing `Part::Evaluated`.
@@ -171,7 +177,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 
 ## Modifying this subsystem
 
-- **Adding a CLI command:** Define `*Args` and the `Command` variant in `cli.rs` (the `clap` `debug_assert()` test catches conflicting flags), route scoping and dispatch in `commands.rs`, implement the handler under `crates/cli/src/commands/`, and use `apply::confirm_and_apply` for any file mutation.
+- **Adding a CLI command:** Define `*Args` and the `Command` variant in `cli.rs` (the `clap` `debug_assert()` test catches conflicting flags), route scoping and dispatch in `commands.rs`, implement the handler under `crates/cli/src/commands/`, and use `apply::confirm_checked` for any file mutation.
 - **Adding a `MutateError` variant:** Update both `exit::refusal_code` (exit `2`, `3`, or `4`) and the exhaustive match in `MutateError::display` (`crates/core/src/mutate/error.rs`).
 - **Adding order-sensitive paired flags:** `clap` derive does not preserve relative interleaving between two distinct repeated flags; follow the `Cli::from_matches` + `ordered_sources` pattern used for `--source` and `--pattern`.
 - **Extending full-screen `review`:**

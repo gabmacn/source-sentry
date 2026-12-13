@@ -75,6 +75,48 @@ fn git_in(repo: &TestRepo, directory: &Path, args: &[&str]) -> String {
 	run.stdout.trim().to_owned()
 }
 
+/// Both working-tree and committed checks identify unsupported ref storage.
+#[test]
+fn reftable_repository_has_a_ref_storage_error() {
+	let repo = TestRepo::init();
+	let reftable = repo.outer().join("reftable");
+	fs::create_dir(&reftable).unwrap();
+	let init = repo.git_at(&reftable, &["init", "--ref-format=reftable"], &[]);
+	// Older git cannot initialize this fixture.
+	if init.stderr.contains("unknown option")
+		&& init.stderr.contains("ref-format")
+	{
+		return;
+	}
+
+	init.expect_code(0);
+	git_in(
+		&repo,
+		&reftable,
+		&[
+			"-c",
+			"user.name=T",
+			"-c",
+			"user.email=t@example.com",
+			"commit",
+			"--allow-empty",
+			"-m",
+			"Initial commit",
+		],
+	);
+	for args in [&["check"][..], &["check", "--rev", "HEAD"]] {
+		let run = repo.run_at(&reftable, args, &[]);
+		run.expect_code(4);
+		assert!(
+			run.stderr.contains("it uses `reftable` ref storage")
+				&& run.stderr.contains("only the default `files` ref storage")
+				&& !run.stderr.contains("extensions.refstorage"),
+			"{}",
+			run.stderr
+		);
+	}
+}
+
 /// A repository nested in the working tree, which the outer one does not
 /// track, with one commit, so that searching upward from inside it finds it
 /// rather than the outer one.
@@ -510,6 +552,62 @@ fn a_pre_commit_hook_checks_the_files_of_the_commit() {
 			.git(&["status", "--porcelain", "--", "src/a.rs"])
 			.starts_with("D  src/a.rs")
 	);
+}
+
+#[test]
+fn dry_run_discloses_current_git_blockers_without_writing() {
+	let repo = TestRepo::init();
+	let path = ".source-sentry/remotes/legal.lock";
+	let args = [
+		"--quiet",
+		"track",
+		"abstract:example",
+		"--remote",
+		"legal",
+		"--source",
+		"/docs/guide.md",
+		"--dry-run",
+		"--yes",
+	];
+	let unblocked = repo.run(&args);
+	unblocked.expect_code(0);
+	assert!(!unblocked.stdout.contains("Preview note"), "{unblocked:?}");
+
+	repo.write(".gitignore", "/.source-sentry/remotes/legal.lock\n");
+	repo.commit_at(AT);
+	repo.git(&["sparse-checkout", "set", "--cone", "docs"]);
+	let main_index = repo.path().join(".git/index");
+	let temporary_index = repo.path().join(".git/next-index.lock");
+	let before = fs::read(&main_index).unwrap();
+	fs::write(&temporary_index, &before).unwrap();
+
+	let blocked = repo.run_at(
+		repo.path(),
+		&args,
+		&[("GIT_INDEX_FILE", os(&temporary_index))],
+	);
+	blocked.expect_code(0);
+	assert!(blocked.stderr.is_empty(), "{blocked:?}");
+	assert!(
+		blocked.stdout.contains(&format!("create  {path}")),
+		"{blocked:?}"
+	);
+	for reason in ["git ignores it", "sparse checkout", "temporary index"] {
+		assert!(
+			blocked
+				.stdout
+				.lines()
+				.any(|line| line.starts_with("Preview note:")
+					&& line.contains("currently")
+					&& line.contains(path)
+					&& line.contains(reason)),
+			"{reason}: {blocked:?}"
+		);
+	}
+	assert!(blocked.stdout.contains("Dry run: nothing was written."));
+	assert!(!repo.exists(".source-sentry"));
+	assert_eq!(fs::read(&main_index).unwrap(), before);
+	assert_eq!(fs::read(&temporary_index).unwrap(), before);
 }
 
 /// A change that creates a file is refused while git commits with a

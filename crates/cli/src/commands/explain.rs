@@ -5,6 +5,9 @@
 use std::fmt::Write as _;
 
 use source_sentry_core::claims::{Diagnostic, DiagnosticKind, Mode, Severity};
+use source_sentry_core::config::{
+	ConfigSet, LoadError, project_of, project_roots,
+};
 use source_sentry_core::evaluate::{
 	CompletionState, DocumentState, DocumentSubject, Evaluation, LiveDocument,
 	RecordCheck, RecordState, RereadBase, RereadClock, SeriesSubject,
@@ -40,7 +43,8 @@ const WINDOWS_SHOWN: usize = 12;
 ///
 /// The documents that cite a file are searched from `origin`, where the
 /// command runs, and the projects nested in it, whatever the file's own
-/// project: a file that only they cite is explained as a source.
+/// project: a file that only they cite is explained as a source. A file's
+/// readable citations can still be listed when its own project fails to load.
 pub(super) fn run(
 	workspace: &Workspace,
 	origin: &RepoPath,
@@ -70,35 +74,42 @@ fn run_in<S: Snapshot>(
 	args: &ExplainArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let evaluation =
-		super::check::evaluate_in(workspace, snapshot, &args.evaluation)?;
+	let at = args.evaluation.at.unwrap_or_else(super::now);
+	let configs = match ConfigSet::load_project(snapshot, &workspace.scope) {
+		Ok(configs) => configs,
+		Err(error) => {
+			if matches!(error, LoadError::Invalid(_))
+				&& !printer.is_quiet()
+				&& let Err(failure) =
+					partial_citations(workspace, snapshot, origin, args, printer)
+			{
+				output::error(&failure.message);
+			}
+			return Err(Failure::load(workspace, &error));
+		}
+	};
+	let evaluation = super::check::evaluate_loaded(
+		workspace,
+		snapshot,
+		&configs,
+		at,
+		&args.evaluation.context,
+	)?;
+	super::valid_contexts(workspace, &configs)?;
+
 	let rev = args.evaluation.rev.as_deref();
 	let subjects = match find(workspace, &evaluation, &args.subject) {
 		Ok(subjects) => subjects,
 		Err(failure) if failure.code == exit::REFUSED => {
-			let Some(path) =
-				local_path(workspace, snapshot, rev.is_none(), &args.subject)?
-			else {
-				return Err(failure);
-			};
-			let (answer, search) =
-				super::impact::citations_in(workspace, snapshot, origin, &path)?;
-			if answer.documents.is_empty() {
-				return Err(unanswered(workspace, failure, &search));
-			}
-			if printer.is_quiet() {
-				write_errors(search.error_lines(workspace));
-			} else {
-				printer.print(&source(
-					workspace,
-					&evaluation,
-					&path,
-					rev,
-					&answer,
-					&search,
-				));
-			}
-			return Ok(search.code());
+			return explain_source(
+				workspace,
+				snapshot,
+				origin,
+				args,
+				&evaluation,
+				failure,
+				printer,
+			);
 		}
 		Err(failure) => return Err(failure),
 	};
@@ -134,12 +145,10 @@ fn run_in<S: Snapshot>(
 				workspace, path, rev, &answer, &search,
 			));
 		}
-		if !own.is_empty() {
-			heading(&mut text, "Diagnostics");
-			for line in super::check::diagnostic_lines(workspace, own) {
-				let _ = writeln!(text, "  {line}");
-			}
-		}
+		append_diagnostics(
+			&mut text,
+			super::check::diagnostic_lines(workspace, own),
+		);
 		explanations.push(text);
 	}
 	if printer.is_quiet() {
@@ -148,6 +157,117 @@ fn run_in<S: Snapshot>(
 		printer.print(&explanations.join("\n"));
 	}
 	Ok(code)
+}
+
+/// Prints direct citations when the named file's project could not load.
+/// The caller reports the project's configuration errors.
+fn partial_citations<S: Snapshot>(
+	workspace: &Workspace,
+	snapshot: &S,
+	origin: &RepoPath,
+	args: &ExplainArgs,
+	printer: Printer,
+) -> Result<(), Failure> {
+	let rev = args.evaluation.rev.as_deref();
+	let Some((path, tracked)) =
+		local_path(workspace, snapshot, rev.is_none(), &args.subject)?
+	else {
+		return Ok(());
+	};
+
+	let mut roots = project_roots(&tracked);
+	let start = project_of(&roots, origin);
+	let project = project_of(&roots, &path);
+	// The failed project is skipped even if its config changes during lookup.
+	roots.remove(&project);
+	let search = Search::run(workspace, snapshot, &start, &roots)?;
+	let answer = search.direct_citations(&path);
+	if answer.documents.is_empty() && !tracked.contains(&path) {
+		return Ok(());
+	}
+
+	let mut text = output::bold(&workspace.display_path(&path));
+	text.push('\n');
+	heading(&mut text, "Cited by");
+	text.push_str(&super::impact::cited_by(
+		workspace, &path, rev, &answer, &search,
+	));
+	let project = workspace.display_path(&project);
+	let _ = writeln!(
+		text,
+		"  {}  The citation search was incomplete because the configs for \
+		 project `{project}` could not be loaded.",
+		output::severity("note", false)
+	);
+	printer.print(&text);
+	Ok(())
+}
+
+/// Explains a file by its direct citations when it has no subject of its own.
+/// The selected context must still be valid in the file's project.
+fn explain_source<S: Snapshot>(
+	workspace: &Workspace,
+	snapshot: &S,
+	origin: &RepoPath,
+	args: &ExplainArgs,
+	evaluation: &Evaluation,
+	failure: Failure,
+	printer: Printer,
+) -> Result<u8, Failure> {
+	let context_errors = super::check::diagnostic_lines(
+		workspace,
+		evaluation.diagnostics.iter().filter(|diagnostic| {
+			evaluation.context.is_none() && stops_judgement(diagnostic)
+		}),
+	);
+	let refusing = |failure| {
+		if context_errors.is_empty() {
+			failure
+		} else {
+			Failure::new(exit::CONFIGURATION, context_errors.join("\n"))
+		}
+	};
+
+	let rev = args.evaluation.rev.as_deref();
+	let Some((path, _)) =
+		local_path(workspace, snapshot, rev.is_none(), &args.subject)?
+	else {
+		return Err(refusing(failure));
+	};
+	let (answer, search) =
+		super::impact::citations_in(workspace, snapshot, origin, &path)?;
+	if answer.documents.is_empty() {
+		return Err(refusing(unanswered(workspace, failure, &search)));
+	}
+
+	let mut code = search.code();
+	if !context_errors.is_empty() {
+		code = code.max(exit::CONFIGURATION);
+	}
+	if printer.is_quiet() {
+		write_errors(
+			context_errors
+				.into_iter()
+				.chain(search.error_lines(workspace)),
+		);
+	} else {
+		let mut text = source(workspace, evaluation, &path, rev, &answer, &search);
+		append_diagnostics(&mut text, context_errors);
+		printer.print(&text);
+	}
+	Ok(code)
+}
+
+/// Adds the explanation's diagnostics when any concern the subject.
+fn append_diagnostics(text: &mut String, lines: Vec<String>) {
+	if lines.is_empty() {
+		return;
+	}
+
+	heading(text, "Diagnostics");
+	for line in lines {
+		let _ = writeln!(text, "  {line}");
+	}
 }
 
 /// Writes each error line once on standard error: what `--quiet` keeps of
@@ -192,21 +312,19 @@ fn subject_path(subject: &Subject) -> Option<&RepoPath> {
 	}
 }
 
-/// The file that `argument` names, when it names one: not a remote
-/// identity, not the repository root and not a directory. A directory is
-/// one that `impact` refuses: one in git's view of `snapshot`, the snapshot
-/// explained, or, when that is the working tree, a directory on disk that
-/// git does not track as a file.
+/// The local file named by `argument` and the tracked paths of its snapshot.
+/// Uses the same directory rule as `impact`: git's view of the snapshot,
+/// or, for the working tree, an untracked directory on disk.
 ///
 /// # Errors
 ///
-/// Exit 4 when the snapshot cannot be read.
+/// Exit 4 when the snapshot cannot list its tracked paths.
 fn local_path<S: Snapshot>(
 	workspace: &Workspace,
 	snapshot: &S,
 	working_tree: bool,
 	argument: &str,
-) -> Result<Option<RepoPath>, Failure> {
+) -> Result<Option<(RepoPath, Vec<RepoPath>)>, Failure> {
 	let Some(DocumentId::Local(path)) = parse_document(argument)
 		.ok()
 		.and_then(|document| workspace.document(&document).ok())
@@ -219,7 +337,7 @@ fn local_path<S: Snapshot>(
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let directory =
 		super::impact::is_directory(workspace, &tracked, &path, working_tree);
-	Ok((!directory).then_some(path))
+	Ok((!directory).then_some((path, tracked)))
 }
 
 /// A file that is no document but that documents cite: the documents that
@@ -256,43 +374,83 @@ fn source(
 /// The diagnostics about `subject`, which `check` lists among all the
 /// others: those about its document, such as a clock that could not be
 /// dated, those about a file that its declaration names as a source, such
-/// as one that cannot be hashed, and the errors of its project that stop it
-/// being judged. They keep the order `check` gives them.
+/// as one that cannot be hashed, series completion clock errors, and the
+/// errors of its project that stop it being judged. They keep the order
+/// `check` gives them.
 fn own_diagnostics<'a>(
 	evaluation: &'a Evaluation,
 	subject: &Subject,
 ) -> Vec<&'a Diagnostic> {
 	let document = subject.document();
+	let series = subject.series();
 	let no_context = evaluation.context.is_none();
+
 	evaluation
 		.diagnostics
 		.iter()
 		.filter(|diagnostic| {
 			document.is_some_and(|document| {
 				diagnostic.document.as_ref() == Some(&document.document)
-					|| names_a_source_of(diagnostic, document)
-			}) || (no_context && stops_judgement(diagnostic))
+					|| names_declaration_or_source(diagnostic, document)
+			}) || series
+				.is_some_and(|series| names_completion_clock(diagnostic, series))
+				|| (no_context && stops_judgement(diagnostic))
 		})
 		.collect()
 }
 
-/// Whether `diagnostic`, about a file rather than a document, names among
-/// its other places a source of `document`'s own declaration: the claim's
-/// file, at one of its sources. A file that cannot be hashed is reported
-/// once, at the file, with every declaration that names it.
-fn names_a_source_of(
+/// Completion clock errors point at the member's seal or completion marker,
+/// including for a retired incarnation. Other errors on the member belong
+/// to its own explanation.
+fn names_completion_clock(
+	diagnostic: &Diagnostic,
+	series: &SeriesSubject,
+) -> bool {
+	if !matches!(
+		diagnostic.kind,
+		DiagnosticKind::FutureDated | DiagnosticKind::ShallowHistory
+	) {
+		return false;
+	}
+	let Some(DocumentId::Local(path)) = &diagnostic.document else {
+		return false;
+	};
+	let marker = match series.series.lifecycle {
+		Lifecycle::RecordsOnly => "seal",
+		Lifecycle::Living => "completed",
+	};
+
+	diagnostic
+		.location
+		.field
+		.as_deref()
+		.and_then(|field| field.rsplit_once('.'))
+		.is_some_and(|(_, field)| field == marker)
+		&& series.cadence.as_ref().is_some_and(|cadence| {
+			cadence.completions.iter().any(|completion| {
+				&completion.member == path
+					&& completion.state == CompletionState::Failed
+			})
+		})
+}
+
+/// Whether a related location identifies the subject's declaration or one
+/// of its sources. A cycle names each participating declaration, and a
+/// source error names the declaration's source field.
+fn names_declaration_or_source(
 	diagnostic: &Diagnostic,
 	document: &DocumentSubject,
 ) -> bool {
-	let sources = format!("{}.sources[", document.field);
-	diagnostic.document.is_none()
-		&& diagnostic.related.iter().any(|location| {
-			location.file == document.declared_in
-				&& location
-					.field
-					.as_deref()
-					.is_some_and(|field| field.starts_with(&sources))
-		})
+	diagnostic.related.iter().any(|location| {
+		location.file == document.declared_in
+			&& location
+				.field
+				.as_deref()
+				.and_then(|field| field.strip_prefix(&document.field))
+				.is_some_and(|suffix| {
+					suffix.is_empty() || suffix.starts_with(".sources[")
+				})
+	})
 }
 
 /// Whether `diagnostic` is an error that leaves the evaluated project
@@ -375,7 +533,12 @@ fn explain(
 	let mut rows: Vec<(&str, String)> = Vec::new();
 	match &subject.kind {
 		SubjectKind::Document(document) => {
-			document_rows(workspace, document, &mut rows);
+			document_rows(
+				workspace,
+				document,
+				&evaluation.time_zone.value,
+				&mut rows,
+			);
 		}
 		SubjectKind::Unclaimed(file) => rows.push((
 			"File",
@@ -471,6 +634,7 @@ fn explain(
 fn document_rows(
 	workspace: &Workspace,
 	document: &DocumentSubject,
+	zone: &str,
 	rows: &mut Vec<(&str, String)>,
 ) {
 	rows.push((
@@ -498,7 +662,7 @@ fn document_rows(
 				));
 			}
 			if let Some(reread) = &live.reread {
-				rows.push(("Reread", reread_state(reread)));
+				rows.push(("Reread", reread_state(reread, zone)));
 			}
 		}
 	}
@@ -517,7 +681,7 @@ fn document_rows(
 /// When a document was last reread whole, and when it is due to be reread
 /// again: `last reread at 2026-08-05 10:00 UTC by QA; reread by
 /// 2026-09-01: …`, or, for a document never reread, its declaration's clock.
-fn reread_state(reread: &RereadClock) -> String {
+fn reread_state(reread: &RereadClock, zone: &str) -> String {
 	match &reread.base {
 		RereadBase::Reread(review) => {
 			let by = review
@@ -532,7 +696,7 @@ fn reread_state(reread: &RereadClock) -> String {
 				});
 			format!(
 				"last reread at {}{by}{deadline}",
-				describe::instant(review.at)
+				describe::review_instant(review.at, zone)
 			)
 		}
 		RereadBase::Declared(timing) => {
@@ -624,8 +788,9 @@ fn clock(timing: &Timing) -> String {
 fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 	heading(text, "Sources");
 	if live.sources.is_empty() {
-		text.push_str("  none declared\n");
+		text.push_str("  no source files to show\n");
 	}
+
 	for source in &live.sources {
 		// The pattern as declared, as `diff` names it: its resolved form
 		// starts at the repository root, which `/` does not name in a

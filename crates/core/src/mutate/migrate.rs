@@ -3,7 +3,7 @@
 //! Lockfile schema 1 is the only schema so far, so nothing migrates yet. The
 //! framework is in place: `migrate` reads every lockfile's `schema` before
 //! interpreting anything else, refuses a schema it does not know, validates
-//! a current lockfile as the adapters read it, reports every schema, and
+//! a current lockfile and its written schedules, reports every schema, and
 //! plans nothing when every lockfile is current. When schema 2 exists, a
 //! lockfile at schema 1 is rewritten in [`migrate`], and its result is
 //! validated by the adapters like every other plan.
@@ -11,8 +11,10 @@
 use serde_json::Value;
 
 use super::{MutateError, Planned};
-use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile, SCHEMA};
-use crate::claims::{Inventory, LockfileKind};
+use crate::adapters::lockfile::{
+	LocalLockfile, RemoteLockfile, SCHEMA, check_json,
+};
+use crate::claims::{DiagnosticKind, Inventory, LockfileKind};
 use crate::config::project_of;
 use crate::model::{RepoPath, is_owner_name};
 use crate::ports::{Snapshot, WritePlan};
@@ -38,7 +40,8 @@ pub struct LockfileSchema {
 /// Reports the schema of every lockfile in `inventory` and plans their
 /// migration to the current schema. A lockfile that failed to parse is
 /// refused rather than reported current. Every lockfile is current today, so
-/// the plan is empty.
+/// the plan is empty. Discover `inventory` from `snapshot` so its written
+/// schedule diagnostics apply to the same lockfiles.
 ///
 /// # Errors
 ///
@@ -46,9 +49,10 @@ pub struct LockfileSchema {
 /// ([`MutateError::UnreadableSchema`]), a schema that this version cannot
 /// migrate ([`MutateError::UnknownSchema`]), a current lockfile that the
 /// adapters refuse ([`MutateError::InvalidLockfile`]), and an owner lockfile
-/// whose name is not a valid owner name ([`MutateError::InvalidOwnerName`]),
-/// which discovery refuses too. Fails when the backend cannot read a
-/// lockfile.
+/// whose name is invalid ([`MutateError::InvalidOwnerLockfileName`]),
+/// which discovery refuses too. A document's invalid written schedules
+/// cause [`MutateError::DocumentHasErrors`]. Fails when the backend cannot
+/// read a lockfile.
 pub fn migrate<S: Snapshot>(
 	snapshot: &S,
 	inventory: &Inventory,
@@ -59,7 +63,8 @@ pub fn migrate<S: Snapshot>(
 		if let LockfileKind::Remote { owner } = &lockfile.kind
 			&& !is_owner_name(owner)
 		{
-			return Err(MutateError::InvalidOwnerName {
+			return Err(MutateError::InvalidOwnerLockfileName {
+				path: lockfile.path.clone(),
 				owner: owner.clone(),
 			});
 		}
@@ -89,6 +94,28 @@ pub fn migrate<S: Snapshot>(
 			path: lockfile.path.clone(),
 			error,
 		})?;
+
+		let mut invalid_schedules =
+			inventory.diagnostics.iter().filter(|diagnostic| {
+				diagnostic.kind == DiagnosticKind::InvalidSchedule
+					&& diagnostic.location.file == lockfile.path
+			});
+		if let Some(first) = invalid_schedules.next()
+			&& let Some(document) = &first.document
+		{
+			let diagnostics =
+				std::iter::once(first)
+					.chain(invalid_schedules.filter(|diagnostic| {
+						diagnostic.document.as_ref() == Some(document)
+					}))
+					.cloned()
+					.collect();
+			return Err(MutateError::DocumentHasErrors {
+				document: document.clone(),
+				diagnostics,
+			});
+		}
+
 		lockfiles.push(LockfileSchema {
 			path: lockfile.path.clone(),
 			schema,
@@ -112,8 +139,16 @@ fn schema_of(path: &RepoPath, bytes: &[u8]) -> Result<u64, MutateError> {
 	};
 	let value: Value = serde_json::from_slice(bytes)
 		.map_err(|error| unreadable(format!("it is not valid JSON ({error})")))?;
-	value
-		.get("schema")
-		.and_then(Value::as_u64)
-		.ok_or_else(|| unreadable("it has no whole-number `schema`".to_owned()))
+	let schema = value.get("schema").and_then(Value::as_u64);
+
+	// A JSON map keeps the last value for a repeated key. On the path
+	// that bypasses the current-schema parser, check for duplicates here.
+	if schema != Some(u64::from(SCHEMA)) {
+		check_json(bytes).map_err(|error| MutateError::InvalidLockfile {
+			path: path.clone(),
+			error,
+		})?;
+	}
+
+	schema.ok_or_else(|| unreadable("it has no whole-number `schema`".to_owned()))
 }

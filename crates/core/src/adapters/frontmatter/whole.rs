@@ -192,6 +192,28 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Whole> {
 	serde_saphyr::from_str::<Whole>(text).ok()
 }
 
+/// Whether trimming the blank lines after `trimmed` changes the isolated
+/// block's YAML value. The YAML parser handles chomping, indentation, and
+/// comments. Only block scalars can consume blank lines at the end.
+pub(super) fn trailing_blanks_change_value(
+	bytes: &[u8],
+	trimmed: usize,
+) -> bool {
+	if !bytes[..trimmed]
+		.iter()
+		.any(|byte| matches!(byte, b'|' | b'>'))
+	{
+		return false;
+	}
+	let Ok(text) = std::str::from_utf8(bytes) else {
+		return false;
+	};
+
+	serde_saphyr::from_str::<Node>(text).is_ok_and(|full| {
+		serde_saphyr::from_str::<Node>(&text[..trimmed]).ok() != Some(full)
+	})
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

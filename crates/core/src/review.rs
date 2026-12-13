@@ -22,6 +22,6 @@ pub use answer::{RereadOnly, records_reread, reread_only, takes, yes_rereads};
 pub use partial::{narrowed, selection};
 pub use queue::{
 	Checkpoint, Cycle, Document, Key, Live, NotJudged, Reread, Sources, Stamp,
-	changed_sources, close, live, outcomes, queue,
+	changed_sources, close, eligible, live, outcomes, queue,
 };
 pub use undo::{Restore, Unrestorable};

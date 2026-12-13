@@ -187,10 +187,50 @@ fn patterns_rebase_only_the_literal_prefix() {
 	}
 }
 
+#[test]
+fn rebasing_preserves_arms_that_return_to_a_directory_below_the_root() {
+	let from = path("docs");
+	let to = path("docs/deep");
+	let files = ["docs", "docs/leaf.rs", "docs/aleaf.rs", "docs/deep/leaf.rs"];
+	for declared in [
+		"{.,leaf.rs}",
+		"{sub/..,leaf.rs}",
+		"{{sub/..,aleaf.rs},leaf.rs}",
+	] {
+		let original =
+			SourceGlob::compile(Some(&path("docs/page.md")), declared).unwrap();
+		let rebased = rebase_pattern(declared, &from, &to).unwrap();
+		let moved =
+			SourceGlob::compile(Some(&path("docs/deep/page.md")), &rebased).unwrap();
+		let rooted = SourceGlob::compile(None, &original.rooted()).unwrap();
+		assert!(original.is_match(&from), "{declared}");
+		assert!(original.is_match(&path("docs/leaf.rs")), "{declared}");
+		for file in files.map(path) {
+			assert_eq!(
+				moved.is_match(&file),
+				original.is_match(&file),
+				"{rebased}: {file}"
+			);
+			assert_eq!(
+				rooted.is_match(&file),
+				original.is_match(&file),
+				"{declared}: {file}"
+			);
+		}
+	}
+}
+
 /// Unsafe or invalid spellings carry a reason instead of changing meaning.
 #[test]
 fn unsafe_patterns_are_rejected() {
-	for invalid in ["", "../*.rs", "src/*/../a.rs", "src/{a,b", "src\\*.rs"] {
+	for invalid in [
+		"",
+		"../*.rs",
+		"src/*/../a.rs",
+		"src/{a,b",
+		"src\\*.rs",
+		"src/{,a.rs}",
+	] {
 		assert!(
 			rebase_pattern(invalid, &RepoPath::ROOT, &path("docs")).is_err(),
 			"{invalid}"

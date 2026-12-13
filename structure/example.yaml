@@ -1,7 +1,8 @@
 # Source Sentry reads only the `source-sentry` key of a document's frontmatter,
 # and leaves every other key untouched.
 # Quote text that YAML would read as a number or boolean, such as '123' or
-# 'true'. A review's `by` is required; use `null` when nobody is identified.
+# 'true', or tag it explicitly with !!str. A review's `by` is required.
+# Use `null` when nobody is identified.
 source-sentry:
   # When someone last reread the whole document, and who.
   reviewed:
@@ -21,8 +22,8 @@ source-sentry:
   # document is due to be reread, from the date of `reviewed` above, or from
   # the commit that declared it when it was never reread.
   schedule:
-    # Grace is an unquoted whole number. It counts calendar days from the
-    # local date when drift started.
+    # Grace is a whole number, unquoted unless tagged with !!int. It counts
+    # calendar days from the local date when drift started.
     # Without cadence, positive grace sets the due date to that date plus
     # grace; zero grace makes the document due at once. With cadence, the
     # due date is the first recurrence on or after that date plus grace.
@@ -37,8 +38,9 @@ source-sentry:
       # a BYDAY list cannot mix plain (MO) and numbered (1MO) weekdays.
       # Numbered weekdays need FREQ=MONTHLY, with ordinals from -4 to 5, or
       # FREQ=YEARLY, with ordinals from -52 to 53.
-      # Each next-date search is limited to 400 years; leaving the supported
-      # calendar produces a date-out-of-range operational error.
+      # INTERVAL can be at most 65,535. Each next-date search is limited to
+      # 400 years. Leaving the supported calendar produces a date-out-of-range
+      # operational error.
       rrule: 'FREQ=MONTHLY;INTERVAL=2'
   sources:
     # A leading `/` starts at the project root. Any other path is relative

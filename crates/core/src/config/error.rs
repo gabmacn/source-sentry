@@ -38,9 +38,9 @@ pub struct ConfigError {
 	/// The setting that contains the mistake, such as `documents.ignore[1]`,
 	/// when it is known.
 	pub setting: Option<String>,
-	/// When `file` is a preset that is wrong only because of where it is
-	/// imported: the config that imports it, then every preset on the way to
-	/// `file`, outermost first. Empty otherwise.
+	/// When `file` is a preset reached by an import: the importing config or
+	/// preset, then every intermediate preset, outermost first. Empty when
+	/// the error has no import chain.
 	pub import_chain: Vec<RepoPath>,
 	/// What is wrong.
 	pub kind: ConfigErrorKind,
@@ -316,6 +316,12 @@ pub enum ConfigErrorKind {
 	/// A rule that targets `fresh`, which always passes.
 	#[error("no rule may target `fresh`, which always passes")]
 	FreshRule,
+	/// A configured time zone that is absent from the bundled IANA database.
+	#[error("{reason}")]
+	InvalidTimeZone {
+		/// Why it was rejected.
+		reason: String,
+	},
 	/// A configured cadence that is not a valid recurrence rule, which is
 	/// reported whether or not a document uses it.
 	#[error("{reason}")]

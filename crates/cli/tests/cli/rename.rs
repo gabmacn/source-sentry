@@ -62,6 +62,45 @@ fn rename_from_a_subdirectory_keeps_reviews_and_changes_authority() {
 	);
 }
 
+#[test]
+fn cross_project_rename_preserves_reviewed_brace_pattern_members() {
+	let repo = TestRepo::init();
+	let old = "draft[1]/guide.md";
+	let new = "guide.md";
+	repo.write("draft[1]/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write(
+		old,
+		"---\nsource-sentry:\n  sources:\n    - pattern: '/{../leaf.rs,[a/./b]x}'\n---\n\n# Guide\n",
+	);
+	for source in ["leaf.rs", "draft[1]/ax", "draft[1]/.x"] {
+		repo.write(source, "source\n");
+	}
+	repo.commit_at(AT);
+	repo.run(&["attest", old, "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	repo.git(&["mv", old, new]);
+	repo.run(&["rename", old, new, "--yes"]).expect_code(0);
+	let run = repo.run(&["explain", new]);
+	let explain = &run.expect_code(0).stdout;
+	for source in ["leaf.rs", "draft[1]/ax"] {
+		assert!(
+			explain.contains(&format!("{source}  fresh, from")),
+			"{explain}"
+		);
+		let impact = repo.run(&["impact", source]);
+		assert!(impact.expect_code(0).stdout.contains("direct  guide.md"));
+	}
+	let impact = repo.run(&["impact", "draft[1]/.x"]);
+	assert!(
+		impact
+			.expect_code(0)
+			.stdout
+			.contains("No document cites `draft[1]/.x`.")
+	);
+	assert!(!explain.contains("draft[1]/.x"), "{explain}");
+}
+
 /// Dry runs and lack of confirmation leave every record untouched.
 #[test]
 fn rename_requires_confirmation_and_dry_run_writes_nothing() {
@@ -137,6 +176,13 @@ fn rename_accepts_an_intent_to_add_destination() {
 	)
 	.unwrap();
 	repo.git(&["add", "-N", "docs/new.md"]);
+	assert_eq!(repo.git(&["diff", "--cached", "--name-status", "-M"]), "");
+
+	let help = repo.run(&["rename", "--help"]);
+	help.expect_code(0);
+	let text = help.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+	assert!(text.contains("including intent-to-add"));
+
 	repo
 		.run(&["rename", "docs/guide.md", "docs/new.md", "--yes"])
 		.expect_code(0);
@@ -396,8 +442,8 @@ fn rename_refuses_to_move_the_sole_living_head_out_of_its_series() {
 	}
 }
 
-/// `rename` never writes a rename marker into an owner lockfile, and one
-/// written by hand is refused, as `seal` and `completed` are there.
+/// An empty rename list records no rename. A written rename marker is
+/// refused in an owner lockfile, as `seal` and `completed` are there.
 #[test]
 fn a_rename_marker_in_an_owner_lockfile_is_refused() {
 	let repo = TestRepo::init();
@@ -415,6 +461,11 @@ fn a_rename_marker_in_an_owner_lockfile_is_refused() {
 	repo.run(&["check", "--at", AT]).expect_code(1);
 	let file = ".source-sentry/remotes/legal.lock";
 	let mut lockfile = lock(&repo, file);
+	lockfile["documents"]["abstract:video"]["renamed"] = serde_json::json!([]);
+	repo.write(file, &serde_json::to_string_pretty(&lockfile).unwrap());
+	repo.run(&["migrate"]).expect_code(0);
+	repo.run(&["check", "--at", AT]).expect_code(1);
+
 	lockfile["documents"]["abstract:video"]["renamed"] = serde_json::json!([
 		{"at": "2026-11-07T00:00:00Z", "by": null, "from": "/src/a.rs"}
 	]);
@@ -437,4 +488,111 @@ fn a_rename_marker_in_an_owner_lockfile_is_refused() {
 		diagnostics[0]["location"]["field"],
 		"documents[\"abstract:video\"].renamed"
 	);
+}
+
+/// A moved file may be placed inside a directory at its former path.
+#[test]
+fn rename_accepts_a_directory_at_the_old_path() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.git(&["mv", "docs/guide.md", "docs/interim.md"]);
+	fs::create_dir(repo.path().join("docs/guide.md")).unwrap();
+	repo.git(&["mv", "docs/interim.md", "docs/guide.md/new.md"]);
+
+	repo
+		.run(&["rename", "docs/guide.md", "docs/guide.md/new.md", "--yes"])
+		.expect_code(0);
+	let after = lock(&repo, "docs/source-sentry.lock");
+	assert!(after["documents"]["guide.md"].is_null());
+	assert!(after["documents"]["guide.md/new.md"].is_object());
+}
+
+/// A moved file may replace the directory that contained it.
+#[test]
+fn rename_accepts_a_file_at_the_former_parent_path() {
+	let repo = TestRepo::init();
+	repo.write("chapter.md/old.md", "# Old\n");
+	repo
+		.run(&["track", "chapter.md/old.md", "--lockfile", ".", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["mv", "chapter.md/old.md", "interim.md"]);
+	fs::rename(
+		repo.path().join("chapter.md"),
+		repo.path().join("empty-chapter"),
+	)
+	.unwrap();
+	repo.git(&["mv", "interim.md", "chapter.md"]);
+
+	repo
+		.run(&["rename", "chapter.md/old.md", "chapter.md", "--yes"])
+		.expect_code(0);
+	let after = lock(&repo, "source-sentry.lock");
+	assert!(after["documents"]["chapter.md/old.md"].is_null());
+	assert!(after["documents"]["chapter.md"].is_object());
+}
+
+/// Example frontmatter in an opaque file cannot serve as on-file provenance.
+#[test]
+fn rename_refuses_on_file_provenance_from_an_opaque_old_path() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ndocuments:\n  adapters:\n    - {match: '*.txt', adapter: opaque}\n",
+	);
+	let sample = "---\nsource-sentry: {sources: []}\n---\n# Sample\n";
+	repo.write("old.txt", sample);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.git(&["mv", "old.txt", "new.md"]);
+
+	let refusal = repo.run(&["rename", "old.txt", "new.md", "--yes"]);
+	refusal.expect_code(2);
+	assert!(
+		refusal.stderr.contains("old path has no live declaration"),
+		"{}",
+		refusal.stderr
+	);
+	assert_eq!(repo.read("new.md"), sample);
+}
+
+/// A sealed record retains an unmatched member as historical evidence.
+#[test]
+fn rename_previews_frozen_membership_for_sealed_records() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.write("record.md", "# Record\n");
+	repo
+		.run(&["track", "record.md", "--pattern", "docs/*.md", "--yes"])
+		.expect_code(0);
+	repo.run(&["attest", "record.md", "--yes"]).expect_code(0);
+	repo.run(&["seal", "record.md", "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-03T10:00:00Z");
+	let before = lock(&repo, "source-sentry.lock");
+	repo.git(&["mv", "docs/guide.md", "moved.md"]);
+
+	let run = repo.run(&["rename", "docs/guide.md", "moved.md", "--yes"]);
+	run.expect_code(0);
+	assert!(
+		run
+			.stdout
+			.contains("Keep the sealed record's reviewed member"),
+		"{}",
+		run.stdout
+	);
+	assert!(
+		!run.stdout.contains("leave it unchanged for"),
+		"{}",
+		run.stdout
+	);
+	let after = lock(&repo, "source-sentry.lock");
+	assert_eq!(
+		before["documents"]["record.md"],
+		after["documents"]["record.md"]
+	);
+
+	let check = repo.run(&["check", "--at", AT, "--format", "json"]);
+	check.expect_code(0);
+	let report = check.json();
+	assert_eq!(report["diagnostics"], serde_json::json!([]));
+	assert_eq!(document(&report, "record.md")["record"]["state"], "intact");
 }

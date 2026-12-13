@@ -1,10 +1,15 @@
 //! Pattern sources: globs resolved against a base directory and expanded
 //! over tracked paths.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use globset::{GlobBuilder, GlobMatcher};
+use globset::{Glob, GlobBuilder};
+use regex::bytes::{Regex, RegexBuilder};
 
+mod alternatives;
+
+use self::alternatives::Alternatives;
 use crate::model::{
 	Forbidden, GLOB_SYNTAX, PathError, RepoPath, Segment, forbidden, has_glob,
 	segments,
@@ -23,7 +28,12 @@ use crate::model::{
 /// Matching uses gitignore-style glob conventions on the whole repository
 /// path: `*`, `?` and classes such as `[*]` never match `/`, while `**`
 /// matches any number of directories when it is a whole component (elsewhere
-/// it acts as `*`). `{a,b}` matches either alternative.
+/// it acts as `*`). Each brace alternative uses its own component boundaries,
+/// including resolution of empty, `.` and `..` components. For example,
+/// `input/{**,./a}/leaf.rs` can match `input/leaf.rs` and `input/a/leaf.rs`.
+/// An empty alternative can omit part of the pattern, as in `{,a}b.txt`.
+/// Every arm must leave a nonempty body without a trailing slash, and must
+/// resolve to a pattern below the repository root.
 /// Matching is case-sensitive everywhere.
 ///
 /// Discovery expands every live pattern source with it. It is public so that
@@ -54,15 +64,29 @@ pub struct SourceGlob {
 	/// The literal directories before the first wildcard, under which every
 	/// match lies.
 	prefix: RepoPath,
-	matcher: GlobMatcher,
+	matcher: Matcher,
+	/// An arm climbs out of a base directory that rooting spells as a glob.
+	needs_rooted_reexpression: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Matcher {
+	Regex(Regex),
+	Alternatives(Alternatives),
 }
 
 /// Why a pattern source was rejected.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PatternProblem {
-	/// The pattern is empty.
+	/// The pattern or a complete brace alternative is empty.
 	#[error("the pattern is empty")]
 	Empty,
+	/// A source pattern or an expanded brace alternative ends with a separator.
+	#[error(
+		"it or one of its brace alternatives ends with `/`. Remove the slash to name a file, or use a file glob \
+		 beneath the directory, such as `dir/**`"
+	)]
+	TrailingSlash,
 	/// The pattern contains a control character.
 	#[error("it contains a control character")]
 	ControlCharacter,
@@ -89,7 +113,7 @@ pub enum PatternProblem {
 	/// A `..` that follows a wildcard, which cannot be resolved lexically.
 	#[error("`..` follows a wildcard; write the directories out instead")]
 	ParentAfterWildcard,
-	/// The pattern resolves to the repository root itself.
+	/// The pattern or a complete brace alternative resolves to the repository root.
 	#[error("it names the repository root rather than files")]
 	Root,
 	/// The resolved base is not a valid path.
@@ -149,16 +173,38 @@ impl<'a> Component<'a> {
 }
 
 impl SourceGlob {
+	/// Whether a terminal slash makes the pattern invalid. This lets callers
+	/// catch it before rebasing. Malformed brace syntax is diagnosed by
+	/// compilation.
+	#[must_use]
+	pub fn has_trailing_slash(declared: &str) -> bool {
+		if declared.ends_with('/') {
+			return true;
+		}
+		if !declared.ends_with('}') || !declared.contains('/') {
+			return false;
+		}
+
+		let rooted = declared
+			.strip_prefix(":/")
+			.or_else(|| declared.strip_prefix('/'));
+		let body = rooted.unwrap_or(declared);
+		let normalized = alternatives::normalize_class_components(body)
+			.unwrap_or(Cow::Borrowed(body));
+		Alternatives::parse(&normalized)
+			.is_ok_and(|parsed| parsed.has_trailing_slash(rooted.is_some()))
+	}
+
 	/// Resolves and compiles `declared`, a pattern that `document` declares,
 	/// or that a remote document declares when `document` is `None`.
 	///
 	/// # Errors
 	///
 	/// Fails with the [`PatternProblem`] that applies: an empty pattern, a
-	/// control character, a backslash, a filesystem-absolute spelling, a
-	/// relative pattern of a remote document, a climb above the root, a `..`
-	/// after a wildcard, a pattern that names the root, or invalid glob
-	/// syntax.
+	/// trailing slash, a control character, a backslash, a filesystem-absolute
+	/// spelling, a relative pattern of a remote document, a climb above the
+	/// root, a `..` after a wildcard, a pattern that names the root, or invalid
+	/// glob syntax.
 	pub fn compile(
 		document: Option<&RepoPath>,
 		declared: &str,
@@ -177,6 +223,10 @@ impl SourceGlob {
 		declared: &str,
 	) -> Result<Self, PatternProblem> {
 		reject_forbidden(declared)?;
+		if Self::has_trailing_slash(declared) {
+			return Err(PatternProblem::TrailingSlash);
+		}
+
 		let (base, body) = match (
 			declared.strip_prefix(":/"),
 			declared.strip_prefix('/'),
@@ -189,51 +239,124 @@ impl SourceGlob {
 			}
 			(None, None, None) => return Err(PatternProblem::NotRooted),
 		};
-		let mut components: Vec<Component> =
-			base.components().map(Component::Base).collect();
-		for segment in segments(body) {
-			match segment {
-				Segment::Parent => match components.last() {
-					None => return Err(PatternProblem::EscapesRepository),
-					Some(last) if last.is_wildcard() => {
-						return Err(PatternProblem::ParentAfterWildcard);
-					}
-					Some(_) => {
-						components.pop();
-					}
-				},
-				Segment::Name(name) => components.push(Component::Authored(name)),
-			}
+		Self::compile_body(&base, body)
+	}
+
+	/// Compiles a relative pattern from the supplied base directory, before
+	/// re-expressing its literal prefix. Use [`Self::compile_project`] for a
+	/// declaration that can specify its own anchor.
+	///
+	/// # Errors
+	///
+	/// Fails for invalid patterns, including an alternative with an empty body
+	/// or a path that escapes the repository.
+	pub fn compile_relative(
+		base: &RepoPath,
+		declared: &str,
+	) -> Result<Self, PatternProblem> {
+		reject_forbidden(declared)?;
+		if Self::has_trailing_slash(declared) {
+			return Err(PatternProblem::TrailingSlash);
 		}
+		Self::compile_body(base, declared)
+	}
+
+	fn compile_body(base: &RepoPath, body: &str) -> Result<Self, PatternProblem> {
+		if body.contains('{')
+			&& let Some(glob) = Self::compile_brace_components(base, body)?
+		{
+			return Ok(glob);
+		}
+
+		let components = components(base, body)?;
 		if components.is_empty() {
 			return Err(PatternProblem::Root);
 		}
-		let literal: Vec<&str> = components
+		let literal = components
 			.iter()
 			.take_while(|component| !component.is_wildcard())
 			.map(|component| component.name())
-			.collect();
-		let prefix =
-			RepoPath::new(&literal.join("/")).map_err(|error| match error {
-				PathError::FilesystemAbsolute(_) => PatternProblem::FilesystemAbsolute,
-				error => PatternProblem::Path(error),
-			})?;
-		let glob = components
-			.iter()
-			.map(|component| component.glob())
-			.collect::<Vec<_>>()
-			.join("/");
-		let matcher = GlobBuilder::new(&glob)
-			.literal_separator(true)
-			.backslash_escape(false)
-			.build()
-			.map_err(|error| PatternProblem::Glob(error.kind().to_string()))?
-			.compile_matcher();
+			.collect::<Vec<_>>();
+		let prefix = pattern_prefix(&literal)?;
+		let glob = spell(&components, None);
+		let matcher =
+			compile_path_glob(&glob, false).map_err(PatternProblem::Glob)?;
+		let alternatives = if body.contains('{') {
+			let has_globstar =
+				body.bytes().filter(|&byte| byte == b'*').take(2).count() == 2;
+			let parsed = Alternatives::parse(&glob).map_err(PatternProblem::Glob)?;
+			let (arms, trimmed) = parsed.arms.normalize_components()?;
+			(trimmed || has_globstar).then_some(arms)
+		} else {
+			None
+		};
+		let matcher =
+			alternatives.map_or(Matcher::Regex(matcher), Matcher::Alternatives);
+
 		Ok(Self {
 			glob,
 			prefix,
 			matcher,
+			needs_rooted_reexpression: false,
 		})
+	}
+
+	/// Resolve parent components and empty arms before the lexical pass
+	/// can change which path components an alternative exposes.
+	fn compile_brace_components(
+		base: &RepoPath,
+		body: &str,
+	) -> Result<Option<Self>, PatternProblem> {
+		let (prefix, suffix) = split_pattern_prefix(body);
+		if !could_have_brace_parents(suffix) && !could_have_empty_arm(suffix) {
+			return Ok(None);
+		}
+
+		let base_components = components(base, prefix)?;
+		let literal = base_components
+			.iter()
+			.map(|component| component.name())
+			.collect::<Vec<_>>();
+		let normalized = alternatives::normalize_class_components(suffix)?;
+		path_glob(&normalized, false)
+			.map_err(|error| PatternProblem::Glob(error.kind().to_string()))?;
+		let parsed =
+			Alternatives::parse(&normalized).map_err(PatternProblem::Glob)?;
+		if parsed.omits_body {
+			return Err(PatternProblem::Empty);
+		}
+
+		let Some((arms, retained)) = parsed
+			.arms
+			.resolve_parents(&literal, parsed.has_empty_arm)?
+		else {
+			return Ok(None);
+		};
+
+		// An empty arm can expose a component that the lexical pass removes.
+		let authored = || spell(&base_components, Some(suffix));
+		let glob = if parsed.has_empty_arm {
+			authored()
+		} else {
+			components(base, body)
+				.ok()
+				.filter(|legacy| {
+					legacy.get(literal.len()..).is_some_and(|parts| {
+						Alternatives::keeps_alternatives(suffix, &spell(parts, None))
+					})
+				})
+				.map_or_else(authored, |legacy| spell(&legacy, None))
+		};
+
+		let (arms, _) = arms.normalize_components()?;
+		Ok(Some(Self {
+			glob,
+			prefix: pattern_prefix(&literal[..retained])?,
+			matcher: Matcher::Alternatives(arms),
+			needs_rooted_reexpression: literal[retained..]
+				.iter()
+				.any(|part| has_glob(part)),
+		}))
 	}
 
 	/// The resolved pattern, written with a leading `/`, such as `/src/*.rs`
@@ -244,12 +367,47 @@ impl SourceGlob {
 		format!("/{}", self.glob)
 	}
 
+	/// A rooted spelling suitable for writing into a project's declaration.
+	/// Resolve parents before spelling a base directory they would otherwise
+	/// see as glob syntax.
+	pub(crate) fn reexpress_rooted(&self) -> Result<String, PatternProblem> {
+		if self.needs_rooted_reexpression
+			&& let Matcher::Alternatives(arms) = &self.matcher
+		{
+			return arms.spelling().map(|spelling| format!("/{spelling}"));
+		}
+		Ok(self.rooted())
+	}
+
+	/// The resolved literal prefix, which contains every match.
+	#[must_use]
+	pub fn literal_prefix(&self) -> &RepoPath {
+		&self.prefix
+	}
+
+	/// A globset candidate filter that accepts every match of this pattern.
+	/// Brace alternatives with normalized components, globstars or empty
+	/// arms need the full matcher to be tested.
+	pub(crate) fn prefilter(&self) -> Result<Glob, globset::Error> {
+		let glob = match self.matcher {
+			Matcher::Regex(_) => self.glob.as_str(),
+			Matcher::Alternatives(_) => "**",
+		};
+		path_glob(glob, false)
+	}
+
 	/// Whether the pattern matches `path`, excluding Source Sentry lockfiles.
 	#[must_use]
 	pub fn is_match(&self, path: &RepoPath) -> bool {
-		!path.is_lockfile()
-			&& path.starts_with(&self.prefix)
-			&& self.matcher.is_match(path.as_str())
+		if path.is_lockfile() || !path.starts_with(&self.prefix) {
+			return false;
+		}
+
+		let bytes = path.as_str().as_bytes();
+		match &self.matcher {
+			Matcher::Regex(matcher) => matcher.is_match(bytes),
+			Matcher::Alternatives(matcher) => matcher.is_match(bytes),
+		}
 	}
 
 	/// Every path in `tracked` that the pattern matches: its current matches,
@@ -262,6 +420,114 @@ impl SourceGlob {
 			.cloned()
 			.collect()
 	}
+}
+
+/// Split a pattern before the component that first uses glob syntax.
+pub(super) fn split_pattern_prefix(declared: &str) -> (&str, &str) {
+	let first = declared.find(GLOB_SYNTAX).unwrap_or(declared.len());
+	let split = declared[..first].rfind('/').map_or(0, |index| index + 1);
+	declared.split_at(split)
+}
+
+/// An alternative can join dots around a group to make a parent.
+pub(super) fn could_have_brace_parents(pattern: &str) -> bool {
+	pattern.contains('{')
+		&& pattern.bytes().filter(|&byte| byte == b'.').take(2).count() == 2
+}
+
+/// An arm can be empty directly or contain a group of only empty arms.
+pub(super) fn could_have_empty_arm(pattern: &str) -> bool {
+	pattern
+		.as_bytes()
+		.windows(2)
+		.any(|pair| matches!(pair, b"{," | b",}" | b",," | b"{}"))
+}
+
+/// Resolve the components that can be read directly without branching.
+fn components<'a>(
+	base: &'a RepoPath,
+	body: &'a str,
+) -> Result<Vec<Component<'a>>, PatternProblem> {
+	let mut components: Vec<_> = base.components().map(Component::Base).collect();
+	for segment in segments(body) {
+		match segment {
+			Segment::Parent => match components.last() {
+				None => return Err(PatternProblem::EscapesRepository),
+				Some(last) if last.is_wildcard() => {
+					return Err(PatternProblem::ParentAfterWildcard);
+				}
+				Some(_) => {
+					components.pop();
+				}
+			},
+			Segment::Name(name) => components.push(Component::Authored(name)),
+		}
+	}
+	Ok(components)
+}
+
+fn spell(components: &[Component<'_>], suffix: Option<&str>) -> String {
+	components
+		.iter()
+		.map(|component| component.glob())
+		.chain(suffix.map(str::to_owned))
+		.collect::<Vec<_>>()
+		.join("/")
+}
+
+fn pattern_prefix(components: &[&str]) -> Result<RepoPath, PatternProblem> {
+	RepoPath::new(&components.join("/")).map_err(|error| match error {
+		PathError::FilesystemAbsolute(_) => PatternProblem::FilesystemAbsolute,
+		error => PatternProblem::Path(error),
+	})
+}
+
+/// Compiles a path glob with the caller's escape rules and with `/`
+/// excluded from `*`, `?` and both positive and negated character classes.
+///
+/// # Errors
+///
+/// Returns a description of invalid glob or regex syntax, or a regex
+/// compilation limit exceeded by the pattern.
+pub(crate) fn compile_path_glob(
+	glob: &str,
+	backslash_escape: bool,
+) -> Result<Regex, String> {
+	let glob = path_glob(glob, backslash_escape)
+		.map_err(|error| error.kind().to_string())?;
+
+	// Globset emits flat regex classes and escapes literal brackets, but
+	// literal_separator only affects the star and question-mark tokens.
+	// Intersect each complete class with `[^/]`, including its negation.
+	let mut regex = String::with_capacity(glob.regex().len());
+	let mut characters = glob.regex().chars();
+	while let Some(character) = characters.next() {
+		match character {
+			'\\' => {
+				regex.push(character);
+				regex.extend(characters.next());
+			}
+			'[' => regex.push_str("[["),
+			']' => regex.push_str("]&&[^/]]"),
+			_ => regex.push(character),
+		}
+	}
+
+	RegexBuilder::new(&regex)
+		.dot_matches_new_line(true)
+		.build()
+		.map_err(|error| error.to_string())
+}
+
+/// Build a globset pattern with the shared path and escape rules.
+fn path_glob(
+	glob: &str,
+	backslash_escape: bool,
+) -> Result<Glob, globset::Error> {
+	GlobBuilder::new(glob)
+		.literal_separator(true)
+		.backslash_escape(backslash_escape)
+		.build()
 }
 
 /// Rejects the spellings that no Source Sentry path may use.

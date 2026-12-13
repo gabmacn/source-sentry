@@ -1,11 +1,13 @@
 //! The strict YAML options shared by every parser of frontmatter, configs and
 //! presets, and the strictly typed values they share.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::{self, Write as _};
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_saphyr::granit_parser::{Event, Parser, options};
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, Spanned};
 
 use crate::model::{CadenceSetting, Position, Schedule};
@@ -24,11 +26,155 @@ pub(crate) fn strict_options() -> serde_saphyr::Options {
 	}
 }
 
+/// Strict options that also refuse numbers and booleans in text fields.
+pub(crate) fn strict_scalar_options() -> serde_saphyr::Options {
+	let mut options = strict_options();
+	options.no_schema = true;
+	options
+}
+
+/// Options for a second type check when the text may contain a legacy Boolean.
+/// In strict mode the reader treats those spellings as strings in text fields.
+/// Run this check only after a strict decode succeeds, and keep the strict
+/// decode's result. The reader distinguishes plain scalars from quoted text,
+/// comments and larger values.
+pub(crate) fn legacy_boolean_check(
+	text: &str,
+) -> Option<serde_saphyr::Options> {
+	text
+		.split(|character: char| !character.is_ascii_alphabetic())
+		.any(|token| {
+			["y", "n", "yes", "no", "on", "off"]
+				.iter()
+				.any(|name| token.eq_ignore_ascii_case(name))
+		})
+		.then(|| {
+			let mut options = strict_scalar_options();
+			options.strict_booleans = false;
+			options
+		})
+}
+
+/// The diagnostic for an explicit null tag with an invalid value.
+pub(crate) const INVALID_NULL: &str = "invalid value for `!!null`. Use `null`, `Null`, `NULL`, `~`, or an empty value";
+
+/// The field and position of an invalid explicit null scalar.
+#[derive(Debug)]
+pub(crate) struct InvalidNull {
+	/// The parsed path to the tagged scalar.
+	pub(crate) field: String,
+	/// The start of the tag in the source.
+	pub(crate) position: Position,
+}
+
+/// Checks tagged scalars in YAML that already passed strict deserialization.
+/// The event reader retains the decoded text that Serde treats as null.
+///
+/// # Errors
+///
+/// Returns the first invalid explicit null, with its field and position.
+pub(crate) fn check_explicit_nulls(text: &str) -> Result<(), InvalidNull> {
+	if !text.contains('!') {
+		return Ok(());
+	}
+
+	let mut path = Vec::new();
+	let mut scalar_anchors = HashMap::new();
+	let parser =
+		Parser::new_from_str_with_options(text, options! { emit_comments: false });
+	for event in parser {
+		let Ok((event, span)) = event else {
+			// The strict decoder handles YAML syntax and alias errors.
+			break;
+		};
+		let key = match event {
+			Event::Scalar(value, _, anchor, tag) => {
+				if !matches!(value.as_ref(), "null" | "Null" | "NULL" | "~" | "")
+					&& tag.as_ref().is_some_and(|tag| {
+						tag.core_suffix() == Some("null")
+							|| matches!(
+								tag.to_string().as_str(),
+								"!!null" | "!null" | "tag:yaml.org,2002:!null"
+							)
+					}) {
+					let marker = span.tag_start.unwrap_or(span.start);
+					return Err(InvalidNull {
+						field: render_event_path(&path),
+						position: Position {
+							line: marker.line() as u64,
+							column: marker.col() as u64 + 1,
+						},
+					});
+				}
+				if anchor != 0 {
+					scalar_anchors.insert(anchor, value.clone());
+				}
+				Some(value)
+			}
+			Event::Alias(anchor) => scalar_anchors.get(&anchor).cloned(),
+			Event::MappingStart(..) => {
+				path.push(EventPath::Mapping(None));
+				continue;
+			}
+			Event::SequenceStart(..) => {
+				path.push(EventPath::Sequence(0));
+				continue;
+			}
+			Event::MappingEnd | Event::SequenceEnd => {
+				path.pop();
+				None
+			}
+			_ => continue,
+		};
+		if let Some(parent) = path.last_mut() {
+			match parent {
+				EventPath::Mapping(next) => {
+					*next = if next.is_some() {
+						None
+					} else {
+						Some(key.unwrap_or(Cow::Borrowed("?")))
+					};
+				}
+				EventPath::Sequence(index) => *index += 1,
+			}
+		}
+	}
+	Ok(())
+}
+
+/// A container's current child as the parser reads its nodes in order.
+enum EventPath<'a> {
+	/// A key awaits its value, or `None` awaits the next key.
+	Mapping(Option<Cow<'a, str>>),
+	/// The index of the next node.
+	Sequence(usize),
+}
+
+/// Renders the path of the node about to be read.
+fn render_event_path(path: &[EventPath<'_>]) -> String {
+	let mut field = String::new();
+	for part in path {
+		match part {
+			EventPath::Mapping(Some(key)) => {
+				if !field.is_empty() {
+					field.push('.');
+				}
+				field.push_str(key);
+			}
+			EventPath::Mapping(None) => field.push_str("[?]"),
+			EventPath::Sequence(index) => {
+				let _ = write!(field, "[{index}]");
+			}
+		}
+	}
+	field
+}
+
 /// What the whole-number visitor expects. Diagnostics recognize its errors
 /// by this text.
 pub(crate) const WHOLE_NUMBER: &str = "a whole number, such as `1`";
 
-/// A whole number written as a YAML integer, never as a float or a string.
+/// A whole number resolved by YAML as an integer, including with `!!int`.
 #[derive(Debug)]
 pub(crate) struct WholeNumber(pub(crate) u32);
 
@@ -62,8 +208,7 @@ impl<'de> Deserialize<'de> for WholeNumber {
 	}
 }
 
-/// A schedule whose `grace` is written as a YAML integer, never as a string
-/// such as `"2"`, which the parser would otherwise read as a number.
+/// A schedule whose `grace` must resolve to a whole number in its input format.
 #[derive(Debug)]
 pub(crate) struct StrictSchedule(pub(crate) Schedule);
 
@@ -77,10 +222,16 @@ impl<'de> Deserialize<'de> for StrictSchedule {
 		struct Fields {
 			#[serde(default)]
 			cadence: CadenceSetting,
-			#[serde(default)]
+			#[serde(default, deserialize_with = "present_grace")]
 			grace: Option<WholeNumber>,
 			#[serde(default)]
 			reread: CadenceSetting,
+		}
+
+		fn present_grace<'de, D: Deserializer<'de>>(
+			deserializer: D,
+		) -> Result<Option<WholeNumber>, D::Error> {
+			WholeNumber::deserialize(deserializer).map(Some)
 		}
 
 		let fields = Fields::deserialize(deserializer)?;
@@ -375,6 +526,48 @@ fn plain_scalar(text: &str, in_flow: bool) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn explicit_null_tags_use_the_decoded_scalar() {
+		for scalar in ["null", "Null", "NULL", "~", "", "''", "'null'"] {
+			let yaml = format!("cadence: !!null {scalar}\n");
+			check_explicit_nulls(&yaml).unwrap();
+		}
+		for yaml in [
+			"cadence: !!null \"n\\u0075ll\"\n",
+			"cadence: !!null |-\n  null\n",
+			"cadence: null # !!null other\n",
+			"cadence: '!!null other'\n",
+			"cadence: !!str '!!null other'\n",
+		] {
+			check_explicit_nulls(yaml).unwrap();
+		}
+		for scalar in ["NuLl", "' null '", "other", "|\n  null"] {
+			let yaml = format!("cadence: !!null {scalar}\n");
+			let invalid = check_explicit_nulls(&yaml).unwrap_err();
+			assert_eq!(invalid.field, "cadence");
+			assert_eq!(
+				invalid.position,
+				Position {
+					line: 1,
+					column: 10
+				}
+			);
+		}
+	}
+
+	#[test]
+	fn resolved_null_tag_spellings_report_the_field_path() {
+		for tag in ["!!null", "!y!null", "!<tag:yaml.org,2002:null>", "!null"] {
+			let yaml = format!(
+				"%TAG !y! tag:yaml.org,2002:\n---\nkey: &name by\n\
+				 sources: [{{path: a}}, {{reviewed: {{*name : {tag} wrong}}}}]\n"
+			);
+			let invalid = check_explicit_nulls(&yaml).unwrap_err();
+			assert_eq!(invalid.field, "sources[1].reviewed.by");
+			assert_eq!(invalid.position.line, 4);
+		}
+	}
 
 	#[test]
 	fn fields_are_found_on_their_lines() {

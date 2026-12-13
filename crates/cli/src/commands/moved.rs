@@ -79,6 +79,38 @@ pub(super) fn settings_preview(text: &mut String, preview: &SettingsPreview) {
 	}
 }
 
+/// Tests whether a fresh plan shows the same setting changes. Origins and
+/// effective values shared by both placements do not affect the decision.
+pub(super) fn same_settings_changes(
+	approved: &SettingsPreview,
+	fresh: &SettingsPreview,
+) -> bool {
+	approved.configuration == fresh.configuration
+		&& approved.changed == fresh.changed
+		&& approved.changed.iter().all(|setting| match setting {
+			Setting::Classes => {
+				approved.before.classes.value == fresh.before.classes.value
+					&& approved.after.classes.value == fresh.after.classes.value
+			}
+			Setting::Owners => {
+				approved.before.owners.value == fresh.before.owners.value
+					&& approved.after.owners.value == fresh.after.owners.value
+			}
+			Setting::Grace => {
+				approved.before.grace.value == fresh.before.grace.value
+					&& approved.after.grace.value == fresh.after.grace.value
+			}
+			Setting::Cadence => {
+				approved.before.cadence.value == fresh.before.cadence.value
+					&& approved.after.cadence.value == fresh.after.cadence.value
+			}
+			Setting::Reread => {
+				approved.before.reread.value == fresh.before.reread.value
+					&& approved.after.reread.value == fresh.after.reread.value
+			}
+		})
+}
+
 /// Lists every rewritten source and reviewed member before confirmation.
 pub(super) fn source_changes(
 	workspace: &Workspace,
@@ -95,13 +127,20 @@ pub(super) fn source_changes(
 					source.before
 				);
 			}
+			RenameSourceKind::UnmatchedSealedPattern => {
+				let _ = writeln!(
+					text,
+					"  {document}: pattern `{}` no longer matches the renamed member. Keep the sealed record's reviewed member as historical evidence",
+					source.before
+				);
+			}
 			kind => {
 				let label = match kind {
 					RenameSourceKind::Provenance => "provenance",
 					RenameSourceKind::Path => "path",
-					RenameSourceKind::Pattern | RenameSourceKind::UnmatchedPattern => {
-						"pattern"
-					}
+					RenameSourceKind::Pattern
+					| RenameSourceKind::UnmatchedPattern
+					| RenameSourceKind::UnmatchedSealedPattern => "pattern",
 					RenameSourceKind::Member => "reviewed member (keep review)",
 				};
 				let _ = writeln!(

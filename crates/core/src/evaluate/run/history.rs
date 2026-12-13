@@ -53,8 +53,8 @@ use crate::evaluate::clock::{
 	drift_sources_along, introduced_at,
 };
 use crate::model::{
-	Declaration, DocumentId, Retired, Review, Seal, SourceDecl,
-	resolve_project_source,
+	Attestation, Declaration, DocumentId, PatternSource, Retired, Review, Seal,
+	SourceDecl, SourceGlob, resolve_project_source,
 };
 use crate::ports::{
 	BackendError, BackendErrorKind, Commit, CommitId, History, ObjectId,
@@ -105,14 +105,23 @@ pub(super) enum Condition {
 	/// unattested declaration".
 	Declared,
 	/// The declaration has a path source that resolves to this path.
-	PathSource(RepoPath),
-	/// The declaration has this pattern, as declared, and `member` exists:
-	/// "the commit where a file began to match".
+	PathSource {
+		/// The source's current repository path.
+		path: RepoPath,
+		/// Declaration history of a source that follows a rename.
+		lineage: Option<Box<Query>>,
+	},
+	/// A pattern member's obligation, including a review retained after
+	/// the member stopped matching.
 	Pattern {
 		/// The pattern as declared.
 		pattern: String,
 		/// The matching file.
 		member: RepoPath,
+		/// Declaration history of a member that follows a rename.
+		lineage: Option<Box<Query>>,
+		/// The evidence linking the member to its historical source.
+		membership: PatternMembership,
 	},
 	/// A seal is recorded for the document, in its lockfile entry or its
 	/// tombstones, matching this seal exactly.
@@ -131,13 +140,56 @@ pub(super) enum Condition {
 	},
 }
 
+/// What links a pattern member to its historical obligation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PatternMembership {
+	/// An unattested member must have existed and matched the glob.
+	New,
+	/// A reviewed member still matches the glob, or was deleted.
+	Recorded,
+	/// The glob now excludes the member, but still carries its review.
+	Excluded(Attestation),
+}
+
 impl Condition {
+	/// Whether a pattern edit excludes a still-recorded member.
+	pub(super) fn is_excluded_member(&self) -> bool {
+		matches!(
+			self,
+			Self::Pattern {
+				membership: PatternMembership::Excluded(_),
+				..
+			}
+		)
+	}
+
+	/// Whether a match requires the path to exist at the commit.
+	fn requires_member(&self) -> bool {
+		matches!(
+			self,
+			Self::Pattern {
+				membership: PatternMembership::New,
+				..
+			}
+		)
+	}
+
+	/// The cited document's rename history, when the source follows it.
+	pub(super) fn lineage(&self) -> Option<&Query> {
+		match self {
+			Self::PathSource { lineage, .. } | Self::Pattern { lineage, .. } => {
+				lineage.as_deref()
+			}
+			_ => None,
+		}
+	}
+
 	/// Whether the condition marks a new obligation, whose clock a file that
 	/// cannot be read must never delay, rather than a completion, which such
 	/// a file must never advance.
 	fn is_obligation(&self) -> bool {
 		match self {
-			Self::Declared | Self::PathSource(_) | Self::Pattern { .. } => true,
+			Self::Declared | Self::PathSource { .. } | Self::Pattern { .. } => true,
 			Self::Sealed { .. } | Self::Completed { .. } => false,
 		}
 	}
@@ -148,7 +200,7 @@ impl Condition {
 			Self::Sealed { occurrence, .. } | Self::Completed { occurrence, .. } => {
 				*occurrence
 			}
-			Self::Declared | Self::PathSource(_) | Self::Pattern { .. } => 1,
+			Self::Declared | Self::PathSource { .. } | Self::Pattern { .. } => 1,
 		}
 	}
 }
@@ -160,14 +212,27 @@ pub(super) struct Query {
 	pub(super) project: RepoPath,
 	/// Project roots used to resolve former declarations.
 	pub(super) projects: std::collections::BTreeSet<RepoPath>,
-	/// The current declaration's explicit rename chain, if still live.
+	/// The explicit rename chain carried by the current declaration or tombstone.
 	pub(super) renamed: Vec<crate::model::Rename>,
+	/// Which historical tombstones can keep that rename chain in effect.
+	pub(super) tombstone: TombstoneLineage,
 	/// The document whose declaration is read.
 	pub(super) document: DocumentId,
 	/// The files that may declare it.
 	pub(super) sites: Vec<Site>,
 	/// What must hold.
 	pub(super) condition: Condition,
+}
+
+/// Which tombstone can establish that the active rename chain was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TombstoneLineage {
+	/// Only live declarations supply rename evidence.
+	None,
+	/// For source drift, the retired path has one unambiguous stored chain.
+	Chain,
+	/// For series credit, use the tombstone of the completion being dated.
+	Retirement(Review),
 }
 
 /// When each query's condition started to hold without interruption up to
@@ -180,16 +245,15 @@ pub(super) struct Query {
 ///
 /// Fails when the backend fails, including when a declaring file's blob is
 /// missing from the object database, so a required object is missing.
-pub(super) fn starts<H: History>(
+pub(super) fn starts<'q, H: History>(
 	history: &H,
 	revision: &Revision,
 	at: Timestamp,
-	queries: &[Query],
+	queries: impl Iterator<Item = (&'q Query, Option<&'q CommitId>)>,
 ) -> Result<Vec<Result<ObligationStart, ClockError>>, BackendError> {
 	let reader = Reader::new(history);
 	let mut predicates: Vec<Predicate<'_, '_, H>> = queries
-		.iter()
-		.map(|query| Predicate::new(query, &reader))
+		.map(|(query, cutoff)| Predicate::new(query, &reader, cutoff))
 		.collect::<Result<_, _>>()?;
 	introduced_at(history, revision, at, &mut predicates)
 }
@@ -390,28 +454,52 @@ struct Predicate<'q, 'r, H> {
 	paths: Vec<RepoPath>,
 	/// The identity active at this point in the backwards walk.
 	provenance: Provenance,
+	/// The cited path's own lineage, when it follows a rename.
+	source: Option<Provenance>,
+	/// The oldest commit worth searching when drift predates its obligation.
+	cutoff: Option<&'q CommitId>,
+	/// In a narrowed member's drift walk, records the paths with drift.
+	/// An obligation walk uses the same historical reads without recording.
+	excluded_drift: Option<Vec<super::HistoricalSourcePath>>,
 }
 
 impl<'q, 'r, H> Predicate<'q, 'r, H> {
 	fn new(
 		query: &'q Query,
 		reader: &'r Reader<'r, H>,
+		cutoff: Option<&'q CommitId>,
 	) -> Result<Self, BackendError> {
 		let mut paths: Vec<RepoPath> =
 			query.sites.iter().map(|site| site.path.clone()).collect();
-		match &query.condition {
-			Condition::Pattern { member, .. } => paths.push(member.clone()),
-			Condition::Declared
-			| Condition::PathSource(_)
-			| Condition::Sealed { .. }
-			| Condition::Completed { .. } => {}
+		if let Condition::Pattern { member, .. } = &query.condition {
+			paths.push(member.clone());
 		}
+		let source = query
+			.condition
+			.lineage()
+			.map(|lineage| {
+				paths.extend(lineage.sites.iter().map(|site| site.path.clone()));
+				Provenance::new(lineage)
+			})
+			.transpose()?;
 		Ok(Self {
 			query,
 			reader,
 			paths,
 			provenance: Provenance::new(query)?,
+			source,
+			cutoff,
+			excluded_drift: None,
 		})
+	}
+
+	/// The cited path at the active commit.
+	fn source_path<'a>(&'a self, current: &'a RepoPath) -> &'a RepoPath {
+		self
+			.source
+			.as_ref()
+			.and_then(|source| local_path(source.document()))
+			.unwrap_or(current)
 	}
 
 	/// How many times `declaration` and `retired` match the condition, given
@@ -426,7 +514,8 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 	) -> usize {
 		match &self.query.condition {
 			Condition::Declared => usize::from(declaration.is_some()),
-			Condition::PathSource(path) => {
+			Condition::PathSource { path, .. } => {
+				let path = self.source_path(path);
 				usize::from(declaration.is_some_and(|declaration| {
 					declaration.sources.iter().any(|source| match source {
 						SourceDecl::Path(source) => {
@@ -442,22 +531,42 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 					})
 				}))
 			}
-			Condition::Pattern { pattern, .. } => usize::from(
-				own_path_exists
-					&& declaration.is_some_and(|declaration| {
-						declaration.sources.iter().any(|source| match source {
-							SourceDecl::Pattern(source) => {
-								crate::model::SourceGlob::compile_project(
-									project,
-									local_path(document),
-									&source.pattern,
-								)
-								.is_ok_and(|glob| glob.rooted() == *pattern)
-							}
-							SourceDecl::Path(_) => false,
-						})
-					}),
-			),
+			Condition::Pattern {
+				pattern,
+				member,
+				membership,
+				..
+			} => {
+				let member = self.source_path(member);
+				let local = local_path(document);
+				usize::from(declaration.is_some_and(|declaration| {
+					if let PatternMembership::Excluded(review) = membership {
+						return retained_member(
+							declaration,
+							project,
+							local,
+							member,
+							review,
+							self.excluded_drift.as_ref().map(|_| pattern.as_str()),
+						);
+					}
+					declaration.sources.iter().any(|source| {
+						let SourceDecl::Pattern(source) = source else {
+							return false;
+						};
+						let Ok(glob) =
+							SourceGlob::compile_project(project, local, &source.pattern)
+						else {
+							return false;
+						};
+						glob.rooted() == *pattern
+							&& glob.is_match(member)
+							&& (own_path_exists
+								|| (*membership == PatternMembership::Recorded
+									&& records_member(source, project, local, member, None)))
+					})
+				}))
+			}
 			Condition::Sealed { seal, .. } => {
 				usize::from(
 					declaration
@@ -477,6 +586,62 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 			}
 		}
 	}
+}
+
+/// The retained review connects an excluded member across glob edits.
+/// The obligation check needs only the review. The drift check prefers the
+/// current glob, or evidence of exclusion from every historical pattern
+/// carrying that review if the current glob had yet to be written.
+fn retained_member(
+	declaration: &Declaration,
+	project: &RepoPath,
+	document: Option<&RepoPath>,
+	member: &RepoPath,
+	review: &Attestation,
+	excluded_from: Option<&str>,
+) -> bool {
+	let mut excluded = false;
+	let mut included = false;
+	for source in &declaration.sources {
+		let SourceDecl::Pattern(source) = source else {
+			continue;
+		};
+		if !records_member(source, project, document, member, Some(review)) {
+			continue;
+		}
+		let Ok(glob) =
+			SourceGlob::compile_project(project, document, &source.pattern)
+		else {
+			continue;
+		};
+		let Some(current) = excluded_from else {
+			return true;
+		};
+		let matches = glob.is_match(member);
+		if glob.rooted() == current {
+			return !matches;
+		}
+		included |= matches;
+		excluded |= !matches;
+	}
+	excluded && !included
+}
+
+/// Whether the pattern still carries the member, with the same review
+/// when one was supplied as evidence across glob edits.
+fn records_member(
+	source: &PatternSource,
+	project: &RepoPath,
+	document: Option<&RepoPath>,
+	member: &RepoPath,
+	review: Option<&Attestation>,
+) -> bool {
+	source.members.iter().any(|candidate| {
+		review.is_none_or(|review| {
+			candidate.oid == review.oid && candidate.reviewed == review.reviewed
+		}) && resolve_project_source(project, document, &candidate.path)
+			.is_ok_and(|path| &path == member)
+	})
 }
 
 /// What [`Predicate`] reads of one commit's declaring files.
@@ -613,8 +778,7 @@ impl<H: History> Predicate<'_, '_, H> {
 		own_path_exists: bool,
 	) -> bool {
 		let pattern_file =
-			!matches!(self.query.condition, Condition::Pattern { .. })
-				|| own_path_exists;
+			!self.query.condition.requires_member() || own_path_exists;
 		evidence.occurrences >= required
 			|| (evidence.unreadable
 				&& self.query.condition.is_obligation()
@@ -634,9 +798,7 @@ impl<H: History> Predicate<'_, '_, H> {
 		required: usize,
 		own_path_exists: bool,
 	) -> Option<bool> {
-		if matches!(self.query.condition, Condition::Pattern { .. })
-			&& !own_path_exists
-		{
+		if self.query.condition.requires_member() && !own_path_exists {
 			return Some(false);
 		}
 		self
@@ -650,15 +812,41 @@ impl<H: History> RunPredicate for Predicate<'_, '_, H> {
 		&self.paths
 	}
 
+	fn ends_at(&self, commit: &CommitId) -> bool {
+		self.cutoff == Some(commit)
+	}
+
 	fn holds(
 		&mut self,
 		commit: &Commit,
 		blobs: &[Option<&ObjectId>],
 	) -> Result<bool, BackendError> {
-		let own_path_exists = blobs
+		let member = matches!(self.query.condition, Condition::Pattern { .. });
+		let source_start = self.query.sites.len() + usize::from(member);
+		let mut own_blob = blobs
 			.get(self.query.sites.len())
-			.is_some_and(Option::is_some);
-		loop {
+			.filter(|_| member)
+			.copied()
+			.flatten();
+		let earlier_blob;
+		let mut source_unreadable = false;
+		if let Some(source) = &mut self.source {
+			source_unreadable =
+				follow_source(self.reader, source, commit, &blobs[source_start..])?;
+			if member
+				&& !source.original()
+				&& let Some(path) = local_path(source.document())
+			{
+				earlier_blob = self
+					.reader
+					.history
+					.blobs_at(&commit.id, std::slice::from_ref(path))?;
+				own_blob = earlier_blob.first().and_then(Option::as_ref);
+			}
+		}
+		let own_path_exists = own_blob.is_some();
+
+		let holds = loop {
 			let historical;
 			let view = if self.provenance.original() {
 				blobs[..self.query.sites.len()].to_vec()
@@ -685,7 +873,7 @@ impl<H: History> RunPredicate for Predicate<'_, '_, H> {
 				required,
 				own_path_exists,
 			)? {
-				Reading::Settled(answer) => return Ok(answer),
+				Reading::Settled(answer) => break answer,
 				Reading::Read(evidence) => evidence,
 			};
 
@@ -696,7 +884,49 @@ impl<H: History> RunPredicate for Predicate<'_, '_, H> {
 			)? {
 				continue;
 			}
-			return Ok(self.answer(&evidence, required, own_path_exists));
+			break self.answer(&evidence, required, own_path_exists);
+		};
+
+		if self.excluded_drift.is_some()
+			&& let Condition::Pattern {
+				member,
+				membership: PatternMembership::Excluded(review),
+				..
+			} = &self.query.condition
+		{
+			let drifted = holds || source_unreadable || own_blob != Some(&review.oid);
+			if drifted {
+				let path = self.source_path(member).clone();
+				if let Some(history) = &mut self.excluded_drift {
+					record_source_path(history, &path, &commit.id);
+				}
+			}
+			return Ok(drifted);
+		}
+		Ok(holds)
+	}
+}
+
+/// Walks a cited document across any rename boundaries at this commit
+/// and reports whether its active declaration is unreadable.
+fn follow_source<H: History>(
+	reader: &Reader<'_, H>,
+	source: &mut Provenance,
+	commit: &Commit,
+	blobs: &[Option<&ObjectId>],
+) -> Result<bool, BackendError> {
+	loop {
+		let historical;
+		let view = if source.original() {
+			blobs.to_vec()
+		} else {
+			historical = reader.history.blobs_at(&commit.id, &source.paths())?;
+			historical.iter().map(Option::as_ref).collect()
+		};
+		let evidence =
+			identity_evidence(reader, source, &view, &mut |_, _, _, _| (0, 0))?;
+		if !source.follow(&evidence, 1, true)? {
+			return Ok(evidence.unreadable);
 		}
 	}
 }
@@ -776,55 +1006,117 @@ fn read_site<H: History>(
 			if let Some(declaration) = declaration {
 				evidence.record(&site.project, declaration)?;
 			}
+			evidence.tombstone_keeps_chain = evidence.tombstone_keeps_chain
+				|| provenance.tombstones_keep_chain(&site.project, retired)?;
 		}
 	}
 	Ok(())
 }
 
-/// Each drift question's answer, with one walk for all of them, as
-/// [`drift_sources`](crate::evaluate::clock::drift_sources) gives it, except
-/// that a question whose source is a renamed document follows that document
-/// to its earlier paths.
+/// One source's clock and the path transitions its walk found.
+#[derive(Debug)]
+pub(super) struct SourceDrift {
+	/// The clock's answer.
+	pub(super) timing: Result<Drift, ClockError>,
+	/// The paths it followed, newest first.
+	pub(super) paths: Vec<super::HistoricalSourcePath>,
+}
+
+/// Each drift question's answer and the paths it followed, with one walk for
+/// all questions. The clock of a renamed source reads it at each earlier
+/// path, extending [`drift_sources`](crate::evaluate::clock::drift_sources).
 ///
-/// `lineages` has one entry per query: the query that reads the source
-/// document's declaration, whose renames lead to its earlier paths, or
-/// `None` for a source that is a live document never renamed, or no
-/// document at all. The query of a retired document carries no renames,
-/// since its tombstone keeps none: the walk learns them from the first
-/// declaration of it that it meets, as [`starts`] does for a retired
-/// document. Only the identity of such a query is read, never its
-/// condition. The walk
-/// reads each renamed source at its own path back to the commit that
-/// introduced its latest rename, and then at the earlier path, by the same
-/// boundary rule as [`starts`], so a rename never resets the clock of a
-/// document that cites the renamed one.
+/// `obligations` supplies the corresponding declaration query for each
+/// source. A removed member now excluded by its glob counts exclusion as
+/// drift as well as a differing blob. Other sources use only the blob
+/// comparison. Both follow any supplied rename lineage across the same
+/// boundaries as [`starts`], including a retired document's tombstones.
 ///
 /// # Errors
 ///
 /// Fails as [`drift_sources`](crate::evaluate::clock::drift_sources) does,
 /// and when a declaring file's blob is missing from the object database.
-pub(super) fn drifts<H: History>(
+pub(super) fn drifts<'q, H: History>(
 	history: &H,
 	revision: &Revision,
 	at: Timestamp,
-	queries: &[SourceQuery],
-	lineages: &[Option<Query>],
-) -> Result<Vec<Result<Drift, ClockError>>, BackendError> {
+	queries: &'q [SourceQuery],
+	obligations: impl Iterator<Item = Option<&'q Query>>,
+) -> Result<Vec<SourceDrift>, BackendError> {
 	let reader = Reader::new(history);
 	let mut followed = queries
 		.iter()
-		.enumerate()
-		.map(|(index, query)| {
-			lineages
-				.get(index)
-				.and_then(Option::as_ref)
-				.map(|lineage| Followed::new(lineage, query, &reader))
+		.zip(obligations)
+		.map(|(query, obligation)| {
+			if let Some(obligation) = obligation
+				.filter(|obligation| obligation.condition.is_excluded_member())
+			{
+				let mut predicate = Predicate::new(obligation, &reader, None)?;
+				predicate.excluded_drift = Some(Vec::new());
+				return Ok(Some(DriftPredicate::Excluded(Box::new(predicate))));
+			}
+			obligation
+				.and_then(|obligation| obligation.condition.lineage())
+				.map(|lineage| {
+					Followed::new(lineage, query, &reader)
+						.map(|predicate| DriftPredicate::Followed(Box::new(predicate)))
+				})
 				.transpose()
 		})
 		.collect::<Result<Vec<_>, _>>()?;
-	drift_sources_along(history, revision, at, queries, |index| {
-		followed.get_mut(index)?.take()
-	})
+	let mut predicates: Vec<_> =
+		followed.iter_mut().map(Option::as_mut).collect();
+	let timing = drift_sources_along(history, revision, at, queries, |index| {
+		predicates.get_mut(index)?.take()
+	})?;
+	Ok(
+		timing
+			.into_iter()
+			.zip(followed)
+			.map(|(timing, predicate)| SourceDrift {
+				timing,
+				paths: predicate.map_or_else(Vec::new, DriftPredicate::into_paths),
+			})
+			.collect(),
+	)
+}
+
+/// A drift search that reads declaring files as well as source blobs.
+enum DriftPredicate<'q, 'r, H> {
+	/// A source whose blob comparison must follow its rename lineage.
+	Followed(Box<Followed<'q, 'r, H>>),
+	/// A member whose drift includes its exclusion by a narrowed glob.
+	Excluded(Box<Predicate<'q, 'r, H>>),
+}
+
+impl<H> DriftPredicate<'_, '_, H> {
+	/// Paths where this search encountered drift.
+	fn into_paths(self) -> Vec<super::HistoricalSourcePath> {
+		match self {
+			Self::Followed(predicate) => predicate.history,
+			Self::Excluded(predicate) => predicate.excluded_drift.unwrap_or_default(),
+		}
+	}
+}
+
+impl<H: History> RunPredicate for DriftPredicate<'_, '_, H> {
+	fn paths(&self) -> &[RepoPath] {
+		match self {
+			Self::Followed(predicate) => predicate.paths(),
+			Self::Excluded(predicate) => predicate.paths(),
+		}
+	}
+
+	fn holds(
+		&mut self,
+		commit: &Commit,
+		blobs: &[Option<&ObjectId>],
+	) -> Result<bool, BackendError> {
+		match self {
+			Self::Followed(predicate) => predicate.holds(commit, blobs),
+			Self::Excluded(predicate) => predicate.holds(commit, blobs),
+		}
+	}
 }
 
 /// Holds while a renamed document, cited as a source, differs from its
@@ -838,6 +1130,8 @@ struct Followed<'q, 'r, H> {
 	paths: Vec<RepoPath>,
 	/// The identity active at this point in the backwards walk.
 	provenance: Provenance,
+	/// The newest commit visited under each active path.
+	history: Vec<super::HistoricalSourcePath>,
 }
 
 impl<'q, 'r, H> Followed<'q, 'r, H> {
@@ -860,6 +1154,7 @@ impl<'q, 'r, H> Followed<'q, 'r, H> {
 			reader,
 			paths,
 			provenance: Provenance::new(lineage)?,
+			history: Vec::new(),
 		})
 	}
 }
@@ -897,9 +1192,8 @@ impl<H: History> RunPredicate for Followed<'_, '_, H> {
 				(view.iter().map(Option::as_ref).collect(), source.as_ref())
 			};
 			// No condition is counted: the walk only needs the markers that
-			// decide which path the source had. The chain is known from the
-			// start, so the last two arguments, which only matter while a
-			// chain is still to be learned, have no effect.
+			// decide which path the source had. Allow the walk to learn a
+			// chain from a live declaration even without a condition match.
 			let evidence = identity_evidence(
 				self.reader,
 				&self.provenance,
@@ -912,8 +1206,26 @@ impl<H: History> RunPredicate for Followed<'_, '_, H> {
 			// Where the declaration cannot be read, the path the source had is
 			// uncertain, and drift is taken to exist, as an obligation is, so
 			// the clock starts no later.
-			return Ok(evidence.unreadable || source != Some(self.attested));
+			let drifted = evidence.unreadable || source != Some(self.attested);
+			if drifted && let Some(path) = local_path(self.provenance.document()) {
+				record_source_path(&mut self.history, path, &commit.id);
+			}
+			return Ok(drifted);
 		}
+	}
+}
+
+/// Records the newest commit reached at each source path during drift.
+fn record_source_path(
+	history: &mut Vec<super::HistoricalSourcePath>,
+	path: &RepoPath,
+	commit: &CommitId,
+) {
+	if history.last().is_none_or(|previous| &previous.path != path) {
+		history.push(super::HistoricalSourcePath {
+			path: path.clone(),
+			tip: commit.clone(),
+		});
 	}
 }
 

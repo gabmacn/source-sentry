@@ -1,6 +1,7 @@
 //! The commits that changed one path, as `git log` tells them, for a
 //! reviewer who asks what happened to a source since its review.
 
+use source_sentry_core::evaluate::HistoricalSourcePath;
 use source_sentry_core::ports::{BackendError, CommitId, RepoPath};
 
 use crate::repository::GitRepository;
@@ -47,28 +48,90 @@ impl GitRepository {
 		since: Option<&CommitId>,
 		limit: usize,
 	) -> Result<PathCommits, BackendError> {
-		if self.head()?.is_none() {
-			return Ok(PathCommits::default());
-		}
+		self.source_commits(path, &[], since, limit)
+	}
+
+	/// Lists the commits that changed a source, following its historical paths
+	/// when `history` gives the paths occupied during its first-parent drift
+	/// walk, newest segment first. With no segments, lists the current path
+	/// as [`Self::path_commits`] does.
+	///
+	/// # Errors
+	///
+	/// Fails as [`Self::path_commits`] does.
+	pub fn source_commits(
+		&self,
+		path: &RepoPath,
+		history: &[HistoricalSourcePath],
+		since: Option<&CommitId>,
+		limit: usize,
+	) -> Result<PathCommits, BackendError> {
 		let parent = since
 			.and_then(|commit| self.git_oid(&commit.0))
 			.and_then(|oid| self.raw().find_commit(oid).ok())
 			.and_then(|commit| commit.parent_id(0).ok())
 			.map(|parent| format!("^{parent}"));
+		if history.is_empty() {
+			let Some(head) = self.head()? else {
+				return Ok(PathCommits::default());
+			};
+			return self.path_commits_between(
+				path,
+				&head,
+				parent.iter().map(String::as_str),
+				limit,
+			);
+		}
+
+		let mut listed = PathCommits::default();
+		for (index, segment) in history.iter().enumerate() {
+			let earlier = history
+				.get(index + 1)
+				.map(|next| format!("^{}", next.tip.0.hex()));
+			let excludes = parent.iter().chain(&earlier).map(String::as_str);
+			let next = self.path_commits_between(
+				&segment.path,
+				&segment.tip,
+				excludes,
+				limit - listed.commits.len(),
+			)?;
+			listed.commits.extend(next.commits);
+			if next.more {
+				listed.more = true;
+				break;
+			}
+		}
+		Ok(listed)
+	}
+
+	/// Lists path changes reachable from the tip and outside the excluded
+	/// histories. The exclusions are Git revisions with a leading caret.
+	fn path_commits_between<'a>(
+		&self,
+		path: &RepoPath,
+		tip: &CommitId,
+		excludes: impl Iterator<Item = &'a str>,
+		limit: usize,
+	) -> Result<PathCommits, BackendError> {
 		// One more than asked for tells whether the list was cut.
 		let count = format!("--max-count={}", limit.saturating_add(1));
 		let mut args = vec![
 			"--literal-pathspecs",
 			"log",
+			// Keep the merge that brought the change and the branch's commits.
+			"--full-history",
+			"--show-pulls",
 			"-z",
 			"--date=short",
 			// Fields are separated, and with `-z` records ended, by NUL, the one
 			// byte that a commit's metadata cannot hold.
 			"--format=%H%x00%cd%x00%an%x00%s",
 			count.as_str(),
-			"HEAD",
+			tip.0.hex(),
 		];
-		args.extend(parent.as_deref());
+		for excluded in excludes {
+			args.push(excluded);
+		}
 		args.extend(["--", path.as_str()]);
 		let output = self.git().output(&args, None)?;
 		let fields: Vec<&[u8]> = output

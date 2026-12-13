@@ -1,8 +1,12 @@
 //! Applying write plans all or nothing.
 
+use source_sentry_core::claims::discover;
+use source_sentry_core::config::ConfigSet;
+use source_sentry_core::model::DocumentId;
+use source_sentry_core::mutate::{SealRequest, seal};
 use source_sentry_core::ports::{
 	BytesHash, Canonical, PlannedDelete, PlannedWrite, Precondition, Refusal,
-	Snapshot as _, WritePlan,
+	RepoPath, Snapshot as _, WritePlan,
 };
 use source_sentry_git::{ApplyError, Unwritable};
 
@@ -81,6 +85,55 @@ fn a_plan_is_applied() {
 		b"{}\n"
 	);
 	assert_eq!(temporary_files(&repo), Vec::<String>::new());
+}
+
+#[test]
+fn a_record_saved_after_seal_planning_must_still_match_the_seal() {
+	let repo = TestRepo::init();
+	let lock = r#"{"documents":{"record.md":{}},"retired":{},"schema":1}"#;
+	repo.write(".gitattributes", "record.md text eol=lf\n");
+	repo.write("record.md", "# Record\n");
+	repo.write("source-sentry.lock", lock);
+	repo.commit_all("add record");
+	let index = repo.read(".git/index");
+
+	let repository = repo.open();
+	let snapshot = repository.working_tree_snapshot().unwrap();
+	let configs = ConfigSet::load_project(&snapshot, &RepoPath::ROOT).unwrap();
+	let inventory = discover(&snapshot, &configs).unwrap();
+	let request = SealRequest {
+		document: DocumentId::Local(path("record.md")),
+		by: Some("Auditor".to_owned()),
+		at: "2026-10-02T10:00:00Z".parse().unwrap(),
+	};
+	let planned = seal(&snapshot, &inventory, &request).unwrap();
+	let record = &planned.summary.document;
+	let oid = &planned.summary.seal.oid;
+
+	repo.write("record.md", "# Changed record\n");
+	let error = repository
+		.apply_requiring_oid(&planned.plan, record, oid)
+		.unwrap_err();
+	assert!(
+		matches!(error, ApplyError::Stale { ref path, .. } if path == record),
+		"{error:?}"
+	);
+	assert_eq!(repo.read("source-sentry.lock"), lock.as_bytes());
+	assert_eq!(repo.read("record.md"), b"# Changed record\n");
+	assert_eq!(repo.read(".git/index"), index);
+
+	// A save with the same canonical content still permits the seal. The
+	// record's working-tree bytes are left as saved.
+	repo.write("record.md", "# Record\r\n");
+	repository
+		.apply_requiring_oid(&planned.plan, record, oid)
+		.unwrap();
+	assert_eq!(
+		repo.read("source-sentry.lock"),
+		planned.plan.writes[0].contents
+	);
+	assert_eq!(repo.read("record.md"), b"# Record\r\n");
+	assert_eq!(repo.read(".git/index"), index);
 }
 
 #[test]

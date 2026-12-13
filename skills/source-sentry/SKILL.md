@@ -245,7 +245,9 @@ to change, or printed what was asked; 1 when the question was not
 confirmed; 2 when it refused the request; 3 for a configuration or
 integrity error; 4 when it could not complete; and 64 for invalid usage.
 `diff`, `explain` and `impact` are not gates: a stale or failing document
-does not change their exit code. `impact` exits 0 whatever it finds.
+does not change their exit code. A completed `impact` query exits 0. If
+an error may hide a document, `impact` prints what it could read and
+exits 3.
 
 ## Reading results as data
 

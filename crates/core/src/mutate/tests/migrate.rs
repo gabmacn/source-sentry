@@ -85,7 +85,11 @@ fn an_owner_lockfile_with_an_invalid_name_is_refused() {
 		let tree = Tree::new(&[(REPOSITORY, BASE), (&file, &lockfile(&[], &[]))]);
 		let error = migrate(&tree.snapshot, &tree.inventory).unwrap_err();
 		assert!(
-			matches!(&error, MutateError::InvalidOwnerName { owner: found } if found == owner),
+			matches!(
+				&error,
+				MutateError::InvalidOwnerLockfileName { path, owner: found }
+					if path.as_str() == file && found == owner
+			),
 			"{owner}: {error:?}"
 		);
 	}

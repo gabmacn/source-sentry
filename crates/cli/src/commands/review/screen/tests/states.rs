@@ -85,7 +85,9 @@ fn summary(overlay: Option<&Overlay>) -> String {
 	match overlay {
 		None => "closed".to_owned(),
 		Some(Overlay::Keys) => "keys".to_owned(),
+		Some(Overlay::DocumentChanged(..)) => "document changed".to_owned(),
 		Some(Overlay::All(batch)) => format!("all(rereads {})", batch.with_rereads),
+		Some(Overlay::BatchProblems(_)) => "batch problems".to_owned(),
 		Some(Overlay::Reviewer(name)) => format!("reviewer({name})"),
 		Some(Overlay::Contexts(at)) => format!("contexts({at})"),
 		Some(Overlay::Projects) => "projects".to_owned(),

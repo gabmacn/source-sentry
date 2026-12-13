@@ -38,9 +38,9 @@ For the user-facing rules on clocks, schedules, reread schedules, and series win
 evaluate::check(snapshot, history, configs, inventory, at, context)
   │
   ├─ 1. discover_cited(): fixed-point discovery of transitively cited foreign projects
-  │      ├─ ConfigSet::load_project() for each cited foreign project
+  │      ├─ ConfigSet::load_cited() for each foreign project needed for citations or lineage
   │      │    • configuration errors in that project (e.g., a malformed preset) are
-  │      │      recorded in `unloaded` and always surface in the check report
+  │      │      reported when at least one current source cites the project
   │      └─ discover() on each loaded foreign project; collect cited document closure
   ├─ 2. Build Elsewhere index (target + all loaded foreign projects, for rename lineages)
   ├─ 3. check_within(target, Coverage::Project(context)):
@@ -98,9 +98,9 @@ To ensure moves and renames never reset clocks:
 
 - **Mode and lockfile moves (`Site::former`):** Local documents inspect their current declaration site plus frontmatter (even if the adapter changed) and every ancestor directory's `source-sentry.lock`. Remote documents inspect their current owner lockfile first and lazily call `History::blobs_in` across projects' `.source-sentry/remotes/` directories only on commits the current lockfile does not settle. Historical lookup also reads earlier owner lockfiles with names that current discovery refuses, so renaming one to meet the current rule preserves existing clocks.
 - **Explicit rename lineage (`Provenance`):** `Declaration::renamed` chains are resolved into `Vec<Link>` (`from: RepoPath`), held in a `Chain`: `Unknown` before any chain is known, `Original` while the walk is still at the query's own identity (whose batched blobs still apply), and `Crossed` once it has followed a boundary. On each commit, if readable declarations no longer start with the chain's remaining links (meaning the latest rename marker did not yet exist), the walk pops the last link, switches to `link.from`, rebuilds candidate sites for the earlier path, and re-evaluates the **same commit** in a loop (handling multiple renames squashed into one commit or `A → B → A` cycles).
-- **Dynamic adoption for retired documents:** Because tombstones do not carry `renamed`, a retired document's `Provenance` starts with an `Unknown` chain and adopts the rename chain dynamically once the backwards walk reaches the historical live declaration.
+- **Rename lineage after retirement:** For completion dates, the query starts with the chain in that completion's tombstone. A source drift query can use a chain shared by all tombstones at the retired path. A matching historical tombstone or live declaration keeps that chain in effect. Without a stored chain to use, `Provenance` starts with an `Unknown` chain and adopts it from the historical live declaration.
 - **Renamed cited sources (`Followed` + `Elsewhere`):** `Planner::lineage` looks up a drifted source path in both the current inventory and `Elsewhere` (all discovered foreign projects) so renaming or retiring a cited document never resets downstream drift clocks.
-- **Pattern matching across history:** `Condition::Pattern` compiles historical patterns via `SourceGlob::compile_project` and compares canonical `rooted()` forms while confirming the member path exists in that commit.
+- **Pattern matching across history:** `Condition::Pattern` compiles historical patterns via `SourceGlob::compile_project`. It checks the canonical `rooted()` form and whether the glob matches the member's historical path. An unrecorded query requires the member file to exist in that commit. A query with `recorded: true` can also match when the file is missing and the historical declaration still records that member. When a glob edit excludes a reviewed member, the retained review links it to historical patterns. The drift walk considers both historical exclusion and the blob comparison, and the obligation walk bounds the start to when the member was recorded.
 
 #### Conservative unreadable-file invariant
 
@@ -122,7 +122,7 @@ When an authoritative historical file (current site, or the nearest existing loc
 
 ### Recurrences (`crates/core/src/schedule/recurrence.rs`)
 
-`Recurrence` enforces date-only RFC 5545 rules independently of `rrule` crate leniencies—rejecting `RRULE:` prefixes, time-of-day parts, `COUNT`, `UNTIL`, `BYWEEKDAY`, `INTERVAL=0`, `BYMONTHDAY` with `WEEKLY`, lone `BYSETPOS`, mixed plain/numbered `BYDAY`, and numbered weekdays outside `-4..=5` (`MONTHLY`) or `-52..=53` (`YEARLY`). It verifies `dtstart` itself is an occurrence of the rule and bounds searches to `HORIZON_DAYS = 146_097` (400 Gregorian years): crossing `9999-12-31` yields `ScheduleError::OutOfRange` (operational exit `4`), while no occurrence within the horizon yields `ScheduleError::NoOccurrence` (configuration exit `3`).
+`Recurrence` enforces date-only RFC 5545 rules independently of `rrule` crate leniencies—rejecting `RRULE:` prefixes, time-of-day parts, `COUNT`, `UNTIL`, `BYWEEKDAY`, `INTERVAL=0`, `BYMONTHDAY` with `WEEKLY`, lone `BYSETPOS`, mixed plain/numbered `BYDAY`, and numbered weekdays outside `-4..=5` (`MONTHLY`) or `-52..=53` (`YEARLY`). It verifies `dtstart` itself is an occurrence of the rule. The maximum `INTERVAL` is 65,535, and each search is bounded by `HORIZON_DAYS = 146_097` (400 Gregorian years). Crossing `9999-12-31` yields `ScheduleError::OutOfRange` (operational exit `4`), while no occurrence within the horizon yields `ScheduleError::NoOccurrence` (configuration exit `3`).
 
 `Scopes::cadences` shares one `Recurrence` (backed by a lazy `Arc<Mutex<Expansion>>`) across every schedule with the same `(dtstart, rrule)`.
 
@@ -163,7 +163,7 @@ When an authoritative historical file (current site, or the nearest existing loc
 - **Preserve the at-most-two-walks invariant:** Route all drift queries through `Requests::drift` and all obligation/completion queries through `Requests::start`. Never introduce per-document `History` loops.
 - **Preserve the order of `propagate` and `mark_awaiting_seal`:** `propagate` runs *before* `mark_awaiting_seal` in `check_within`, allowing an unsealed series predecessor whose sources are fresh to carry both `Fact::Fresh` and `Fact::AwaitingSeal`. In `projects::check`, the second cross-project `propagate` strips `Fact::Fresh` if a foreign upstream is stale/due without wrongly re-adding `Fact::Fresh` to `awaiting-seal` documents.
 - **Keep pattern clocks canonical:** `Condition::Pattern` compares compiled `SourceGlob::rooted()` strings so respellings and renames do not break pattern history matching.
-- **Treat removed pattern members as drift, not obligations:** Deleted pattern members must use `Requests::drift` so deletion neither resets an earlier drift clock nor masks `TimingUnknown`.
+- **Treat removed pattern members as drift, not obligations:** Deleted and excluded members must use `Requests::drift` so removal neither resets an earlier drift clock nor masks `TimingUnknown`.
 - **Keep unattested document clocks exclusive:** While `is_unattested` is true (`DeclaredClock::Unattested`), individual unattested sources and added pattern matches intentionally receive no separate clock slot; the document's declaration clock governs until the first review.
 - **Preserve multi-incarnation series accounting:** Keep both `occurrence` counting in `series::completion_queries` and `(RepoPath, index)` keys in `series::windows` so retired-and-recreated paths earn distinct completion credits.
 - **Always use `TimeZone::start_of_day` and `add_days`:** Never convert dates to timestamps with fixed offsets, and keep `ScheduleError::OutOfRange` mapped to `DiagnosticKind::DateOutOfRange` (`Operational`, exit `4`) rather than `InvalidSchedule` (`Configuration`, exit `3`).

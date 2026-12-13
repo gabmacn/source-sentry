@@ -61,4 +61,4 @@ pub use advice::AssumeUnchangedPlaceholder;
 pub use log::{PathCommit, PathCommits};
 pub use repository::{GitRepository, ReviewerNames};
 pub use snapshot::{CommitSnapshot, WorkingTreeSnapshot};
-pub use write::{ApplyError, Unwritable};
+pub use write::{ApplyError, CheckedApplyError, Unwritable};

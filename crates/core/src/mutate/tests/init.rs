@@ -6,6 +6,7 @@ use crate::model::{ClassName, Declaration};
 use crate::mutate::Registered;
 use crate::mutate::{
 	Candidates, InitRequest, MutateError, Placement, init, init_preview,
+	recheck_init,
 };
 use crate::ports::{PlannedWrite, Precondition};
 
@@ -123,4 +124,54 @@ fn nothing_to_adopt_plans_nothing() {
 	.unwrap();
 	assert_eq!(planned.plan.writes, [] as [PlannedWrite; 0]);
 	assert_eq!(planned.summary.registered, [] as [Registered; 0]);
+}
+
+#[test]
+fn adoption_refuses_a_candidate_that_gains_a_claim_while_it_waits() {
+	let tree = adoption();
+	let planned = init(
+		&tree.snapshot,
+		&tree.configs,
+		&tree.inventory,
+		&InitRequest::default(),
+	)
+	.unwrap();
+	let edited = Tree::of(
+		tree
+			.snapshot
+			.with_file("docs/a.md", b"---\nsource-sentry: {}\n---\n# A\n"),
+	);
+
+	let error =
+		recheck_init(&edited.snapshot, &edited.inventory, &planned).unwrap_err();
+
+	assert!(
+		matches!(error, MutateError::NotACandidate { ref path } if path.as_str() == "docs/a.md"),
+		"{error:?}"
+	);
+}
+
+#[test]
+fn adoption_keeps_the_approved_candidates_after_unrelated_edits() {
+	let tree = adoption();
+	let planned = init(
+		&tree.snapshot,
+		&tree.configs,
+		&tree.inventory,
+		&InitRequest::default(),
+	)
+	.unwrap();
+	let edited = Tree::of(
+		tree
+			.snapshot
+			.with_file("docs/a.md", b"# Edited A\n")
+			.with_file("docs/new.md", b"# New candidate\n"),
+	);
+
+	recheck_init(&edited.snapshot, &edited.inventory, &planned).unwrap();
+	let applied = edited.apply(&planned.plan);
+
+	applied.assert_clean();
+	assert_eq!(applied.text("docs/a.md"), "# Edited A\n");
+	assert_eq!(applied.inventory.unclaimed[0].path, path("docs/new.md"));
 }

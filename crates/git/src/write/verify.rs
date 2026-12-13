@@ -8,7 +8,7 @@ use source_sentry_core::ports::{
 };
 
 use super::{
-	ApplyError,
+	ApplyError, Unwritable,
 	commit::{same_permissions, unchanged},
 	inspect::{
 		DeleteTarget, WriteTarget, inspect, inspect_delete, inspect_parents,
@@ -51,7 +51,8 @@ impl GitRepository {
 				original,
 				..
 			} => {
-				inspect_parents(work_dir, path)?;
+				inspect_parents(work_dir, path)
+					.map_err(|error| appeared(path, error))?;
 				let contents = original.as_ref().map(|kept| kept.contents.as_slice());
 				if unchanged(target, contents)
 					&& same_permissions(target, original.as_ref())
@@ -65,7 +66,8 @@ impl GitRepository {
 					.ok_or_else(|| ApplyError::ChangedDuringVerification(path.clone()))?;
 				let targets = [WriteTarget {
 					write,
-					inspected: inspect(work_dir, path)?,
+					inspected: inspect(work_dir, path)
+						.map_err(|error| appeared(path, error))?,
 				}];
 				self.verify(index, &targets, &[])?;
 				let [WriteTarget { inspected, .. }] = targets;
@@ -95,7 +97,8 @@ impl GitRepository {
 				contents,
 				..
 			} => {
-				inspect_parents(work_dir, path)?;
+				inspect_parents(work_dir, path)
+					.map_err(|error| appeared(path, error))?;
 				if unchanged(target, Some(contents)) {
 					return Ok(());
 				}
@@ -104,7 +107,8 @@ impl GitRepository {
 					.iter()
 					.find(|delete| delete.path == *path)
 					.ok_or_else(|| ApplyError::ChangedDuringVerification(path.clone()))?;
-				let targets = [inspect_delete(work_dir, delete)?];
+				let targets = [inspect_delete(work_dir, delete)
+					.map_err(|error| appeared(path, error))?];
 				self.verify(index, &[], &targets)?;
 				let [DeleteTarget { original, .. }] = targets;
 				if original.contents != *contents {
@@ -200,5 +204,20 @@ impl GitRepository {
 			}
 		}
 		Ok(())
+	}
+}
+
+/// Treats a target that has become a non-file since verification as a
+/// change made after approval. The same check passed in the verification
+/// phase, so another program put it there; the plan is stale rather than
+/// impossible. A symbolic link keeps its own refusal, which says why Source
+/// Sentry will not write there.
+fn appeared(path: &RepoPath, error: ApplyError) -> ApplyError {
+	match error {
+		ApplyError::Unwritable {
+			reason: Unwritable::NotAFile,
+			..
+		} => ApplyError::ChangedDuringVerification(path.clone()),
+		other => other,
 	}
 }

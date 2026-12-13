@@ -12,7 +12,7 @@
 //! comments and `- ` sequence entries. After its last line of content, a
 //! comment at column 0 reads as belonging to what follows, and so does
 //! everything after it, indented comments included. Trailing blank lines
-//! are left out too.
+//! stay with the block when they contribute to a YAML scalar value.
 //!
 //! A line that continues a quoted scalar or a flow collection opened above
 //! is part of that value, even at column 0, so it never starts an entry.
@@ -29,7 +29,7 @@
 
 use std::ops::Range;
 
-use super::FrontmatterError;
+use super::{FrontmatterError, whole};
 
 /// A UTF-8 byte order mark.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -198,8 +198,16 @@ fn classify(content: &[u8]) -> Kind {
 
 /// The key of a line that starts a simple top-level mapping entry, such as
 /// `title: x`, `'source-sentry':` or `"a b": c`, with quoting and escapes
-/// resolved, and where its value starts. `None` for any other line.
+/// resolved, and where its value starts. Sibling keys may have YAML anchors
+/// or tags. The declaration itself must start with its key.
 fn key_of(content: &[u8]) -> Option<(Vec<u8>, usize)> {
+	let start = after_properties(content);
+	let (key, value) = scalar_key(&content[start..])?;
+	(start == 0 || key != KEY).then_some((key, start + value))
+}
+
+/// The scalar key and value offset after any leading node properties.
+fn scalar_key(content: &[u8]) -> Option<(Vec<u8>, usize)> {
 	let (key, rest) = match content.first()? {
 		b'\'' => single_quoted(&content[1..])?,
 		b'"' => double_quoted(&content[1..])?,
@@ -367,8 +375,7 @@ fn closes_cleanly(rest: &[u8], enclosure: Enclosure) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
 	/// The text is a value as it follows `key:`, `- `, `? ` or `: `, which
-	/// opens a quote or a flow collection only with its first token, after
-	/// any anchor or tag.
+	/// opens a quote or a flow collection only with its first node token.
 	Value,
 	/// The text continues what is already open.
 	Continuation,
@@ -387,8 +394,7 @@ fn advance(open: Open, text: &[u8], start: Start) -> Option<Open> {
 		token_start: true,
 	};
 	if start == Start::Value {
-		scan.index = after_properties(text);
-		match text.get(scan.index) {
+		match text.first() {
 			Some(&quote @ (b'"' | b'\'')) => scan.open.quote = Some(quote),
 			Some(b'[' | b'{') => scan.open.depth = 1,
 			_ => return Some(scan.open),
@@ -419,7 +425,7 @@ fn advance(open: Open, text: &[u8], start: Start) -> Option<Open> {
 	Some(scan.open)
 }
 
-/// The index of the first token of a value in `text`, after any leading
+/// The index of the first node token in `text`, after any leading
 /// blanks and any anchors (`&name`) and tags (`!tag`) before it.
 fn after_properties(text: &[u8]) -> usize {
 	let mut index = 0;
@@ -433,13 +439,25 @@ fn after_properties(text: &[u8]) -> usize {
 		if !matches!(text.get(index), Some(b'&' | b'!')) {
 			return index;
 		}
-		while text
-			.get(index)
-			.is_some_and(|byte| !matches!(byte, b' ' | b'\t'))
-		{
-			index += 1;
-		}
+		index += property_len(&text[index..]);
 	}
+}
+
+/// The length of a property token beginning with `&` or `!`. Verbatim tags
+/// may contain punctuation that otherwise separates flow tokens.
+fn property_len(text: &[u8]) -> usize {
+	if text.starts_with(b"!<") {
+		return text
+			.iter()
+			.position(|&byte| byte == b'>')
+			.map_or(text.len(), |end| end + 1);
+	}
+	text
+		.iter()
+		.position(|byte| {
+			matches!(byte, b' ' | b'\t' | b',' | b'[' | b']' | b'{' | b'}')
+		})
+		.unwrap_or(text.len())
 }
 
 /// [`advance`]'s progress through one line.
@@ -479,6 +497,10 @@ impl Scan {
 	/// the value as a whole, or `None` when a comment starts at it.
 	fn in_flow(&mut self, text: &[u8], byte: u8) -> Option<bool> {
 		let closes = match byte {
+			b'&' | b'!' if self.token_start => {
+				self.index += property_len(&text[self.index..]) - 1;
+				false
+			}
 			b'"' | b'\'' if self.token_start => {
 				self.open.quote = Some(byte);
 				false
@@ -512,6 +534,32 @@ impl Scan {
 	}
 }
 
+/// The first token of a value and how many lines after its entry's line were
+/// read to find it. With no value on the entry's line, only indented lines
+/// can supply one, possibly after blank lines, comments, or node properties.
+fn first_value<'a>(
+	inline: &'a [u8],
+	bytes: &'a [u8],
+	rest: &[(Line, Kind)],
+) -> Option<(&'a [u8], usize)> {
+	let token = |text: &'a [u8]| {
+		let text = &text[after_properties(text)..];
+		(!matches!(text.first(), None | Some(b'#'))).then_some(text)
+	};
+
+	token(inline).map(|text| (text, 0)).or_else(|| {
+		rest
+			.iter()
+			.take_while(|(_, kind)| {
+				matches!(kind, Kind::Blank | Kind::Comment | Kind::Indented)
+			})
+			.enumerate()
+			.find_map(|(offset, (line, _))| {
+				token(line.content(bytes)).map(|text| (text, offset + 1))
+			})
+	})
+}
+
 /// Marks as continuations the lines that continue a quoted scalar or a flow
 /// collection left open by an entry above, so that none of them is taken
 /// for a key.
@@ -536,8 +584,14 @@ fn mark_continuations(bytes: &[u8], body: &mut [(Line, Kind)]) {
 		let Some(start) = start else {
 			continue;
 		};
-		let mut open = advance(Open::default(), &content[start..], Start::Value);
-		let mut end = index;
+		let Some((value, offset)) =
+			first_value(&content[start..], bytes, &body[index..])
+		else {
+			continue;
+		};
+		let next = index + offset;
+		let mut open = advance(Open::default(), value, Start::Value);
+		let mut end = next;
 		while let Some(still) = open.filter(|open| open.is_open())
 			&& end < body.len()
 		{
@@ -545,7 +599,7 @@ fn mark_continuations(bytes: &[u8], body: &mut [(Line, Kind)]) {
 			end += 1;
 		}
 		if open.is_some_and(|open| !open.is_open()) {
-			for (_, kind) in &mut body[index..end] {
+			for (_, kind) in &mut body[next..end] {
 				*kind = Kind::Indented;
 			}
 			index = end;
@@ -716,8 +770,8 @@ fn locate_block(
 /// up to its last line of content. Comments indented under it after that
 /// line stay with it, until the first comment at column 0: that comment and
 /// every line after it belong to what follows, whatever their indentation.
-/// Blank lines at the block's end are left out. A comment at column 0 that
-/// content of the block follows is inside the block.
+/// Blank lines at the block's end stay only when they change a scalar value.
+/// A comment at column 0 that content of the block follows is inside it.
 fn block_end(bytes: &[u8], body: &[(Line, Kind)], key: usize) -> usize {
 	let mut span = key + 1;
 	while body.get(span).is_some_and(|(_, kind)| {
@@ -745,8 +799,21 @@ fn block_end(bytes: &[u8], body: &[(Line, Kind)], key: usize) -> usize {
 	while end < span && matches!(body[end].1, Kind::Blank | Kind::Indented) {
 		end += 1;
 	}
+	let untrimmed = end;
 	while end > last + 1 && body[end - 1].1 == Kind::Blank {
 		end -= 1;
+	}
+
+	if end < untrimmed {
+		let start = body[key].0.start;
+		let trimmed_end = body[end - 1].0.end;
+		let full_end = body[untrimmed - 1].0.end;
+		if whole::trailing_blanks_change_value(
+			&bytes[start..full_end],
+			trimmed_end - start,
+		) {
+			return untrimmed;
+		}
 	}
 	end
 }
@@ -806,6 +873,8 @@ mod tests {
 		assert_eq!(classify(b"'it''s': 1"), Kind::Key(false));
 		assert_eq!(classify(b"title: a: b"), Kind::Key(false));
 		assert_eq!(classify(b"url: http://x"), Kind::Key(false));
+		assert_eq!(classify(b"&a title: x"), Kind::Key(false));
+		assert_eq!(classify(b"!!str 'title': x"), Kind::Key(false));
 	}
 
 	#[test]

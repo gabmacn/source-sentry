@@ -195,3 +195,17 @@ fn a_change_between_two_writes_of_one_answer_forbids_taking_it_back() {
 
 	assert_eq!(restore.interleaved(), Some(&path("a.lock")));
 }
+
+#[test]
+fn undo_cannot_capture_bytes_the_answer_would_not_replace() {
+	let before =
+		FakeSnapshot::working_tree(None).with_file("a.lock", b"owner Alice");
+	let answer = plan(&before, &[("a.lock", "review for Alice")]);
+	let interleaved = before.with_file("a.lock", b"owner Bob");
+
+	let error = Restore::capture(&interleaved, &answer).unwrap_err();
+	assert_eq!(
+		error.source.to_string(),
+		"a.lock changed before review could capture its undo"
+	);
+}

@@ -644,7 +644,8 @@ impl ConfigSet {
 	}
 
 	/// The time zone for cadence dates, as written: the repository config's
-	/// `time-zone`, or UTC. The schedule module validates the name.
+	/// `time-zone`, or UTC. A load for a gate report defers validation to
+	/// evaluation, which can report an invalid zone beside the other facts.
 	#[must_use]
 	pub fn time_zone(&self) -> &Resolved<String> {
 		&self.time_zone

@@ -358,6 +358,28 @@ fn crlf_kept_under_core_autocrlf_is_reported() {
 }
 
 #[test]
+fn reserved_literal_line_ending_attributes_do_not_override_autocrlf() {
+	let repo = TestRepo::init();
+	for path in ["set.txt", "unset.txt", "legacy.txt"] {
+		repo.write(path, "old\r\n");
+	}
+	repo.commit_all("commit CRLF without attributes");
+	repo.git(&["config", "core.autocrlf", "input"]);
+	repo.write(
+		".gitattributes",
+		"set.txt text=set\nunset.txt text=unset\nlegacy.txt crlf=set\n",
+	);
+
+	for path in ["set.txt", "unset.txt", "legacy.txt"] {
+		assert_eq!(
+			canonical(&repo, path),
+			Canonical::Refused(Refusal::CrlfInIndex)
+		);
+		assert_eq!(repo.added(path), repo.hash(b"old\r\n"));
+	}
+}
+
+#[test]
 fn crlf_in_the_index_alone_is_not_reported() {
 	let repo = TestRepo::init();
 	repo.write("explicit.txt", "a\r\nb\r\n");
@@ -405,6 +427,31 @@ fn encoded_files_are_judged_by_the_index() {
 		canonical(&repo, "utf16.txt"),
 		Canonical::Refused(Refusal::CrlfInIndex)
 	);
+}
+
+#[test]
+fn encoded_files_are_refused_only_when_git_would_change_the_decoded_endings() {
+	let repo = TestRepo::init();
+	let cases = [
+		("lf.txt", "only LF\n"),
+		("binary.txt", "NUL\0 and CRLF\r\n"),
+	];
+	for (path, _) in cases {
+		repo.write(path, "old\r\n");
+	}
+	repo.commit_all("commit CRLF without attributes");
+	repo.write(
+		".gitattributes",
+		"*.txt text=auto working-tree-encoding=UTF-16LE\n",
+	);
+
+	for (path, text) in cases {
+		let encoded: Vec<_> =
+			text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+		repo.write(path, encoded);
+		let current = canonical(&repo, path);
+		assert_eq!(current, Canonical::Oid(repo.added(path)));
+	}
 }
 
 /// Commits `link` as a symbolic link to `target.txt`, checked out as a
@@ -815,7 +862,7 @@ fn assert_converted((repo, hashed, added): (TestRepo, Canonical, ObjectId)) {
 /// which is then reported as CRLF held in the index.
 fn assert_crlf_kept((repo, hashed, added): (TestRepo, Canonical, ObjectId)) {
 	assert_eq!(added, repo.hash(b"c\r\n"));
-	assert_eq!(hashed, Canonical::Refused(Refusal::CrlfInIndex));
+	assert_eq!(hashed, Canonical::Refused(Refusal::CrlfInUnmergedIndex));
 }
 
 /// Under "auto" conversion, `git add` keeps the CRLF of a path in a merge
@@ -905,6 +952,99 @@ fn a_filter_set_in_stage_2_of_a_conflicted_attribute_file_is_located() {
 			attribute_origin: ".gitattributes:1".to_owned(),
 		})
 	);
+}
+
+#[test]
+fn hash_uses_nested_attributes_from_the_index_when_the_file_is_missing() {
+	let repo = TestRepo::init();
+	let paths = [
+		"one/index/a.txt",
+		"one/plain.txt",
+		"one/conflict/b.txt",
+		"one/disk/c.txt",
+	];
+	for path in paths {
+		repo.write(path, b"$Id$\n");
+	}
+	repo.commit_all("commit LF sources");
+
+	repo.write("one/.gitattributes", b"*.txt text eol=crlf\n");
+	repo.git(&["config", "core.attributesFile", "globals"]);
+	repo.write("globals", b"*.txt ident\n");
+	let binary = repo.write_blob(b"*.txt -text\n");
+	let text = repo.write_blob(b"*.txt text\n");
+	repo.git(&[
+		"update-index",
+		"--add",
+		"--cacheinfo",
+		&format!("100644,{binary},one/index/.gitattributes"),
+	]);
+	repo.conflict(
+		"one/conflict/.gitattributes",
+		&[
+			(1, "100644", &text),
+			(2, "100644", &binary),
+			(3, "100644", &text),
+		],
+	);
+	repo.write("one/disk/.gitattributes", b"*.txt -text\n");
+	for path in paths {
+		repo.write(path, b"$Id: checkout $\r\n");
+	}
+
+	let index = repo.path().join(".git/index");
+	let index_before = std::fs::read(&index).unwrap();
+	let ids = {
+		let opened = repo.open();
+		let snapshot = opened.working_tree_snapshot().unwrap();
+		snapshot.canonical_oids(&paths.map(path)).unwrap()
+	};
+	assert_eq!(std::fs::read(index).unwrap(), index_before);
+	assert!(!repo.path().join("one/index/.gitattributes").exists());
+	assert!(!repo.path().join("one/conflict/.gitattributes").exists());
+
+	for (path, id) in paths.into_iter().zip(ids) {
+		let expected = if path == "one/plain.txt" {
+			b"$Id$\n".as_slice()
+		} else {
+			b"$Id$\r\n"
+		};
+		let added = repo.added(path);
+		assert_eq!(added, repo.hash(expected));
+		assert_eq!(id, Canonical::Oid(added), "{path}");
+	}
+}
+
+#[test]
+fn attribute_checkout_preserves_how_git_reads_a_blob() {
+	let repo = TestRepo::init();
+	let cases = [
+		("bom", b"\xef\xbb\xbf*.txt -text filter=stop\n".as_slice()),
+		("embedded-nul", b"*.txt text\0\n*.txt -text filter=stop\n"),
+	];
+	for (directory, _) in cases {
+		repo.write(&format!("{directory}/file.txt"), b"old\n");
+	}
+	repo.commit_all("commit sources");
+	repo.write(".gitattributes", b"*.txt text\n");
+	repo.git(&["config", "filter.stop.clean", "exit 87"]);
+	repo.git(&["config", "filter.stop.required", "true"]);
+
+	for (directory, rules) in cases {
+		let id = repo.write_blob(rules);
+		repo.git(&[
+			"update-index",
+			"--add",
+			"--cacheinfo",
+			&format!("100644,{id},{directory}/.gitattributes"),
+		]);
+		let file = format!("{directory}/file.txt");
+		repo.write(&file, b"edited\r\n");
+		let current = canonical(&repo, &file);
+		let staged = repo.added(&file);
+		assert_eq!(staged, repo.hash(b"edited\n"));
+		assert_eq!(current, Canonical::Oid(staged));
+	}
 }
 
 /// When the attribute files nest macros deeper than they are read, nothing

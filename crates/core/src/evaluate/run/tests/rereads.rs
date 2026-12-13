@@ -337,9 +337,9 @@ fn a_citing_document_gains_nothing_from_a_due_reread() {
 	assert_eq!(guide.deadline, None);
 }
 
-/// A reread dated after the instant of evaluation would postpone the next
-/// one, so it is a configuration error at the `reviewed` field, with no
-/// reread deadline. Without a reread schedule it is not checked.
+/// A reread dated after the instant of evaluation is a configuration error
+/// at the `reviewed` field, with no reread deadline. Without a reread schedule
+/// the timestamp is not checked.
 #[test]
 fn a_reread_dated_in_the_future_is_a_configuration_error() {
 	let repo = Repo::new(&[
@@ -369,6 +369,26 @@ fn a_reread_dated_in_the_future_is_a_configuration_error() {
 	let a = document(&evaluation, "docs/a.md");
 	assert_eq!(facts(a), [Fact::Fresh]);
 	assert_eq!(a.deadline, None);
+
+	let historical =
+		repo.evaluate("2026-11-30T23:59:59.999999999Z".parse().unwrap(), None);
+	assert_eq!(kinds(&historical), [DiagnosticKind::FutureReread]);
+	let message = &historical.diagnostics[0].message;
+	assert!(message.contains("If `reviewed.at` is wrong"));
+	assert!(
+		message
+			.contains("use `--rev` to select a snapshot from before this reread")
+	);
+	assert!(
+		message.contains("use `--at` to evaluate at or after the recorded time")
+	);
+
+	let recorded = repo.evaluate("2026-12-01T00:00:00Z".parse().unwrap(), None);
+	assert_clean(&recorded);
+	assert_eq!(
+		document(&recorded, "docs/a.md").deadline.unwrap().due,
+		Some("2027-01-01".parse().unwrap())
+	);
 }
 
 /// A remote document follows the reread schedule of its owner's config,
@@ -400,4 +420,39 @@ fn a_remote_document_follows_its_owners_reread_schedule() {
 	let subject = evaluation.subjects_of(&video).next().unwrap();
 	assert_eq!(facts(subject), [Fact::RereadDue, Fact::RereadOverdue]);
 	assert_eq!(subject.deadline, Some(reread_by(3, 1)));
+}
+
+#[test]
+fn a_reread_deadline_outside_the_calendar_names_the_reread_schedule() {
+	let repo = Repo::new(&[
+		(REPOSITORY, "version: 1\n"),
+		("docs/a.md", "# A\n"),
+		(
+			DOCS_LOCK,
+			&lockfile(&json!({
+				"a.md": {
+					"reviewed": reread("9800-01-01T00:00:00Z"),
+					"schedule": {"reread": {"dtstart": "9999-12-30", "rrule": "FREQ=YEARLY"}},
+				},
+			})),
+		),
+	]);
+
+	let evaluation = repo.evaluate("9800-01-01T00:00:00Z".parse().unwrap(), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::DateOutOfRange]);
+	let diagnostic = &evaluation.diagnostics[0];
+	assert_eq!(
+		diagnostic.location.field.as_deref(),
+		Some("documents[\"a.md\"].schedule.reread")
+	);
+	assert!(
+		diagnostic
+			.message
+			.contains("reread deadline could not be computed")
+	);
+	assert!(
+		diagnostic
+			.message
+			.contains("Check the reread schedule's dates")
+	);
 }

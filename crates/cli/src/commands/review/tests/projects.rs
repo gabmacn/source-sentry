@@ -77,3 +77,36 @@ fn cross_project_upstreams_are_reviewed_before_dependents() {
 	repo.run(&[], &mut script).unwrap();
 	assert_eq!(script.shown, [local("z/up.md"), local("docs/a.md")]);
 }
+
+/// A reread does not propagate, but dependencies still order equal outcomes.
+#[test]
+fn a_reread_only_upstream_in_another_project_comes_first() {
+	let schedule =
+		json!({"reread":{"dtstart":"2026-01-01","rrule":"FREQ=MONTHLY"}});
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources":[{"path":"/z/up.md"}],"schedule":schedule},
+	}));
+	repo.write("z/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("z/up.md", "# Upstream\n");
+	repo.write(
+		"z/source-sentry.lock",
+		&json!({"schema":1,"documents":{"up.md":{
+			"schedule":schedule,
+			"reviewed":{"at":"2026-10-02T10:00:00Z","by":"Earlier Reviewer"}
+		}},"retired":{}})
+		.to_string(),
+	);
+	repo.commit();
+	repo.attest("docs/a.md");
+	repo.commit();
+
+	let mut script = Script::answers(&repo, &[Answer::Next, Answer::Next]);
+	repo.run(&[], &mut script).unwrap();
+	assert_eq!(script.shown, [local("z/up.md"), local("docs/a.md")]);
+	assert!(
+		script
+			.displays
+			.iter()
+			.all(|show| show.contains("reread-overdue"))
+	);
+}

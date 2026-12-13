@@ -3,6 +3,91 @@
 use crate::support::{AT, TestRepo};
 
 #[test]
+fn explain_distinguishes_an_empty_pattern_from_no_source_declaration() {
+	let repo = TestRepo::init();
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&["track", "docs/guide.md", "--pattern", "/src/*.rs", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	repo.git(&["mv", "src/a.rs", "archive.rs"]);
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(0);
+
+	let run = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+	run.expect_code(0);
+	assert!(
+		run.stdout.contains("Sources\n  no source files to show"),
+		"{}",
+		run.stdout
+	);
+	assert!(run.stdout.contains("empty-pattern"), "{}", run.stdout);
+	assert!(
+		run.stdout.contains("`/src/*.rs` matches no tracked file"),
+		"{}",
+		run.stdout
+	);
+}
+
+#[test]
+fn explain_shows_a_cycle_for_each_document_in_it() {
+	let repo = TestRepo::init();
+	for name in ["a.md", "b.md", "c.md", "d.md", "unused.md"] {
+		repo.write(name, "# Guide\n");
+	}
+	repo.write(
+		"source-sentry.lock",
+		r#"{"schema":1,"documents":{
+  "a.md":{"sources":[{"pattern":"b*.md"}]},
+  "b.md":{"sources":[{"path":"c.md"},{"path":"d.md"}]},
+  "c.md":{"sources":[{"path":"a.md"}]},
+  "d.md":{"sources":[{"path":"c.md"}]},
+  "unused.md":{}
+},"retired":{}}"#,
+	);
+	repo.commit_at("2026-11-01T12:00:00Z");
+	// The displayed cycle goes through a, b and c. The longer cycle
+	// through d shares their diagnostic.
+	for name in ["b.md", "c.md", "a.md", "d.md"] {
+		let run = repo.run(&["explain", name, "--at", AT]);
+		run.expect_code(3);
+		assert!(run.stdout.contains("dependency-cycle"), "{}", run.stdout);
+	}
+	let quiet = repo.run(&["--quiet", "explain", "d.md", "--at", AT]);
+	quiet.expect_code(3);
+	assert!(
+		quiet.stderr.contains("dependency-cycle"),
+		"{}",
+		quiet.stderr
+	);
+	repo
+		.run(&["explain", "unused.md", "--at", AT])
+		.expect_code(0);
+}
+
+#[test]
+fn explain_shows_an_on_file_source_error_for_the_document_that_cites_it() {
+	let repo = TestRepo::init();
+	repo.write("guide.md", "# Guide\n");
+	repo.write("cited.md", "---\nsource-sentry: {}\n---\n# Cited\n");
+	repo.write(
+		"source-sentry.lock",
+		r#"{"schema":1,"documents":{"guide.md":{"sources":[{"pattern":"cited*.md"}]}},"retired":{}}"#,
+	);
+	repo.commit_at("2026-11-01T12:00:00Z");
+	for name in ["guide.md", "cited.md"] {
+		let run =
+			repo.run(&["--quiet", "explain", name, "--rev", "HEAD", "--at", AT]);
+		run.expect_code(3);
+		assert!(run.stderr.contains("on-file-source"), "{}", run.stderr);
+	}
+}
+
+#[test]
 fn explain_shows_settings_origins_facts_rules_and_the_deadline() {
 	let repo = TestRepo::init();
 	repo.write("docs/source-sentry.yaml", "schedule:\n  grace: 7\n");
@@ -96,6 +181,60 @@ fn explain_shows_and_exits_with_a_clock_that_cannot_be_dated() {
 	assert!(run.stdout.contains("future-dated"), "{}", run.stdout);
 }
 
+#[test]
+fn explain_shows_a_series_completion_clock_error() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		r"version: 1
+series:
+  releases:
+    pattern: 'records/v(?P<version>\d+)\.md'
+    version-kind: integer
+    lifecycle: records-only
+    schedule:
+      cadence:
+        dtstart: 2026-10-01
+        rrule: FREQ=MONTHLY
+",
+	);
+	let member = "records/v1.md";
+	repo.write(member, "# First release\n");
+	repo.run(&["track", member, "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.run(&["seal", member, "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-04T10:00:00Z");
+	repo.write(member, "# Changed after sealing\n");
+
+	let at = "2026-10-02T10:00:00Z";
+	let check = repo.run(&["check", "--at", at]);
+	check.expect_code(4);
+	assert!(check.stdout.contains("broken-seal"), "{}", check.stdout);
+	let evidence =
+		"the clock of the completion of `records/v1.md` cannot be dated";
+	assert!(check.stdout.contains(evidence), "{}", check.stdout);
+
+	let explain = repo.run(&["explain", "releases", "--at", at]);
+	explain.expect_code(4);
+	assert!(
+		explain.stdout.contains("future-dated"),
+		"{}",
+		explain.stdout
+	);
+	assert!(explain.stdout.contains(evidence), "{}", explain.stdout);
+	assert!(
+		!explain.stdout.contains("broken-seal"),
+		"{}",
+		explain.stdout
+	);
+
+	let quiet = repo.run(&["--quiet", "explain", "releases", "--at", at]);
+	quiet.expect_code(4);
+	assert!(quiet.stdout.is_empty(), "{:?}", quiet.stdout);
+	assert!(quiet.stderr.contains(evidence), "{}", quiet.stderr);
+	assert_eq!(quiet.stderr.lines().count(), 1, "{}", quiet.stderr);
+}
+
 /// A context the project does not declare stops every subject in it being
 /// judged: `explain` shows that error under a document, an unclaimed file
 /// and a series, and exits 3 as `check` does.
@@ -144,6 +283,59 @@ series:
 		run.expect_code(0);
 		assert!(!run.stdout.contains("Diagnostics"), "{}", run.stdout);
 	}
+}
+
+#[test]
+fn a_plain_source_uses_its_own_projects_context() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ndefine:\n  contexts:\n    ci:\n      fallback: pass\n",
+	);
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("app/code.rs", "fn app() {}\n");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/app/code.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let normal = repo.run(&["explain", "app/code.rs", "--at", AT]);
+	normal.expect_code(0);
+	assert!(
+		normal
+			.stdout
+			.contains("a source, cited directly by 1 document"),
+		"{}",
+		normal.stdout
+	);
+	let args = ["explain", "app/code.rs", "--context", "ci", "--at", AT];
+	let run = repo.run(&args);
+	run.expect_code(3);
+	assert!(run.stdout.contains("Cited by"), "{}", run.stdout);
+	assert!(run.stdout.contains("docs/guide.md"), "{}", run.stdout);
+	let evidence = "unknown-context  app/.source-sentry/source-sentry.yaml";
+	assert!(run.stdout.contains(evidence), "{}", run.stdout);
+	assert!(
+		run.stdout.contains("context `ci` is not declared"),
+		"{}",
+		run.stdout
+	);
+
+	let quiet = repo.run(&[&["--quiet"], args.as_slice()].concat());
+	quiet.expect_code(3);
+	assert!(quiet.stdout.is_empty(), "{}", quiet.stdout);
+	assert!(quiet.stderr.contains(evidence), "{}", quiet.stderr);
+
+	let missing =
+		repo.run(&["explain", "app/absent.rs", "--context", "ci", "--at", AT]);
+	missing.expect_code(3);
+	assert!(missing.stderr.contains(evidence), "{}", missing.stderr);
 }
 
 /// Under `--quiet`, `explain` still prints the errors that set its exit

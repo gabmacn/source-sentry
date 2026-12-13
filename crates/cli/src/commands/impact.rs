@@ -279,7 +279,7 @@ fn ends_with_line_ending(bytes: &[u8]) -> bool {
 pub(super) struct Search {
 	/// The project the search starts in.
 	pub(super) start: RepoPath,
-	/// Every project root of the snapshot.
+	/// Project roots considered by the search.
 	pub(super) roots: BTreeSet<RepoPath>,
 	/// Each searched project whose configs loaded.
 	loaded: Vec<(ConfigSet, Inventory)>,
@@ -362,6 +362,15 @@ impl Search {
 			.iter()
 			.map(|(configs, inventory)| Searched { configs, inventory })
 			.collect()
+	}
+
+	/// The readable declarations that cite this path directly.
+	pub(super) fn direct_citations(&self, path: &RepoPath) -> Impact {
+		impact(
+			&self.searched(),
+			&BTreeSet::from([path.clone()]),
+			Reach::Direct,
+		)
 	}
 
 	/// The projects outside the start, which were not searched.
@@ -764,11 +773,7 @@ pub(super) fn citations_in<S: Snapshot>(
 	let roots = project_roots(&tracked);
 	let start = project_of(&roots, origin);
 	let search = Search::run(workspace, snapshot, &start, &roots)?;
-	let answer = impact(
-		&search.searched(),
-		&BTreeSet::from([path.clone()]),
-		Reach::Direct,
-	);
+	let answer = search.direct_citations(path);
 	Ok((answer, search))
 }
 

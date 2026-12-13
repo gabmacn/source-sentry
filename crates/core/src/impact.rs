@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{GlobSet, GlobSetBuilder};
 
 use crate::claims::{Claim, Inventory, Mode, ResolvedSource};
 use crate::config::{ConfigSet, DocumentDefaults, project_of};
@@ -318,18 +318,11 @@ impl<'a> Index<'a> {
 		index
 	}
 
-	/// [`Index::set`], built with the options [`SourceGlob`] compiles with.
+	/// [`Index::set`], accepting every path each source glob could match.
 	fn glob_set(&self) -> Option<GlobSet> {
 		let mut builder = GlobSetBuilder::new();
 		for (glob, _, _) in &self.patterns {
-			let rooted = glob.rooted();
-			builder.add(
-				GlobBuilder::new(rooted.strip_prefix('/').unwrap_or(&rooted))
-					.literal_separator(true)
-					.backslash_escape(false)
-					.build()
-					.ok()?,
-			);
+			builder.add(glob.prefilter().ok()?);
 		}
 		builder.build().ok()
 	}

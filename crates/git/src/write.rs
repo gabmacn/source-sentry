@@ -19,18 +19,22 @@
 //! 2. **Stage.** Each new content is written to a temporary file beside its
 //!    target and flushed to disk, and missing parent directories are created.
 //!    Beside each file to delete, an empty placeholder reserves a unique
-//!    backup name.
+//!    backup name. A caller-supplied check then validates the approved
+//!    decision against a fresh working-tree snapshot before the commit.
 //! 3. **Commit.** Each file to delete is renamed onto its backup name, then
-//!    each staged file is renamed over its target. Just before each rename,
-//!    the target is checked again: unchanged bytes, or a still-free path for
-//!    a new file, pass; anything else is verified again as in phase 1, and
-//!    a file whose bytes differ from those read during verification fails
-//!    even when git would store them as the same object. If a
-//!    check or a rename fails, the steps already taken are undone in
-//!    reverse: backups are renamed back, replaced files are restored from
-//!    the contents read during verification, and new files are removed. A
-//!    target that no longer holds what its step left there was changed by
-//!    another program meanwhile, and is left as it is.
+//!    each staged file is placed. A rewrite uses a rename. A creation takes
+//!    a hard link to the complete staged file, then removes the staged name.
+//!    Just before each step, the target is checked again: unchanged bytes,
+//!    or a still-free path for a new file, pass. Other targets are verified
+//!    again as in phase 1. A change to the bytes fails even when git would
+//!    store them as the same object. On failure, steps
+//!    already taken are undone in reverse: deletions are restored by linking
+//!    their backups and removing the backup names, rewrites are restored
+//!    from the original contents, and new files are removed. A path that
+//!    another program changed is left as it is. A path that becomes occupied
+//!    just before hard linking also stays as it is. If this blocks a restore,
+//!    the error chain names the retained backup. Creation and restoration
+//!    after a deletion require filesystem support for hard links.
 //! 4. **Mark.** The files the plan creates, those the index did not hold
 //!    before, are marked intent-to-add in one `git add --intent-to-add`, so
 //!    the next snapshot sees them. If that fails, any path it
@@ -48,24 +52,26 @@ mod verify;
 
 use std::{
 	collections::{BTreeMap, HashSet},
-	fs, io,
+	convert::Infallible,
+	io,
 };
 
 use source_sentry_core::model::RecordedPaths;
 use source_sentry_core::mutate::canonical_problem;
 use source_sentry_core::ports::{
-	BackendError, ObjectId, Refusal, RepoPath, WritePlan,
+	BackendError, Canonical, ObjectId, Precondition, Refusal, RepoPath, WritePlan,
 };
 
 use self::{
-	commit::{Interrupted, Interruption, Taken, commit, roll_back},
+	commit::{Interrupted, Placement, Taken, commit, roll_back},
 	inspect::{WriteTarget, inspect, inspect_delete},
-	stage::{CreatedDirectories, Failure, Staging, Step, stage},
+	stage::{CreatedDirectories, Staging, stage},
 };
 use crate::{
 	index::{IndexRecord, read_index},
 	intent,
 	repository::GitRepository,
+	snapshot::WorkingTreeSnapshot,
 };
 
 /// Why a write plan was not applied, or not applied cleanly.
@@ -116,7 +122,7 @@ pub enum ApplyError {
 		/// Why no canonical oid could be computed.
 		reason: Refusal,
 	},
-	/// A target changed while the plan was being verified.
+	/// A target changed during verification or appeared at placement time.
 	#[error("{0} changed while the write plan was being verified")]
 	ChangedDuringVerification(RepoPath),
 	/// The backend failed before anything was changed.
@@ -155,17 +161,19 @@ pub enum ApplyError {
 		source: io::Error,
 	},
 	/// Applying the plan failed, and some of the changes already made were
-	/// not undone: undoing them failed, or another program changed the file
-	/// after the plan did, and it was left as it is.
+	/// not undone cleanly: undoing them or removing a backup failed, or
+	/// another program changed the file after the plan did, and it was left
+	/// as it is.
 	///
 	/// A written file in `unrestored` may hold its new contents, or be
 	/// missing, and a created one may remain marked intent-to-add. A deleted
 	/// file in `unrestored` is missing. A path in `changed` holds what another
-	/// program saved there after the plan changed it. The contents of a
-	/// deleted file in either list remain beside it in a hidden file named
+	/// program saved there after the plan changed it. Retained backups are
+	/// hidden files beside their targets named
 	/// `.<name>.<process>.<n>.source-sentry.bak`, where a long `<name>` is cut
-	/// to its first 64 bytes. When marking failed, `path`
-	/// is the first created file, and `source` wraps the [`BackendError`].
+	/// to its first 64 bytes. Backup recovery details appear in the error
+	/// chain. When marking failed, `path` is the first created file and the
+	/// error chain includes the [`BackendError`].
 	#[error("{}", rollback_failure(path, unrestored, changed))]
 	RollbackFailed {
 		/// The target whose change failed.
@@ -179,6 +187,17 @@ pub enum ApplyError {
 		/// or deleted them, which were left as they are rather than restored.
 		changed: Vec<RepoPath>,
 	},
+}
+
+/// A checked application failed in the backend or in the caller's validator.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedApplyError<E> {
+	/// A Git or filesystem error while applying the plan.
+	#[error(transparent)]
+	Apply(#[from] ApplyError),
+	/// The caller refused to commit after checking a fresh snapshot.
+	#[error("{0}")]
+	Check(E),
 }
 
 /// Why a target cannot be written or deleted safely.
@@ -247,6 +266,60 @@ fn stale(
 	}
 }
 
+/// Undoes the steps taken on failure and drops the staged steps left over.
+fn abort_commit(
+	interrupted: Interrupted,
+	directories: &CreatedDirectories,
+) -> ApplyError {
+	let Interrupted {
+		taken,
+		rest,
+		path,
+		error,
+	} = interrupted;
+	let left = roll_back(taken);
+	// Drop staged files and backups before removing their parent directories.
+	drop(rest);
+	directories.remove();
+
+	if left.is_empty() {
+		return error;
+	}
+	let source = match error {
+		ApplyError::WriteFailed { source, .. }
+		| ApplyError::DeleteFailed { source, .. } => source,
+		error => io::Error::other(error),
+	};
+	ApplyError::RollbackFailed {
+		path,
+		source: rollback_source(source, left.backup_notes),
+		unrestored: left.unrestored,
+		changed: left.changed,
+	}
+}
+
+/// Backup recovery details carried in the error chain with the original
+/// reason the plan failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", notes.join("; "))]
+struct BackupNotes {
+	notes: Vec<String>,
+	#[source]
+	cause: io::Error,
+}
+
+/// Adds backup recovery details while preserving the original error chain.
+fn rollback_source(source: io::Error, notes: Vec<String>) -> io::Error {
+	if notes.is_empty() {
+		source
+	} else {
+		io::Error::other(BackupNotes {
+			notes,
+			cause: source,
+		})
+	}
+}
+
 /// The failure for a target whose bytes changed after they were read for
 /// the plan, although git would store them as the object it expects.
 fn saved_as_same_object(path: &RepoPath, expected: &ObjectId) -> ApplyError {
@@ -299,6 +372,55 @@ fn rollback_failure(
 }
 
 impl GitRepository {
+	/// Checks the plan for sparse exclusions and for new files that the
+	/// active index or ignore rules would prevent marking intent-to-add.
+	/// The findings describe the current state. No files or index entries
+	/// are changed, and other write preconditions are checked only on apply.
+	///
+	/// # Errors
+	///
+	/// Fails when the working tree or index cannot be opened. A failure to
+	/// finish a check is returned alongside any findings already known.
+	pub fn preview_blockers(
+		&self,
+		plan: &WritePlan,
+	) -> Result<Vec<ApplyError>, ApplyError> {
+		let work_dir = self.require_work_dir()?;
+		let index = read_index(self.git(), self.algorithm())?;
+		let mut blockers = Vec::new();
+		let mut created = Vec::new();
+
+		for write in &plan.writes {
+			if let Err(error) = check_sparse_path(&index, &write.path) {
+				blockers.push(error);
+			} else if write.precondition == Precondition::Absent
+				&& !index.contains_key(&write.path)
+			{
+				match inspect(work_dir, &write.path) {
+					Ok(target) if target.original.is_none() => {
+						created.push(write.path.clone());
+					}
+					Ok(_) => {}
+					Err(error) => blockers.push(error),
+				}
+			}
+		}
+		for delete in &plan.deletes {
+			if let Err(error) = check_sparse_path(&index, &delete.path) {
+				blockers.push(error);
+			}
+		}
+
+		let checked = self.check_markable(&created, |error| {
+			blockers.push(error);
+			Ok(())
+		});
+		if let Err(error) = checked {
+			blockers.push(error);
+		}
+		Ok(blockers)
+	}
+
 	/// Applies `plan` to the working tree, all or nothing.
 	///
 	/// Each target must still have its expected canonical oid, computed as a
@@ -307,18 +429,22 @@ impl GitRepository {
 	/// instance, fails the plan even when git would store the saved bytes as
 	/// the same object. A write whose expectation is `None` requires that no
 	/// file exists, and a delete requires the file. Only then is anything
-	/// changed: each new content goes to a temporary file beside
-	/// its target and is renamed into place, and each deleted file is first
-	/// renamed to a backup beside it, which is removed once every change has
-	/// succeeded. Directories that a delete leaves empty stay.
+	/// changed: each new content goes to a temporary file beside its target.
+	/// Rewrites rename that file over the existing target. Creations hard link
+	/// it into place and remove the temporary name. Each deleted file is first
+	/// renamed to a backup beside it. A rollback restores it by hard linking
+	/// the backup and removing the backup name. Directories that a delete
+	/// leaves empty stay.
 	///
-	/// Immediately before each rename, the target is checked again against
+	/// Immediately before each step, the target is checked again against
 	/// what verification found, so that a file another program saves while
 	/// the plan is being applied fails the plan, which is then undone, rather
 	/// than being overwritten, even when git would store the saved bytes as
 	/// the same object. No file is locked, so a short window remains:
-	/// a change made between that last check and the rename itself is still
-	/// replaced.
+	/// a change made between that last check and a replacing rename can still
+	/// be replaced. A hard link refuses an occupied target even if it appeared
+	/// after the last check. These placements require hard-link support on
+	/// the target volume.
 	///
 	/// Files the plan creates, those the index did not hold before, are then
 	/// marked intent-to-add, so the next snapshot sees them; this is the only
@@ -330,35 +456,110 @@ impl GitRepository {
 	/// Fails without changing anything when the plan is inconsistent, a
 	/// target is unsafe to change, an expectation does not hold, or a change
 	/// or the marking fails and every change already made is undone. Fails
-	/// with
-	/// [`ApplyError::RollbackFailed`] in the one case where files may be left
-	/// changed: a change failed, and an earlier one was not undone, because
-	/// undoing it failed or because another program changed that file after
-	/// the plan did. Such a file is left as that program saved it.
+	/// with [`ApplyError::RollbackFailed`] if undoing an earlier step or
+	/// removing its backup fails, or if another program changes a target
+	/// after the plan did. Rollback leaves such a target as it found it.
 	pub fn apply(&self, plan: &WritePlan) -> Result<(), ApplyError> {
+		self
+			.apply_with(plan, || Ok::<_, CheckedApplyError<Infallible>>(()))
+			.map_err(|error| match error {
+				CheckedApplyError::Apply(error) => error,
+				CheckedApplyError::Check(never) => match never {},
+			})
+	}
+
+	/// Applies a nonempty plan after staging and validating the approved
+	/// decision against a fresh working-tree snapshot. The validator runs
+	/// once, immediately before the commit phase, and only if staging
+	/// succeeds. An empty plan skips validation.
+	///
+	/// # Errors
+	///
+	/// Returns backend failures as in [`Self::apply`], including failure
+	/// to obtain the snapshot. A validator refusal drops all staged files
+	/// and removes the directories created for them before returning.
+	pub fn apply_checked<E>(
+		&self,
+		plan: &WritePlan,
+		check: impl FnOnce(&WorkingTreeSnapshot<'_>) -> Result<(), E>,
+	) -> Result<(), CheckedApplyError<E>> {
+		self.apply_with(plan, || {
+			let snapshot = self.working_tree_snapshot().map_err(ApplyError::from)?;
+			check(&snapshot).map_err(CheckedApplyError::Check)
+		})
+	}
+
+	/// Applies a plan that also depends on a file's canonical content, such
+	/// as the document that a lockfile write seals.
+	///
+	/// The file at `path` must still have the `expected` oid in a fresh
+	/// working-tree snapshot after staging, before the commit phase. Like
+	/// written files, this file is not locked against another program.
+	///
+	/// # Errors
+	///
+	/// Fails as [`Self::apply`] does. Also fails before changing anything
+	/// when the oid differs or cannot be verified.
+	pub fn apply_requiring_oid(
+		&self,
+		plan: &WritePlan,
+		path: &RepoPath,
+		expected: &ObjectId,
+	) -> Result<(), ApplyError> {
+		use source_sentry_core::ports::Snapshot as _;
+
+		self
+			.apply_checked(plan, |snapshot| {
+				let current = snapshot.canonical_oids(std::slice::from_ref(path))?;
+				match current.into_iter().next() {
+					Some(Canonical::Oid(actual)) if &actual == expected => Ok(()),
+					Some(Canonical::Oid(actual)) => Err(ApplyError::Stale {
+						path: path.clone(),
+						expected: Some(expected.clone()),
+						actual: Some(actual),
+					}),
+					Some(Canonical::Refused(reason)) => Err(ApplyError::Unverifiable {
+						path: path.clone(),
+						reason,
+					}),
+					None => Err(ApplyError::ChangedDuringVerification(path.clone())),
+				}
+			})
+			.map_err(|error| match error {
+				CheckedApplyError::Apply(error) | CheckedApplyError::Check(error) => {
+					error
+				}
+			})
+	}
+
+	/// Stages a verified plan, then runs `check` before committing it.
+	fn apply_with<E>(
+		&self,
+		plan: &WritePlan,
+		check: impl FnOnce() -> Result<(), CheckedApplyError<E>>,
+	) -> Result<(), CheckedApplyError<E>> {
 		if plan.writes.is_empty() && plan.deletes.is_empty() {
 			return Ok(());
 		}
-		let work_dir = self.require_work_dir()?;
+		let work_dir = self.require_work_dir().map_err(ApplyError::from)?;
 		check_paths(plan)?;
 
-		let index = read_index(self.git(), self.algorithm())?;
+		let index =
+			read_index(self.git(), self.algorithm()).map_err(ApplyError::from)?;
 		let changed = plan
 			.writes
 			.iter()
 			.map(|write| &write.path)
 			.chain(plan.deletes.iter().map(|delete| &delete.path));
 		for path in changed {
-			if index.get(path).is_some_and(|record| record.skip_worktree) {
-				return Err(unwritable(path, Unwritable::SparseCheckout));
-			}
+			check_sparse_path(&index, path)?;
 			if inside_submodule(&index, path) {
-				return Err(unwritable(path, Unwritable::Submodule));
+				return Err(unwritable(path, Unwritable::Submodule).into());
 			}
 			// Under `core.symlinks=false` a link is a plain-file placeholder,
 			// which the filesystem checks below cannot recognize.
 			if index.get(path).is_some_and(IndexRecord::is_symlink) {
-				return Err(unwritable(path, Unwritable::SymbolicLink));
+				return Err(unwritable(path, Unwritable::SymbolicLink).into());
 			}
 		}
 		let writes = plan
@@ -382,80 +583,72 @@ impl GitRepository {
 			})
 			.map(|target| target.write.path.clone())
 			.collect();
-		self.check_markable(&created)?;
+		self.check_markable(&created, Err)?;
 		self.verify(&index, &writes, &deletes)?;
 		#[cfg(test)]
 		tests::after_verification();
 
 		let Staging { steps, directories } = stage(writes, deletes)?;
+		if let Err(error) = check() {
+			drop(steps);
+			directories.remove();
+			return Err(error);
+		}
+
 		let result = commit(
 			steps,
 			&mut |step| self.recheck(work_dir, &index, plan, step),
-			&mut |from, to| fs::rename(from, to),
+			&mut Placement::place,
 		);
-		let interrupted = match result {
+		match result {
 			// Dropping the steps taken removes the backups of deleted files.
-			Ok(_) if created.is_empty() => return Ok(()),
-			Ok(taken) => return self.mark_created(&created, taken, &directories),
-			Err(interrupted) => *interrupted,
-		};
-
-		let Interrupted {
-			taken,
-			failed,
-			rest,
-			interruption,
-		} = interrupted;
-		let path = failed.path().clone();
-		let deleting = matches!(failed, Step::Delete { .. });
-		let left = roll_back(taken);
-		// The steps not taken remove their staged files and reserved backups,
-		// so that the directories created for them are empty again.
-		drop((failed, rest));
-		directories.remove();
-		if !left.is_empty() {
-			let source = match interruption {
-				Interruption::Failed(source) => source,
-				Interruption::Changed(error) => io::Error::other(error),
-			};
-			return Err(ApplyError::RollbackFailed {
-				path,
-				source,
-				unrestored: left.unrestored,
-				changed: left.changed,
-			});
+			Ok(_) if created.is_empty() => Ok(()),
+			Ok(taken) => self
+				.mark_created(&created, taken, &directories)
+				.map_err(Into::into),
+			Err(interrupted) => Err(abort_commit(*interrupted, &directories).into()),
 		}
-		Err(match interruption {
-			Interruption::Failed(source) => Failure {
-				path,
-				deleting,
-				source,
-			}
-			.into_error(),
-			Interruption::Changed(error) => error,
-		})
 	}
 
-	/// Refuses new files that `git add --intent-to-add` would not record:
+	/// Reports new files that `git add --intent-to-add` would not record:
 	/// ignored paths, and paths outside the sparse-checkout definition. Git
 	/// records the other paths and still fails for those, so they must be
 	/// found before anything is written. Every new file is refused while
-	/// git commits with a temporary index, which keeps no mark.
-	fn check_markable(&self, created: &[RepoPath]) -> Result<(), ApplyError> {
+	/// git commits with a temporary index, which keeps no mark. The caller
+	/// can stop at the first blocker or collect the findings.
+	fn check_markable(
+		&self,
+		created: &[RepoPath],
+		mut report: impl FnMut(ApplyError) -> Result<(), ApplyError>,
+	) -> Result<(), ApplyError> {
 		let Some(first) = created.first() else {
 			return Ok(());
 		};
 		if self.temporary_index().is_some() {
-			return Err(unwritable(first, Unwritable::TemporaryIndex));
+			report(unwritable(first, Unwritable::TemporaryIndex))?;
 		}
-		if self.config_bool("core.sparseCheckout")?
-			&& let Some(path) =
-				intent::outside_sparse_checkout(self.git(), created)?.first()
-		{
-			return Err(unwritable(path, Unwritable::SparseCheckout));
+		let excluded = self.config_bool("core.sparseCheckout").and_then(|sparse| {
+			if sparse {
+				intent::outside_sparse_checkout(self.git(), created)
+			} else {
+				Ok(Vec::new())
+			}
+		});
+		match excluded {
+			Ok(paths) => {
+				for path in paths {
+					report(unwritable(&path, Unwritable::SparseCheckout))?;
+				}
+			}
+			Err(error) => report(error.into())?,
 		}
-		if let Some(path) = intent::ignored(self.git(), created)?.first() {
-			return Err(unwritable(path, Unwritable::Ignored));
+		match intent::ignored(self.git(), created) {
+			Ok(paths) => {
+				for path in paths {
+					report(unwritable(&path, Unwritable::Ignored))?;
+				}
+			}
+			Err(error) => report(error.into())?,
 		}
 		Ok(())
 	}
@@ -495,7 +688,10 @@ impl GitRepository {
 			}
 		}
 		directories.remove();
-		if unrestored.is_empty() && left.changed.is_empty() {
+		if unrestored.is_empty()
+			&& left.changed.is_empty()
+			&& left.backup_notes.is_empty()
+		{
 			return Err(ApplyError::IntentToAddFailed {
 				paths: created.to_vec(),
 				source: error,
@@ -503,11 +699,22 @@ impl GitRepository {
 		}
 		Err(ApplyError::RollbackFailed {
 			path: created.first().cloned().unwrap_or_default(),
-			source: io::Error::other(error),
+			source: rollback_source(io::Error::other(error), left.backup_notes),
 			unrestored,
 			changed: left.changed,
 		})
 	}
+}
+
+/// Refuses an indexed path whose skip-worktree mark excludes it.
+fn check_sparse_path(
+	index: &BTreeMap<RepoPath, IndexRecord>,
+	path: &RepoPath,
+) -> Result<(), ApplyError> {
+	if index.get(path).is_some_and(|record| record.skip_worktree) {
+		return Err(unwritable(path, Unwritable::SparseCheckout));
+	}
+	Ok(())
 }
 
 /// Refuses the root, and any path the plan names more than once.

@@ -479,3 +479,88 @@ fn a_resolved_series_schedule_reports_its_cadence_line() {
 		"has no occurrence",
 	);
 }
+
+#[test]
+fn wrong_yaml_values_report_invalid_schedule_at_dtstart() {
+	let config = TestRepo::init();
+	let file = ".source-sentry/source-sentry.yaml";
+	for (value, reason) in [
+		("123", "is not a date written YYYY-MM-DD"),
+		("true", "is not a date written YYYY-MM-DD"),
+		("'123'", "is not a date written YYYY-MM-DD"),
+		(
+			"!!int '123'",
+			"cannot deserialize tagged scalar into string",
+		),
+		("!!int bad", "cannot deserialize tagged scalar into string"),
+		("!!str '2026-02-29'", "is not a valid calendar date"),
+	] {
+		config.write(
+			file,
+			&format!("version: 1\nschedule:\n  reread:\n    dtstart: {value}\n    rrule: FREQ=MONTHLY\n"),
+		);
+		assert_invalid_schedule(
+			&config,
+			file,
+			"schedule.reread.dtstart",
+			4,
+			reason,
+		);
+	}
+}
+
+#[test]
+fn impossible_start_dates_are_reported_at_the_written_schedule() {
+	const DATE: &str = "`2026-02-29` is not a valid calendar date";
+
+	let config = TestRepo::init();
+	let config_file = ".source-sentry/source-sentry.yaml";
+	config.write(config_file, "version: 1\nschedule:\n  reread:\n    dtstart: 2026-02-29\n    rrule: FREQ=MONTHLY\n");
+	assert_invalid_schedule(
+		&config,
+		config_file,
+		"schedule.reread.dtstart",
+		4,
+		DATE,
+	);
+
+	let lockfile = TestRepo::init();
+	let lockfile_path = "docs/source-sentry.lock";
+	lockfile.write(
+		lockfile_path,
+		r#"{
+  "schema": 1,
+  "documents": {
+    "guide.md": {
+      "schedule": {"reread": {
+        "dtstart": "2026-02-29",
+        "rrule": "FREQ=MONTHLY"
+      }}
+    }
+  }
+}
+"#,
+	);
+	assert_invalid_schedule(
+		&lockfile,
+		lockfile_path,
+		r#"documents["guide.md"].schedule.reread.dtstart"#,
+		6,
+		DATE,
+	);
+
+	let frontmatter = TestRepo::init();
+	frontmatter.write(
+		config_file,
+		"version: 1\ndocuments:\n  adapters:\n    - match: '**/*.md'\n      adapter: md-utf8\n",
+	);
+	let document = "docs/guide.md";
+	frontmatter.write(document, "---\nsource-sentry:\n  schedule:\n    reread:\n      dtstart: 2026-02-29\n      rrule: FREQ=MONTHLY\n---\n# Guide\n");
+	assert_invalid_schedule(
+		&frontmatter,
+		document,
+		"source-sentry.schedule.reread.dtstart",
+		5,
+		DATE,
+	);
+}

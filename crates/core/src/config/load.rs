@@ -1,7 +1,7 @@
 //! Loading every config of a snapshot, and the checks that need more than one
 //! file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::sync::Arc;
 
 mod sharing;
@@ -16,6 +16,8 @@ use super::{
 	DEFAULT_CONTEXT, DEFAULT_TIME_ZONE, IMPLICIT_VERSION, MAX_EXPANDED_IMPORTS,
 	MAX_IMPORT_DEPTH,
 };
+use crate::evaluate::schedule::TimeZone;
+use crate::graph::{components, cycle_through};
 use crate::model::{
 	ClassName, OWNER_NAME_RULE, Position, RepoPath, is_owner_name,
 };
@@ -52,6 +54,14 @@ pub struct ConfigSet {
 	pub(super) remotes: BTreeMap<String, Node>,
 	pub(super) lockfile_directories: BTreeSet<RepoPath>,
 	pub(super) built_in: BuiltIn,
+}
+
+/// Which parts of the configuration the caller needs to validate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadFor {
+	Project,
+	Check,
+	Citation,
 }
 
 /// A config with its imports expanded.
@@ -152,7 +162,7 @@ fn discover_inside(found: &mut Found, path: &RepoPath, inside: &str) {
 		.strip_prefix(REMOTES_DIR_NAME)
 		.and_then(|rest| rest.strip_prefix('/'))
 		&& !remote.contains('/')
-		&& let Some(owner) = file_stem(remote, ".yaml")
+		&& let Some(owner) = remote.strip_suffix(".yaml")
 	{
 		found.remotes.insert(owner.to_owned(), path.clone());
 	}
@@ -164,6 +174,29 @@ fn file_stem<'p>(path: &'p str, extension: &str) -> Option<&'p str> {
 	path
 		.strip_suffix(extension)
 		.filter(|stem| !stem.is_empty() && !stem.ends_with('/'))
+}
+
+impl ConfigSet {
+	/// The paths among `candidates` that the loader would read as configs
+	/// or that would mark a new project. Supply only paths this project owns.
+	pub(crate) fn candidate_config_paths(
+		&self,
+		candidates: Vec<RepoPath>,
+	) -> BTreeSet<RepoPath> {
+		let markers = candidates
+			.iter()
+			.filter(|path| super::projects::project_marker(path).is_some())
+			.cloned()
+			.collect::<BTreeSet<_>>();
+		let found = discover(candidates, self.project());
+
+		markers
+			.into_iter()
+			.chain(found.directories.into_values())
+			.chain(found.presets.into_values())
+			.chain(found.remotes.into_values())
+			.collect()
+	}
 }
 
 /// The files parsed from a snapshot. A file that failed to parse is absent,
@@ -181,12 +214,14 @@ impl Files {
 	fn read<S: Snapshot>(
 		snapshot: &S,
 		found: &Found,
+		policy: bool,
 		errors: &mut Vec<ConfigError>,
 	) -> Result<Self, BackendError> {
 		let mut read = |path: &RepoPath, kind| -> Result<_, BackendError> {
 			let name = path.file_name().unwrap_or_default();
 			if kind == ConfigKind::Paired
-				&& !file_stem(name, ".yaml").is_some_and(is_owner_name)
+				&& let Some(owner) = name.strip_suffix(".yaml")
+				&& !is_owner_name(owner)
 			{
 				let error = ConfigError::new(
 					path,
@@ -195,14 +230,22 @@ impl Files {
 						what: "remote owner name",
 					},
 				);
-				errors.push(error.correct(format!(
-					"Rename the paired config and its owner lockfile; owner names \
-					 {OWNER_NAME_RULE}"
-				)));
+				let correction = if owner.is_empty() {
+					format!(
+						"The paired config has an empty owner name. Add an owner name \
+						 before `.yaml` in the filename. Owner names {OWNER_NAME_RULE}"
+					)
+				} else {
+					format!(
+						"Rename the paired config and its owner lockfile; owner names \
+						 {OWNER_NAME_RULE}"
+					)
+				};
+				errors.push(error.correct(correction));
 				return Ok(None);
 			}
 			let bytes = snapshot.read(path)?;
-			Ok(match parse::parse(path, kind, &bytes) {
+			Ok(match parse::parse(path, kind, &bytes, policy) {
 				Ok(parsed) => Some(Arc::new(parsed)),
 				Err(file_errors) => {
 					errors.extend(file_errors);
@@ -296,6 +339,41 @@ impl ConfigSet {
 		snapshot: &S,
 		start: &RepoPath,
 	) -> Result<Self, LoadError> {
+		Self::read_project(snapshot, start, LoadFor::Project)
+	}
+
+	/// Loads a project for a gate report. Evaluation diagnoses an invalid
+	/// time zone while still reporting facts it can compute without deadlines.
+	///
+	/// # Errors
+	///
+	/// Fails for errors reading the snapshot or any other invalid config.
+	pub fn load_for_check<S: Snapshot>(
+		snapshot: &S,
+		start: &RepoPath,
+	) -> Result<Self, LoadError> {
+		Self::read_project(snapshot, start, LoadFor::Check)
+	}
+
+	/// Loads the settings needed to evaluate freshness in a cited project.
+	/// The citing project's context is applied without reading foreign policy
+	/// into its judgement.
+	///
+	/// # Errors
+	///
+	/// Fails on unreadable snapshots or invalid config outside foreign policy.
+	pub(crate) fn load_cited<S: Snapshot>(
+		snapshot: &S,
+		start: &RepoPath,
+	) -> Result<Self, LoadError> {
+		Self::read_project(snapshot, start, LoadFor::Citation)
+	}
+
+	fn read_project<S: Snapshot>(
+		snapshot: &S,
+		start: &RepoPath,
+		purpose: LoadFor,
+	) -> Result<Self, LoadError> {
 		let paths = snapshot.paths()?;
 		let projects = super::project_roots(&paths);
 		let project = super::project_of(&projects, start);
@@ -307,7 +385,25 @@ impl ConfigSet {
 		let mut found = discover(owned, &project);
 		sharing::find_presets(&mut found, &paths, &projects, &project);
 		let mut errors = Vec::new();
-		let files = Files::read(snapshot, &found, &mut errors)?;
+		let files =
+			Files::read(snapshot, &found, purpose != LoadFor::Citation, &mut errors)?;
+
+		if purpose == LoadFor::Project
+			&& let Some(repository) = &files.repository
+			&& let Some(zone) = &repository.time_zone
+			&& let Err(error) = TimeZone::new(&zone.value)
+		{
+			errors.push(
+				ConfigError::new(
+					&repository.path,
+					ConfigErrorKind::InvalidTimeZone {
+						reason: error.to_string(),
+					},
+				)
+				.at(Some(zone.position))
+				.in_setting("time-zone"),
+			);
+		}
 
 		let definitions = sharing::definitions(&files, &mut errors);
 		sharing::validate(&files, &definitions, &mut errors);
@@ -342,6 +438,7 @@ impl ConfigSet {
 		}
 
 		if !errors.is_empty() {
+			add_import_chains(&files, &found, &mut errors);
 			errors.sort_by(|left, right| {
 				(&left.file, left.position).cmp(&(&right.file, right.position))
 			});
@@ -364,6 +461,82 @@ impl ConfigSet {
 			lockfile_directories: found.lockfile_directories,
 			built_in: BuiltIn::new(),
 		})
+	}
+}
+
+/// Adds one shortest import chain from a project, directory or paired config.
+/// For a preset reachable only from another unused preset, the chain begins
+/// at the unused preset. Existing diagnostics tied to an import site keep
+/// their own chains.
+fn add_import_chains(files: &Files, found: &Found, errors: &mut [ConfigError]) {
+	let roots = files
+		.repository
+		.iter()
+		.chain(files.directories.values())
+		.chain(files.remotes.values());
+	let mut queue: VecDeque<_> = roots.map(AsRef::as_ref).collect();
+	let mut parents = BTreeMap::new();
+	record_import_parents(files, found, &mut queue, &mut parents);
+
+	let imported: BTreeSet<_> = files
+		.presets
+		.values()
+		.flat_map(|preset| {
+			preset.imports.iter().map(|import| import.value.as_str())
+		})
+		.collect();
+	for (name, preset) in &files.presets {
+		if !imported.contains(name.as_str())
+			&& let Entry::Vacant(entry) = parents.entry(&preset.path)
+		{
+			entry.insert(None);
+			queue.push_back(preset);
+		}
+	}
+	record_import_parents(files, found, &mut queue, &mut parents);
+
+	// An unused cycle may have no outermost preset. Use the first member
+	// that has not already been reached as the start of that walk.
+	for preset in files.presets.values() {
+		if let Entry::Vacant(entry) = parents.entry(&preset.path) {
+			entry.insert(None);
+			queue.push_back(preset);
+			record_import_parents(files, found, &mut queue, &mut parents);
+		}
+	}
+
+	for error in errors
+		.iter_mut()
+		.filter(|error| error.import_chain.is_empty())
+	{
+		let mut file = &error.file;
+		while let Some(Some(parent)) = parents.get(file) {
+			error.import_chain.push((*parent).clone());
+			file = parent;
+		}
+		error.import_chain.reverse();
+	}
+}
+
+/// Visits each reachable preset once. A preset whose contents did not load
+/// still has a known path and can be the final link in a chain.
+fn record_import_parents<'a>(
+	files: &'a Files,
+	found: &'a Found,
+	queue: &mut VecDeque<&'a Parsed>,
+	parents: &mut BTreeMap<&'a RepoPath, Option<&'a RepoPath>>,
+) {
+	while let Some(file) = queue.pop_front() {
+		for import in &file.imports {
+			if let Some(path) = found.presets.get(&import.value)
+				&& let Entry::Vacant(entry) = parents.entry(path)
+			{
+				entry.insert(Some(&file.path));
+				if let Some(preset) = files.presets.get(&import.value) {
+					queue.push_back(preset);
+				}
+			}
+		}
 	}
 }
 
@@ -623,58 +796,68 @@ fn check_imports(files: &Files, found: &Found, errors: &mut Vec<ConfigError>) {
 			);
 		}
 	}
-	let mut finished = BTreeSet::new();
-	for name in files.presets.keys() {
-		find_cycles(name, &files.presets, &mut finished, errors);
-	}
+	report_cycles(&files.presets, errors);
 }
 
-/// Walks the imports of the preset `name` depth-first, reporting every
-/// import that closes a cycle on the active stack.
-///
-/// The walk keeps its own stack rather than recursing, so that no chain of
-/// presets, however long, can exhaust the program's stack.
-fn find_cycles<'p>(
-	name: &'p str,
-	presets: &'p BTreeMap<String, Arc<Parsed>>,
-	finished: &mut BTreeSet<&'p str>,
+/// Finds one cycle per strongly connected group, including self-imports.
+/// The first preset by name anchors the example, and the closing import
+/// supplies its location.
+fn report_cycles(
+	presets: &BTreeMap<String, Arc<Parsed>>,
 	errors: &mut Vec<ConfigError>,
 ) {
-	let Some(preset) = presets.get(name) else {
-		return;
-	};
-	if finished.contains(name) {
-		return;
+	let names: Vec<_> = presets.keys().collect();
+	let indices: BTreeMap<_, _> = names
+		.iter()
+		.enumerate()
+		.map(|(index, name)| (name.as_str(), index))
+		.collect();
+	let mut successors = vec![Vec::new(); names.len()];
+	let mut predecessors = vec![Vec::new(); names.len()];
+
+	for (from, preset) in presets.values().enumerate() {
+		for import in &preset.imports {
+			if let Some(&to) = indices.get(import.value.as_str()) {
+				successors[from].push(to);
+				predecessors[to].push(from);
+			}
+		}
 	}
-	// The presets being walked, each with the index of its next import.
-	let mut active: Vec<(&'p str, &'p Parsed, usize)> = vec![(name, preset, 0)];
-	while let Some(frame) = active.last_mut() {
-		let (name, preset, index) = *frame;
-		frame.2 += 1;
-		let Some(import) = preset.imports.get(index) else {
-			active.pop();
-			finished.insert(name);
+
+	for component in components(&successors, &predecessors) {
+		let members: BTreeSet<_> = component.into_iter().collect();
+		let Some(&start) = members.first() else {
 			continue;
 		};
-		let imported = import.value.as_str();
-		if let Some(start) = active.iter().position(|(open, ..)| *open == imported)
-		{
-			let mut cycle: Vec<String> = active[start..]
-				.iter()
-				.map(|(open, ..)| (*open).to_owned())
-				.collect();
-			cycle.push(imported.to_owned());
-			errors.push(
-				ConfigError::new(&preset.path, ConfigErrorKind::ImportCycle { cycle })
-					.at(Some(import.position))
-					.in_setting(format!("imports[{index}]"))
-					.correct("Remove one of the imports on the cycle"),
-			);
-		} else if !finished.contains(imported)
-			&& let Some(next) = presets.get(imported)
-		{
-			active.push((imported, next, 0));
-		}
+		let Some(cycle) = cycle_through(&successors, start, &members) else {
+			continue;
+		};
+		let Some(&last) = cycle.last() else {
+			continue;
+		};
+		let preset = &presets[names[last]];
+		let Some((index, import)) = preset
+			.imports
+			.iter()
+			.enumerate()
+			.find(|(_, import)| &import.value == names[start])
+		else {
+			continue;
+		};
+
+		let cycle = cycle
+			.into_iter()
+			.chain([start])
+			.map(|node| names[node].clone())
+			.collect();
+		errors.push(
+			ConfigError::new(&preset.path, ConfigErrorKind::ImportCycle { cycle })
+				.at(Some(import.position))
+				.in_setting(format!("imports[{index}]"))
+				.correct(
+					"Remove one of the imports on the cycle. Other cycles may remain",
+				),
+		);
 	}
 }
 

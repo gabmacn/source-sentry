@@ -4,8 +4,13 @@ use std::fmt;
 
 use globset::GlobBuilder;
 
+use super::glob::{
+	could_have_brace_parents, could_have_empty_arm, split_pattern_prefix,
+};
 use super::path::{GLOB_SYNTAX, Segment, has_glob, segments};
-use super::{PathDisplay, PathError, RecordedPaths, RepoPath};
+use super::{
+	PathDisplay, PathError, PatternProblem, RecordedPaths, RepoPath, SourceGlob,
+};
 
 /// Why a source cannot be re-expressed safely.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -85,13 +90,71 @@ pub fn rebase_pattern(
 	if declared.starts_with('/') || declared.starts_with(":/") {
 		return Ok(declared.to_owned());
 	}
+	if !declared.contains(GLOB_SYNTAX) {
+		return literal(rebase_path(declared, from, to)?, from);
+	}
+	if SourceGlob::has_trailing_slash(declared) {
+		return Err(RebaseError::Glob(PatternProblem::TrailingSlash.to_string()));
+	}
+	let (prefix, suffix) = split_pattern_prefix(declared);
+	let reaches_root =
+		if could_have_brace_parents(suffix) || could_have_empty_arm(suffix) {
+			validate_brace_pattern(from, declared)?
+		} else {
+			validate_glob(from, declared, suffix)?;
+			false
+		};
+
+	let prefix = relative(&from.join(prefix)?, to);
+	if reaches_root && has_glob(&prefix) {
+		return Ok(relative(&RepoPath::ROOT, to));
+	}
+	let prefix = literal(prefix, from)?;
+	if prefix == "." {
+		return Ok(protect_relative(suffix));
+	}
+
+	Ok(format!("{prefix}/{suffix}"))
+}
+
+/// Validate alternatives from the source directory and let the declaration
+/// planner diagnose an arm that resolves to the repository root.
+fn validate_brace_pattern(
+	from: &RepoPath,
+	declared: &str,
+) -> Result<bool, RebaseError> {
+	match SourceGlob::compile_relative(from, declared) {
+		Ok(_) => Ok(false),
+		Err(PatternProblem::Root) => Ok(true),
+		Err(error) => Err(match error {
+			PatternProblem::Backslash => {
+				PathError::Backslash(declared.to_owned()).into()
+			}
+			PatternProblem::ControlCharacter => {
+				PathError::ControlCharacter(declared.to_owned()).into()
+			}
+			PatternProblem::FilesystemAbsolute => {
+				PathError::FilesystemAbsolute(declared.to_owned()).into()
+			}
+			PatternProblem::EscapesRepository => {
+				PathError::EscapesRepository(declared.to_owned()).into()
+			}
+			PatternProblem::ParentAfterWildcard => RebaseError::ParentAfterWildcard,
+			PatternProblem::Path(error) => error.into(),
+			PatternProblem::Glob(reason) => RebaseError::Glob(reason),
+			error => RebaseError::Glob(error.to_string()),
+		}),
+	}
+}
+
+/// Validate a pattern that needs no branching to resolve its parents.
+fn validate_glob(
+	from: &RepoPath,
+	declared: &str,
+	suffix: &str,
+) -> Result<(), RebaseError> {
 	// Validate characters before interpreting the glob components.
 	from.join(declared)?;
-	let Some(first) = declared.find(GLOB_SYNTAX) else {
-		return literal(rebase_path(declared, from, to)?, from);
-	};
-	let split = declared[..first].rfind('/').map_or(0, |index| index + 1);
-	let (prefix, suffix) = declared.split_at(split);
 	let mut components: Vec<&str> = Vec::new();
 	for segment in segments(suffix) {
 		match segment {
@@ -112,12 +175,7 @@ pub fn rebase_pattern(
 		.backslash_escape(false)
 		.build()
 		.map_err(|error| RebaseError::Glob(error.kind().to_string()))?;
-	let prefix = literal(relative(&from.join(prefix)?, to), from)?;
-	Ok(if prefix == "." {
-		protect_relative(suffix)
-	} else {
-		format!("{prefix}/{suffix}")
-	})
+	Ok(())
 }
 
 /// `spelled`, the literal part of a re-expressed pattern, unless it names a

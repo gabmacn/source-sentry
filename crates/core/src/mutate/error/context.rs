@@ -31,8 +31,12 @@ pub trait RenderContext: PathDisplay {
 /// A command that a refusal tells the reader to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suggestion<'a> {
+	/// Evaluate the committed content at HEAD.
+	CheckHead,
 	/// Renormalize a file in git's index.
 	Renormalize(&'a RepoPath),
+	/// Stage the working-tree resolution of a merge conflict.
+	StageResolution(&'a RepoPath),
 	/// Clear the `assume-unchanged` mark of a file in git's index, so that
 	/// git compares it with the index again.
 	ClearAssumeUnchanged(&'a RepoPath),
@@ -68,7 +72,11 @@ impl RenderContext for RecordedPaths {
 
 	fn command(&self, suggestion: &Suggestion<'_>) -> String {
 		match suggestion {
+			Suggestion::CheckHead => "source-sentry check --rev HEAD".to_owned(),
 			Suggestion::Renormalize(_) => "git add --renormalize .".to_owned(),
+			Suggestion::StageResolution(path) => {
+				format!("git --literal-pathspecs add -- {path}")
+			}
 			Suggestion::ClearAssumeUnchanged(path) => {
 				format!("git update-index --no-assume-unchanged -- {path}")
 			}
