@@ -101,7 +101,6 @@ that version's section, so a release cannot be made without one.
 - `untrack --source` can repair a declaration that names its own lockfile
   as a source, while keeping the other sources and their reviews.
 - `review` honours `NO_COLOR` even with `--color always`.
-
 - In a source pattern, a brace alternative that is a whole `**` component
   now matches as the standalone pattern would, including zero directories:
   `input/{**,a}/leaf.rs` also selects `input/leaf.rs` and deeper leaves.
