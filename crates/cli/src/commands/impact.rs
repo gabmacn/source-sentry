@@ -1,7 +1,7 @@
 //! `impact`: the documents that describe given files. It reads declarations
 //! and configs only, and it is not a gate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::Path;
@@ -22,7 +22,7 @@ use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::ports::{Revision, Snapshot};
 use source_sentry_core::report::ImpactReport;
 
-use crate::cli::{Format, ImpactArgs};
+use crate::cli::{Format, ImpactArgs, ImpactFiles};
 use crate::describe;
 use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
@@ -41,8 +41,9 @@ pub(super) fn run(
 	args: &ImpactArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let from_input = args.paths.iter().filter(|path| is_stdin(path)).count();
-	if args.paths.is_empty() && !args.changed && !args.staged {
+	let files = &args.files;
+	let from_input = files.paths.iter().filter(|path| is_stdin(path)).count();
+	if files.paths.is_empty() && !files.changed && !files.staged {
 		return Err(Failure::usage(
 			"name the files to look up, `-` to read them from standard input, \
 			 or pass `--changed` or `--staged`",
@@ -51,7 +52,7 @@ pub(super) fn run(
 	if from_input > 1 {
 		return Err(Failure::usage("`-` may be given only once"));
 	}
-	if args.nul && from_input == 0 {
+	if files.nul && from_input == 0 {
 		return Err(Failure::usage(
 			"`-z` separates the paths read with `-`; pass `-` as well",
 		));
@@ -87,7 +88,8 @@ fn answer<S: Snapshot>(
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let roots = project_roots(&tracked);
 	let start = project_of(&roots, &workspace.scope);
-	let inputs = Inputs::gather(workspace, args, &tracked)?;
+	let inputs =
+		Inputs::gather(workspace, &args.files, &tracked, args.rev.is_none())?;
 	let search = Search::run(workspace, snapshot, &start, &roots)?;
 	let answer = impact(&search.searched(), &inputs.all, Reach::Transitive);
 	match args.format {
@@ -119,6 +121,7 @@ fn answer<S: Snapshot>(
 			&search,
 			&answer,
 			&inputs,
+			args.uncited,
 		)),
 	}
 	Ok(search.code())
@@ -128,8 +131,7 @@ fn answer<S: Snapshot>(
 struct Inputs {
 	/// Every file.
 	all: BTreeSet<RepoPath>,
-	/// The files named as arguments, which are listed when nothing cites
-	/// them; the others are counted.
+	/// Explicit arguments are always listed when nothing cites them.
 	named: BTreeSet<RepoPath>,
 }
 
@@ -138,8 +140,9 @@ impl Inputs {
 	/// arguments.
 	fn gather(
 		workspace: &Workspace,
-		args: &ImpactArgs,
+		args: &ImpactFiles,
 		tracked: &[RepoPath],
+		working_tree: bool,
 	) -> Result<Self, Failure> {
 		let mut inputs = Self {
 			all: BTreeSet::new(),
@@ -151,7 +154,7 @@ impl Inputs {
 				continue;
 			}
 			let path = workspace.repo_path(argument)?;
-			if is_directory(workspace, tracked, &path, args.rev.is_none()) {
+			if is_directory(workspace, tracked, &path, working_tree) {
 				return Err(Failure::usage(format!(
 					"`{}` is a directory; name the files in it instead",
 					argument.display()
@@ -453,6 +456,7 @@ fn render(
 	search: &Search,
 	answer: &Impact,
 	inputs: &Inputs,
+	uncited: bool,
 ) -> String {
 	let mut text = format!(
 		"{} · {}\n",
@@ -491,7 +495,7 @@ fn render(
 		}
 	}
 
-	let notes = unmatched(workspace, answer, inputs);
+	let notes = unmatched(workspace, search, answer, inputs, uncited);
 	if !notes.is_empty() {
 		text.push('\n');
 		for note in notes {
@@ -515,33 +519,46 @@ fn render(
 	text
 }
 
-/// What nothing cites, whether or not any document was found: each file
-/// named as an argument, and a count of the others.
+/// Limit the default list when Git or a pipe supplies many paths.
+const PATHS_SHOWN: usize = 10;
+
+/// Report only inputs whose own projects were searched. A partial search
+/// can say only what the readable declarations cite.
 fn unmatched(
 	workspace: &Workspace,
+	search: &Search,
 	answer: &Impact,
 	inputs: &Inputs,
+	uncited: bool,
 ) -> Vec<String> {
-	let unmatched: Vec<&RepoPath> = answer
-		.inputs
-		.iter()
-		.filter(|input| !input.matched)
-		.map(|input| &input.path)
-		.collect();
-	let mut notes: Vec<String> = unmatched
-		.iter()
-		.filter(|path| inputs.named.contains(**path))
-		.map(|path| {
-			format!("No document cites `{}`.", workspace.display_path(path))
-		})
-		.collect();
-	let counted = unmatched
-		.iter()
-		.filter(|path| !inputs.named.contains(**path))
-		.count();
-	if counted > 0 {
-		// The count is of the other files when a document or a file named
-		// above is listed too.
+	let partial = !search.hiding.is_empty() || !search.start.is_root();
+	let mut notes = Vec::new();
+	let mut bulk = Vec::new();
+	for input in answer.inputs.iter().filter(|input| !input.matched) {
+		let path = &input.path;
+		if !search.has_searched(&project_of(&search.roots, path)) {
+			continue;
+		}
+		if inputs.named.contains(path) {
+			let shown = workspace.display_path(path);
+			notes.push(if partial {
+				format!("No citation found for `{shown}` in the documents searched.")
+			} else {
+				format!("No document cites `{shown}`.")
+			});
+		} else {
+			bulk.push(path);
+		}
+	}
+	if bulk.is_empty() {
+		return notes;
+	}
+	if partial {
+		notes.push(format!(
+			"No citation found for {} in the documents searched.",
+			describe::count(bulk.len(), "file", "files")
+		));
+	} else {
 		let (singular, plural) = if answer.documents.is_empty() && notes.is_empty()
 		{
 			("file is", "files are")
@@ -550,15 +567,28 @@ fn unmatched(
 		};
 		notes.push(format!(
 			"{} cited by no document.",
-			describe::count(counted, singular, plural)
+			describe::count(bulk.len(), singular, plural)
+		));
+	}
+	let limit = if uncited { bulk.len() } else { PATHS_SHOWN };
+	notes.extend(
+		bulk
+			.iter()
+			.take(limit)
+			.map(|path| format!("  {}", workspace.display_path(path))),
+	);
+	if bulk.len() > limit {
+		notes.push(format!(
+			"  and {} more. Add `--uncited` to list them all.",
+			bulk.len() - limit
 		));
 	}
 	notes
 }
 
 /// The notes on what was not searched: the projects outside the start, the
-/// projects inside it whose configs could not be loaded, and each file that
-/// lies in one of them.
+/// projects inside it whose configs could not be loaded, and their inputs
+/// grouped by project.
 fn not_searched(
 	workspace: &Workspace,
 	search: &Search,
@@ -583,14 +613,34 @@ fn not_searched(
 	if let Some(unloaded) = unloaded(workspace, search) {
 		lines.push(format!("{note}  {unloaded}"));
 	}
+	let mut skipped = BTreeMap::<RepoPath, Vec<&RepoPath>>::new();
 	for input in &answer.inputs {
 		let own = project_of(&search.roots, &input.path);
 		if !search.has_searched(&own) {
+			skipped.entry(own).or_default().push(&input.path);
+		}
+	}
+	for (own, files) in skipped {
+		let project = project_name(workspace, &own);
+		if let [only] = files.as_slice() {
 			lines.push(format!(
-				"{note}  `{}` lies in project `{}`, which was not searched.",
-				workspace.display_path(&input.path),
-				project_name(workspace, &own)
+				"{note}  `{}` lies in project `{project}`, which was not searched.",
+				workspace.display_path(only)
 			));
+		} else {
+			lines.push(format!(
+				"{note}  {} files lie in project `{project}`, which was not searched.",
+				files.len()
+			));
+			for file in files.iter().take(PATHS_SHOWN) {
+				lines.push(format!("      {}", workspace.display_path(file)));
+			}
+			if files.len() > PATHS_SHOWN {
+				lines.push(format!(
+					"      and {} more. Use `--format json` for all inputs.",
+					files.len() - PATHS_SHOWN
+				));
+			}
 		}
 	}
 	let mut text = String::new();

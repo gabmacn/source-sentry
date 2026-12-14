@@ -50,9 +50,17 @@ pub(super) struct Entry {
 	pub(super) rows: Vec<Row>,
 }
 
-/// Compares one file with its attested version.
-pub(super) fn entry(workspace: &Workspace, entry: &EntryDiff) -> Entry {
-	let mut shown = Entry {
+impl Entry {
+	/// Missing baselines and unreadable content put a note before any
+	/// rows. Keep that warning visible every time the file comes up.
+	pub(super) fn can_share_preview(&self) -> bool {
+		self.counts.is_some() && !matches!(self.rows.first(), Some(Row::Note(_)))
+	}
+}
+
+/// A file's heading, also used when referring to an earlier comparison.
+pub(super) fn heading(workspace: &Workspace, entry: &EntryDiff) -> Entry {
+	Entry {
 		path: workspace.display_path(&entry.path),
 		old: match &entry.baseline {
 			Baseline::Unattested => "unattested".to_owned(),
@@ -66,7 +74,12 @@ pub(super) fn entry(workspace: &Workspace, entry: &EntryDiff) -> Entry {
 		},
 		counts: None,
 		rows: Vec::new(),
-	};
+	}
+}
+
+/// Compares one file with its attested version.
+pub(super) fn entry(workspace: &Workspace, entry: &EntryDiff) -> Entry {
+	let mut shown = heading(workspace, entry);
 	let versions = versions(entry);
 	if versions.baseline_unavailable {
 		shown.rows.push(Row::Note(

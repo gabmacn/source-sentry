@@ -189,20 +189,7 @@ impl App<'_> {
 				self.return_to(&id);
 				self.notice = Some(message);
 			}
-			Written::Recorded { reread, .. } => {
-				let mut notice = self.session.recorded_notice(&compared.diff, reread);
-				let covered = match &selection {
-					Selection::All => None,
-					Selection::Sources(names) => Some(names.len()),
-					Selection::Declared(specs) => Some(specs.len()),
-				};
-				if let Some(covered) = covered {
-					let _ = write!(
-						notice,
-						" It covers {} alone.",
-						describe::count(covered, "picked source", "picked sources")
-					);
-				}
+			Written::Recorded { .. } | Written::Unchanged => {
 				self.session.settle(
 					&id,
 					&compared.diff,
@@ -212,7 +199,24 @@ impl App<'_> {
 				let was = self.sidebar.cursor;
 				self.rebuild()?;
 				self.after(&id, was);
-				self.notice = Some(notice);
+				self.notice = Some(if let Written::Recorded { reread, .. } = written {
+					let mut notice = self.session.recorded_notice(&compared.diff, reread);
+					let covered = match &selection {
+						Selection::All => None,
+						Selection::Sources(names) => Some(names.len()),
+						Selection::Declared(specs) => Some(specs.len()),
+					};
+					if let Some(covered) = covered {
+						let _ = write!(
+							notice,
+							" It covers {} alone.",
+							describe::count(covered, "picked source", "picked sources")
+						);
+					}
+					notice
+				} else {
+					self.session.unchanged_notice(&id)
+				});
 			}
 			Written::BatchFailed(failure) => return Err(failure),
 		}
@@ -413,7 +417,7 @@ impl App<'_> {
 					.refresh_batch_refusal(&id, &compared, detail)
 					.map(Some),
 				Ok(Written::BatchFailed(failure)) => Ok(Some(failure)),
-				Ok(Written::Recorded { .. }) => self
+				Ok(Written::Recorded { .. } | Written::Unchanged) => self
 					.session
 					.settle(&id, &compared.diff, &Selection::All, eligibility)
 					.map(|()| None)

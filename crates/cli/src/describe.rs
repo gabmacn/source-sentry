@@ -298,12 +298,13 @@ fn missed(subject: &Subject) -> String {
 	}
 }
 
+/// Shared by the human reports, once per report even for a large pattern.
+pub(crate) const UNKNOWN_TIMING: &str = "An attested version missing from first-parent history may still exist \
+	 on a merged branch. Its change date is unknown.";
+
 /// How a source compares with its attestation, and when it changed:
 /// `db/schema.sql changed in 7d2e9b0, counted from 2026-10-20`.
-pub(crate) fn source_change(
-	workspace: &Workspace,
-	source: &SourceReport,
-) -> String {
+fn source_change(workspace: &Workspace, source: &SourceReport) -> String {
 	let path = workspace.display_path(&source.path);
 	// The pattern as declared, whose `/` is the document's project root.
 	let pattern = if source.pattern.is_some() {
@@ -338,9 +339,7 @@ pub(crate) fn timing_suffix(timing: &Timing) -> String {
 			short_commit(&clock.start.commit),
 			date(clock.start.timestamp)
 		),
-		Timing::Unknown => {
-			", at an unknown time: the attested oid is not in the history".to_owned()
-		}
+		Timing::Unknown => ", timing unknown".to_owned(),
 		Timing::Failed => ", at a time that could not be dated".to_owned(),
 	}
 }
@@ -426,8 +425,44 @@ impl<'a> Upstreams<'a> {
 	}
 }
 
-/// The stale sources of a reviewed document and its stale upstreams, one
-/// line each. An unattested document's sources are all unattested, which
+/// Group only drift with unknown timing. Removals, new matches and
+/// changes with known dates keep their own lines. `explain` and JSON
+/// always list every source.
+fn source_changes(
+	workspace: &Workspace,
+	sources: &[SourceReport],
+) -> Vec<String> {
+	let mut lines = Vec::new();
+	let mut unknown = Vec::new();
+	for source in sources.iter().filter(|source| source.state.is_stale()) {
+		if source.state == SourceState::Drifted && source.timing == Timing::Unknown
+		{
+			unknown.push(source);
+		} else {
+			lines.push(source_change(workspace, source));
+		}
+	}
+	match unknown.as_slice() {
+		[] => {}
+		[only] => lines.push(source_change(workspace, only)),
+		[first, second, rest @ ..] => {
+			let mut line = format!(
+				"{} changed sources with unknown timing: {}, {}",
+				unknown.len(),
+				workspace.display_path(&first.path),
+				workspace.display_path(&second.path),
+			);
+			if !rest.is_empty() {
+				let _ = write!(line, " and {} more", rest.len());
+			}
+			lines.push(line);
+		}
+	}
+	lines
+}
+
+/// The stale sources of a reviewed document and its stale upstreams.
+/// An unattested document's sources are all unattested, which
 /// its facts already say. An upstream document that is due is named with
 /// the reason it is due, from `upstreams`, even through intermediate sources.
 pub(crate) fn changes<'a>(
@@ -442,11 +477,13 @@ pub(crate) fn changes<'a>(
 		return Vec::new();
 	};
 	let mut mentioned = BTreeSet::new();
-	live
-		.sources
-		.iter()
-		.filter(|source| live.unattested.is_none() && source.state.is_stale())
-		.map(|source| source_change(workspace, source))
+	let sources = if live.unattested.is_none() {
+		source_changes(workspace, &live.sources)
+	} else {
+		Vec::new()
+	};
+	sources
+		.into_iter()
 		.chain(live.stale_upstreams.iter().map(|upstream| {
 			let path = workspace.display_path(upstream);
 			if !live.due_upstreams.contains(upstream) {

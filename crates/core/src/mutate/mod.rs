@@ -69,8 +69,8 @@ mod untrack;
 mod verify;
 
 pub use attest::{
-	AttestRequest, AttestSummary, AttestedEntry, AttestedSource, CompletionCheck,
-	attest,
+	AttestMode, AttestRequest, AttestSummary, AttestedEntry, AttestedSource,
+	CompletionCheck, attest, attest_with_mode,
 };
 pub use declare::SourceSpec;
 pub use diff::{Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff};

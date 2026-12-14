@@ -318,7 +318,7 @@ impl State {
 		review::outcomes(&self.documents, queue)
 	}
 
-	/// Orders eligible documents as [`review::queue`] does. A pending
+	/// Orders eligible documents by document or by source. A pending
 	/// document that is not due is eligible only when `later` says so, or
 	/// when it was selected by name.
 	pub(super) fn queue(
@@ -326,8 +326,14 @@ impl State {
 		selected: &BTreeSet<Key>,
 		answered: &BTreeMap<Key, Checkpoint>,
 		later: bool,
+		by_source: bool,
 	) -> Result<Vec<Key>, Failure> {
-		review::queue(&self.documents, selected, answered, later).map_err(|_| {
+		let order = if by_source {
+			review::queue_by_source
+		} else {
+			review::queue
+		};
+		order(&self.documents, selected, answered, later).map_err(|_| {
 			Failure::new(
 				exit::CONFIGURATION,
 				"cannot order the review queue: document dependencies contain a cycle",

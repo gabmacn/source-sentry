@@ -10,14 +10,19 @@ use super::super::geometry::{
 };
 use super::super::text::{fit_path, width};
 use super::{
-	ADDED, CREAM, DIM, Pen, REMOVED, dim, faint, hovered, muted, outcome_color,
-	picked_bar, selected, strong, text,
+	ADDED, CREAM, DIM, Pen, REMOVED, button, dim, faint, hovered, muted,
+	outcome_color, picked_bar, selected, strong, text,
 };
 use crate::output;
 
 /// The document on display: its name and details, then its changes, its
-/// text, or on a wide screen both.
-pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
+/// text, or on a wide screen both. Returns whether a full diff was visible.
+pub(super) fn pane(
+	app: &App,
+	shown: &Shown,
+	pen: &mut Pen,
+	area: Rect,
+) -> bool {
 	// The facts end at the pane's right edge, after the outcome. Both keep
 	// within the pane, the facts cut where they would leave the outcome no
 	// room.
@@ -79,11 +84,13 @@ pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 			area.right().saturating_sub(x),
 		) + 3;
 	}
-	let mut top = area.y + 3;
+	let mut top = area.y + 2;
 	if let Some(reason) = &shown.reason {
-		pen.text(area.x, area.y + 2, reason, text(), area.width);
+		pen.text(area.x, top, reason, text(), area.width);
 		top += 1;
 	}
+	source_keys(app, pen, area, top);
+	top += 1;
 	let below =
 		Rect::new(area.x, top, area.width, area.bottom().saturating_sub(top));
 	let (left, right, divider) = sides(below);
@@ -91,17 +98,39 @@ pub(super) fn pane(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 		for y in below.y..below.bottom() {
 			pen.text(divider, y, "│", faint(), 1);
 		}
-		changes(app, shown, pen, left);
+		let complete = changes(app, shown, pen, left);
 		document(app, shown, pen, right);
+		complete
 	} else if app.pane() == Pane::Changes {
-		changes(app, shown, pen, left);
+		changes(app, shown, pen, left)
 	} else {
 		document(app, shown, pen, right);
+		false
 	}
 }
 
+/// Source navigation uses the spare row above the pane. Each key also
+/// takes a click, including on the smallest supported screen.
+fn source_keys(app: &App, pen: &mut Pen, area: Rect, y: u16) {
+	let Some((at, count)) = app.source_position() else {
+		return;
+	};
+	let change = format!("Change {at}/{count}");
+	let mut keys = vec![("[", ""), ("]", change.as_str())];
+	let related = app.related();
+	let document;
+	if related.len() > 1
+		&& let Some(row) = app.sidebar.at()
+		&& let Some(index) = related.iter().position(|&other| other == row)
+	{
+		document = format!("Document {}/{}", index + 1, related.len());
+		keys.push(("n", &document));
+	}
+	pen.caps(area.x, y, &keys, (button(), text()), 1, area.right());
+}
+
 /// The changed files, then the selected file's changes.
-fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
+fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) -> bool {
 	let heading = if app.pane() == Pane::Changes {
 		strong()
 	} else {
@@ -133,7 +162,7 @@ fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 			dim(),
 			area.width.saturating_sub(1),
 		);
-		return;
+		return false;
 	}
 	let y = files(app, shown, pen, area);
 	pen.rule(area.x, y, area.width, "─", faint());
@@ -148,6 +177,7 @@ fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) {
 	let at = app.scroll.0.min(drawn.len().saturating_sub(1));
 	rows(app, drawn.get(at..).unwrap_or_default(), pen, below);
 	scrollbar(pen, area, at, drawn.len());
+	at == 0 && drawn.len() <= usize::from(below.height)
 }
 
 /// The changed files with their counts and object names: at most five at

@@ -21,6 +21,7 @@
 //! 6. **Judgement.** It judges every evaluable subject under the context, and records
 //!    every outcome and every fatal diagnostic in the summary.
 
+pub mod changes;
 mod clocks;
 mod documents;
 mod hashing;

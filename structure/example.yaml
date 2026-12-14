@@ -66,9 +66,9 @@ source-sentry:
     # implicitly recursive; `!` is literal.
     # Backslashes are refused; use `[*]` for a literal wildcard.
     - pattern: '/db/migrations/*.sql'
-      # Attesting the pattern writes its review and every current member's
-      # review together. This stays when its last member is removed, without
-      # recording a whole-document reread. New matches still need review.
+      # A file joining, changing or leaving renews the pattern's review,
+      # even when the last file leaves. Unchanged members keep their own
+      # reviews unless you use `attest --reconfirm`.
       reviewed:
         at: 2026-11-07T14:32:05Z
         by: 'Bruno Costa'

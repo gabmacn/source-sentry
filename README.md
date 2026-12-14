@@ -21,6 +21,44 @@ checked them against exact versions of their sources.
 [`docs/how-it-works.md`](docs/how-it-works.md) explains the model and the
 reason for each rule.
 
+## Track your first document
+
+With [Source Sentry installed](#installing), try this in a new Git
+repository. Put `PORT = 8080` in `settings.py` and write “The server
+listens on port 8080” in `docs/guide.md`.
+
+```sh
+git add settings.py docs/guide.md
+source-sentry init
+source-sentry track docs/guide.md --source settings.py
+source-sentry diff docs/guide.md
+```
+
+`init` previews the project. It can suggest a first document even when
+there are no roots yet. Confirming `track` creates `docs/source-sentry.lock`
+and makes `docs/` a documentation root. Another `init` will find eligible
+documents under it. No review has been recorded yet.
+
+Compare the guide with the source shown by `diff`. If they agree, run the
+`attest` command it prints and confirm the review. Then save the result.
+
+```sh
+source-sentry check
+git add docs/source-sentry.lock
+git commit -m "Track the port in the guide"
+```
+
+Change the port in `settings.py` and run `source-sentry impact --changed`.
+It names the guide. Now move the setting to `port.py` and import it from
+`settings.py`. The first command below shows the new file among the uncited
+paths. If the guide still describes the port, add the new source.
+
+```sh
+source-sentry impact --changed --uncited
+git add port.py
+source-sentry track docs/guide.md --source port.py
+```
+
 ## Installing
 
 Releases are published at
@@ -182,14 +220,25 @@ further, and blocks a deploy while `docs/privacy.md` does not match
 `src/storage.py`. [`recipes/`](recipes/README.md) explains both.
 
 `source-sentry review` shows the changes for pending documents and records
-reviews interactively. The full screen marks documents that are not due yet.
+reviews interactively. Like `attest`, it records your name and the time on
+new and changed files. If one file in a pattern of 100 changes, the other
+99 keep their earlier reviews. Use `attest --reconfirm` if you checked every
+selected source again. Use `--reread` if you also reread the whole document.
+
+The full screen marks documents that are not due yet.
 Line mode offers them when you pass `--all` or name them explicitly.
+
+When several documents cite the same change, try
+[`source-sentry review --by-source`](docs/cli.md#review-by-source).
+You can read the shared diff once and decide separately for each document.
+If one guide also cites another change, its review includes that change too.
 
 ## Using
 
 ```sh
 source-sentry check                     # Evaluate the working tree.
 source-sentry check --context production --fail-on fail
+source-sentry changes --base main       # What changed in documentation policy.
 source-sentry diff docs/privacy.md      # What changed since the last review.
 source-sentry review                    # Review pending documents on a terminal.
 source-sentry attest docs/privacy.md    # Record a review.
@@ -198,10 +247,16 @@ source-sentry impact --changed          # Which documents describe my changes.
 source-sentry rename docs/old.md docs/new.md # Update records after git mv.
 ```
 
+Before merging a policy change, try
+[`source-sentry changes --base main --context production`](docs/cli.md#comparing-documentation-policy)
+if your project defines a `production` context. A guide can still pass today
+even if the new rules would make a stale guide fail the next deployment.
+The comparison shows that change and skips routine review updates.
+
 Projects nest: a tracked `.source-sentry/source-sentry.yaml` marks a project
 root, and the repository root is always a project. A path belongs to its
 nearest project. Each project uses its own configs, sharing only by explicit
-preset imports. `check` and `init` cover the starting project; `review`
+preset imports. `check`, `changes` and `init` cover the starting project. `review`
 traverses its nested projects. Document commands use the document's project.
 
 Use `source-sentry -C <path> check` to run from another directory, as in git.

@@ -129,13 +129,11 @@ fn a_long_whole_value_scrolls_to_its_end_within_its_box() {
 	for kind in ["name", "path"] {
 		if kind == "path" {
 			press(&mut app, &[Key::Escape]);
-			Rc::make_mut(app.shown.as_mut().unwrap())
+			let file = &mut Rc::make_mut(app.shown.as_mut().unwrap())
 				.compared_mut()
 				.unwrap()
-				.files[0]
-				.entry
-				.path
-				.clone_from(&value);
+				.files[0];
+			Rc::make_mut(&mut file.entry).path.clone_from(&value);
 			press(&mut app, &[Key::Down, Key::Enter]);
 			assert_eq!(app.overlay(), Some(&Overlay::Path(value.clone())));
 		}

@@ -1,6 +1,7 @@
 //! Interactive review, with terminal I/O separated from session decisions.
 
 mod banner;
+mod by_source;
 mod changes;
 mod closing;
 mod external;
@@ -277,7 +278,12 @@ trait Interface {
 	/// whose queue starts empty has no opening.
 	fn open(&mut self, opening: &opening::Opening);
 	/// Shows a document before asking for its answer.
-	fn show(&mut self, workspace: &Workspace, view: &View);
+	fn show(
+		&mut self,
+		workspace: &Workspace,
+		view: &View,
+		shared: Option<render::Shared<'_>>,
+	);
 	/// Asks for one answer; `None` means end of input or cancellation.
 	fn answer(&mut self) -> Result<Option<Answer>, Failure>;
 	/// Confirms the current batch, explicitly naming its unseen count,

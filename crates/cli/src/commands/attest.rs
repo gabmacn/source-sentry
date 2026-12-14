@@ -1,10 +1,12 @@
 //! `attest`: record that a document was reviewed against its sources.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use source_sentry_core::model::{DocumentId, RepoPath, SourceGlob};
 use source_sentry_core::mutate::{
-	AttestRequest, AttestSummary, Expectation, Planned, attest,
+	AttestMode, AttestRequest, AttestSummary, Expectation, Planned,
+	attest_with_mode,
 };
 use source_sentry_core::ports::{BackendError, Canonical, Snapshot};
 
@@ -59,11 +61,17 @@ pub(super) fn run(
 		at: super::now(),
 		reread: args.reread,
 	};
-	let planned = attest(&snapshot, &inventory, &request)
+	let mode = if args.reconfirm {
+		AttestMode::Reconfirm
+	} else {
+		AttestMode::Changes
+	};
+	let planned = attest_with_mode(&snapshot, &inventory, &request, mode)
 		.map_err(|error| Failure::mutate(workspace, &error))?;
 	let summary = summary(
 		workspace,
-		&planned.summary,
+		&planned,
+		mode,
 		!args.expectations.is_empty(),
 		&configs.time_zone().value,
 	);
@@ -73,7 +81,7 @@ pub(super) fn run(
 		&summary,
 		args.confirm,
 		printer,
-		|| apply_approved(workspace, &inventory.project, &request, &planned),
+		|| apply_approved(workspace, &inventory.project, &request, mode, &planned),
 	)
 }
 
@@ -83,6 +91,7 @@ fn apply_approved(
 	workspace: &Workspace,
 	project: &RepoPath,
 	request: &AttestRequest,
+	mode: AttestMode,
 	planned: &Planned<AttestSummary>,
 ) -> Result<(), Failure> {
 	if !planned.summary.sources.is_empty()
@@ -108,7 +117,7 @@ fn apply_approved(
 	}
 	apply_checked(workspace, &planned.plan, |fresh| {
 		let (_, inventory) = load(workspace, fresh).map_err(recheck_load)?;
-		let fresh = attest(fresh, &inventory, request)
+		let fresh = attest_with_mode(fresh, &inventory, request, mode)
 			.map_err(|error| recheck_mutation(workspace, &error))?;
 		same_plan(planned, &fresh, || {
 			let document = workspace.display_document(&request.document);
@@ -186,19 +195,38 @@ fn sources_still_match(
 /// What the attestation records.
 fn summary(
 	workspace: &Workspace,
-	summary: &AttestSummary,
+	planned: &Planned<AttestSummary>,
+	mode: AttestMode,
 	expected: bool,
 	zone: &str,
 ) -> String {
+	let summary = &planned.summary;
 	let mut text = format!(
 		"Attest {} ({})\n",
 		output::bold(&workspace.display_document(&summary.document)),
 		crate::workspace::location(workspace, &summary.declared_in)
 	);
+	if mode == AttestMode::Reconfirm && !summary.sources.is_empty() {
+		text.push_str(
+			"Reconfirm every selected source, including unchanged files.\n",
+		);
+	}
+	// A path may have a different baseline in each of several sources.
+	// Show its expectation once if any of those comparisons changed.
+	let mut shown = BTreeSet::new();
 	for source in &summary.sources {
+		let mut entries = source
+			.entries
+			.iter()
+			.filter(|entry| mode.reviews(entry))
+			.peekable();
+		if mode == AttestMode::Changes && entries.peek().is_none() {
+			continue;
+		}
 		let kind = if source.pattern { " (pattern)" } else { "" };
 		let _ = writeln!(text, "  `{}`{kind}", source.declared);
-		for entry in &source.entries {
+		for entry in entries {
+			shown.insert(&entry.path);
 			let previous = entry
 				.previous
 				.as_ref()
@@ -213,6 +241,17 @@ fn summary(
 				workspace.display_path(&entry.path)
 			);
 		}
+	}
+	let retained = summary.expectations.len() - shown.len();
+	if retained > 0 {
+		let _ = writeln!(
+			text,
+			"Checked {} and kept the previous reviews.",
+			describe::count(retained, "unchanged file", "unchanged files")
+		);
+	}
+	if planned.plan.writes.is_empty() {
+		return text;
 	}
 	let reviewer = summary
 		.review
@@ -235,9 +274,14 @@ fn summary(
 	} else {
 		"Binds the current state"
 	};
-	let _ = writeln!(text, "{verb}:");
-	for expectation in &summary.expectations {
-		let _ = writeln!(text, "  {}", workspace.display_expectation(expectation));
+	if !shown.is_empty() {
+		let _ = writeln!(text, "{verb}:");
+		for expectation in &summary.expectations {
+			if shown.contains(expectation.path()) {
+				let _ =
+					writeln!(text, "  {}", workspace.display_expectation(expectation));
+			}
+		}
 	}
 	text
 }

@@ -82,27 +82,7 @@ pub(super) fn plan<'a>(
 		.is_some()
 		.then(|| scopes.schedule(&settings));
 
-	let mut head = None;
-	let awaiting: Vec<RepoPath> = match series.lifecycle {
-		Lifecycle::Living => {
-			if let Some(newest) = members.members.last() {
-				check_head(series, newest, inventory, diagnostics);
-				head = Some(newest.path.clone());
-			}
-			let older = members.members.len().saturating_sub(1);
-			members.members[..older]
-				.iter()
-				.filter(|member| member.claimed)
-				.map(|member| member.path.clone())
-				.collect()
-		}
-		Lifecycle::RecordsOnly => members
-			.members
-			.iter()
-			.filter(|member| member.claimed)
-			.map(|member| member.path.clone())
-			.collect(),
-	};
+	let (head, awaiting) = roles(members, inventory, diagnostics);
 
 	let cadence = match schedule {
 		None => PlannedCadence::None,
@@ -143,6 +123,31 @@ pub(super) fn plan<'a>(
 		head,
 		awaiting,
 	}
+}
+
+/// The living head and the claimed entries required to be records. Whether
+/// each of those entries has already been sealed is checked per claim.
+pub(super) fn roles(
+	members: &SeriesMembers,
+	inventory: &Inventory,
+	diagnostics: &mut Vec<Diagnostic>,
+) -> (Option<RepoPath>, Vec<RepoPath>) {
+	let (head, records) = match members.series.lifecycle {
+		Lifecycle::Living => match members.members.split_last() {
+			Some((newest, older)) => {
+				check_head(&members.series, newest, inventory, diagnostics);
+				(Some(newest.path.clone()), older)
+			}
+			None => (None, &[][..]),
+		},
+		Lifecycle::RecordsOnly => (None, members.members.as_slice()),
+	};
+	let claimed = records
+		.iter()
+		.filter(|member| member.claimed)
+		.map(|member| member.path.clone())
+		.collect();
+	(head, claimed)
 }
 
 /// Reports a `living` series whose newest entry is missing or sealed.

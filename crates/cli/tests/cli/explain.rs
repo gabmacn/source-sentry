@@ -132,8 +132,8 @@ fn explain_shows_a_future_deadline_beside_unknown_timing() {
 		"Facts     overdue, timing unknown\n".to_owned(),
 		format!("Deadline  {deadline}\n"),
 		format!("counted from 2026-11-15 12:00 UTC; {deadline}\n"),
-		"changed, at an unknown time: the attested oid is not in the history"
-			.to_owned(),
+		"changed, timing unknown".to_owned(),
+		"first-parent history".to_owned(),
 	] {
 		assert!(text.contains(&expected), "missing {expected:?} in:\n{text}");
 	}

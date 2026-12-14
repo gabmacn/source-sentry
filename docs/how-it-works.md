@@ -68,6 +68,14 @@ has changed since.
 > marketing colleague, and record their approval against exactly what they
 > were shown.
 
+**A review confirms that the document still describes what changed.**
+The first review of a file sets its baseline. Thereafter, `attest` and
+interactive `review` update the reviewer and time only for new or changed
+files. Use `attest --reconfirm` when you checked every selected source again.
+
+> **Why.** If Ana reviewed a guide against two files and Bruno later
+> checked a change to just one, the review of the other file is still Ana's.
+
 **Without expectations, `attest` records the working tree as it is,** and
 says what it recorded.
 
@@ -81,8 +89,9 @@ the document's correction and the review can be committed together.
 > to create the version, and one to say it was reviewed.
 
 **Rereading the whole document is a separate claim.** The document's own
-`reviewed` means that all of it was reread, and only `--reread` sets it. A
-document without sources can only be reviewed this way. A
+`reviewed` means that all of it was reread, and only `--reread` sets it,
+with or without `--reconfirm`. A document without sources can only be
+reviewed this way. A
 [reread schedule](#reread-schedules) puts a deadline on this claim.
 
 > **Why.** "I checked the document against this change" and "I read the
@@ -683,7 +692,11 @@ the files beneath a directory.
 > files are picked up without anyone remembering to declare them.
 
 **A pattern is reviewed as a whole.** `attest --source` selects whole
-sources, never single files of a pattern.
+sources, never single files of a pattern. Within a selected pattern, only
+new and changed files receive a new review, and removed files are dropped.
+The pattern's own review is renewed when a file joins, changes or leaves,
+even when the last file leaves. `--reconfirm` renews the pattern and all
+its files.
 
 **A pattern that matches nothing is only a warning** (`empty-pattern`).
 `track` and `attest` refuse a new pattern that matches nothing, but a

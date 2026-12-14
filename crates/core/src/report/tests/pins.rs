@@ -470,6 +470,81 @@ fn impact_report() -> ImpactReport {
 	report
 }
 
+/// Both sides use the same project coordinates, even when a source leaves
+/// that project. Owner names that look like paths stay literal.
+#[test]
+fn the_changes_report_is_pinned_relative_to_its_project() {
+	use crate::claims::discover;
+	use crate::config::ConfigSet;
+	use crate::evaluate::changes::Policy;
+	use crate::report::ChangesReport;
+	use crate::testing::FakeSnapshot;
+
+	let root = path("app");
+	let resolve = |snapshot| {
+		let configs = ConfigSet::load_project(snapshot, &root).unwrap();
+		let inventory = discover(snapshot, &configs).unwrap();
+		Policy::resolve(&configs, &inventory, "default").unwrap()
+	};
+	let before = FakeSnapshot::working_tree(None)
+		.with_file("app/.source-sentry/source-sentry.yaml", b"version: 1\n")
+		.with_file("app/sub/.source-sentry/source-sentry.yaml", b"version: 1\n")
+		.with_file("app/src/a.rs", b"")
+		.with_file("lib/b.rs", b"")
+		.with_file("app/docs/a.md", b"---\nsource-sentry:\n  sources: [{path: /src/a.rs}, {pattern: '/src/*.rs'}]\n---\n");
+	let after = before.clone().with_file("app/docs/a.md", b"---\nsource-sentry:\n  owners: [app/legal]\n  sources: [{path: ':/lib/b.rs'}, {pattern: ':/lib/*.rs'}]\n---\n");
+	let report = ChangesReport::new(&resolve(&before), &resolve(&after));
+	let json = to_project_json(&report, &root, &roots()).unwrap();
+	assert_eq!(
+		json,
+		r#"{
+  "base": {
+    "head": null,
+    "kind": "working-tree"
+  },
+  "changes": [
+    {
+      "document": "docs/a.md",
+      "fields": {
+        "owners": {
+          "after": [
+            "app/legal"
+          ],
+          "before": null
+        },
+        "patterns": {
+          "after": [
+            "../lib/*.rs"
+          ],
+          "before": [
+            "/src/*.rs"
+          ]
+        },
+        "sources": {
+          "after": [
+            "../lib/b.rs"
+          ],
+          "before": [
+            "src/a.rs"
+          ]
+        }
+      },
+      "kind": "changed",
+      "remote": false,
+      "subject": "document"
+    }
+  ],
+  "context": "default",
+  "project": "app",
+  "revision": {
+    "head": null,
+    "kind": "working-tree"
+  },
+  "schema": 1
+}"#
+	);
+}
+
 /// The check report of `app`.
 #[test]
 fn the_check_report_is_pinned_relative_to_its_project() {

@@ -28,17 +28,18 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | File | Responsibility |
 |---|---|
 | `apply.rs` | Shared mutation plan preview, `--dry-run` / `--yes` / `--quiet` precedence, interactive confirmation (`ask`), `GitRepository::apply_checked`, and intent-to-add follow-up hints. |
-| `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), untracked-file notes, nested-project notices, and diagnostic deduplication. |
+| `changes.rs` | Loads the exact base commit and target independently. Rejects a change of project, labels failures by snapshot and renders each changed subject with its effective policy differences. |
+| `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), setup hints, untracked-file notes, nested-project notices, and diagnostic deduplication. Only the human report groups changes with unknown timing. |
 | `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
-| `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), and partial-failure reporting. |
+| `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), uncited inputs and partial-failure reporting. Only inputs whose project was searched enter the uncited list. |
 | `diff.rs` | Unified diff rendering via `similar`, shared diff inputs for `review` (`versions`), round-trip selector disambiguation (`command_selector`), and copy-pasteable `attest` command generation. |
-| `attest.rs` | Plans and applies `AttestRequest` (`--source`, `--expect`, `--reviewer`, `--reread`). |
+| `attest.rs` | Plans and applies `AttestRequest` (`--source`, `--expect`, `--reviewer`, `--reconfirm`, `--reread`). Preview and replay use the same `AttestMode`. The preview summarises unchanged files while both checks bind every selected file. |
 | `records.rs` | `seal` and `retire` commands (`SealRequest`, `RetireRequest`). |
 | `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), and schedule parsing. |
 | `untrack.rs` | Selective source/pattern removal (`UntrackRequest`). |
 | `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`exists_exactly`). |
 | `moved.rs` | What moving a document changes, as `rename` and `track --from` both preview it: the effective settings that change (`settings_preview`) and the rewritten sources and reviewed members (`source_changes`). |
-| `init.rs` | Adoption preview and candidate registration (`init`), with fresh discovery to recheck the approved plan before applying it. |
+| `init.rs` | Adoption preview and candidate registration (`init`), with fresh discovery to recheck the approved plan before applying it. Without roots, `Inventory::first_root_document` supplies an example for `track` outside the registration plan. |
 | `migrate.rs` | Schema validation and lockfile migration (`migrate`). |
 | `completions.rs` | Buffered shell completion generation via `clap_complete` (requires no repository). |
 
@@ -51,6 +52,8 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `session.rs` | Stateful review engine (`Session`): expectation-bound immediate writes, cascade re-evaluation (`reload`), checkpoint bookkeeping, bulk batch assembly, session undo (`Step`, `undo`, applying the core's restoring plan), and line-mode loop. |
 | `terminal.rs` | Line-mode `Interface` implementation built on `inquire`, respecting `--color` and mapping Ctrl-C / Esc / EOF to clean exit. |
 | `render.rs` | Line-mode document and diff formatting (`PREVIEW_LINES = 40`, `Paint::{Styled, Plain}`). |
+| `by_source.rs` | Groups queued source reports by repository path and both full object IDs. The same key identifies a displayed file, including an addition or removal. |
+| `screen/app/browser.rs` | Navigates those groups and shares rendered diff rows among open documents. Each document retains its own comparison and expectations. |
 | `changes.rs` | Shared diff row model (`Entry`, `Row`) and grapheme-cell-aware tab expansion (`TAB_STOP = 4`). |
 | `banner.rs`, `opening.rs`, `closing.rs` | Emblem banner, opening summary, and two-part closing summary (`Part::Known` followed by in-place `Remaining` update after final evaluation). |
 | `external.rs` | Editor (`VISUAL`, `EDITOR`, `core.editor`) and pager (`GIT_PAGER`, `PAGER`, `core.pager`) resolution and safe cross-platform command execution. |
@@ -77,7 +80,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
                                                                 │
                                      ┌──────────────────────────┴──────────────────────┐
                                      ▼ (read-only)                                     ▼ (mutation)
-                          check / diff / explain / impact                      apply::confirm_checked
+                     check / changes / diff / explain / impact                 apply::confirm_checked
                                                                                        │
                                                                       dry-run? ─► yes? ─► TTY confirm?
                                                                                        │
@@ -97,7 +100,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 
 ### Exit codes and output safety
 
-| Code | Constant | `check` | Mutation commands | `impact` / `explain` / `diff` / `review` |
+| Code | Constant | `check` | Mutation commands | `changes` / `impact` / `explain` / `diff` / `review` |
 |---|---|---|---|---|
 | `0` | `SUCCESS` | Below `--fail-on` | Applied, no-op, or `--dry-run` | Completed (or quit in `review`) |
 | `1` | `NOT_CONFIRMED` | `warn` outcome (at `--fail-on warn`) | Declined or non-TTY without `--yes` | Non-TTY in `review` |
@@ -142,6 +145,7 @@ The command checks that the plan was written and flushed before asking for confi
 
 - `State::load_with` evaluates the starting project and every nested project, returning both `State` and the `WorkingTreeSnapshot` used to produce it. Any fatal diagnostic across those projects stops `review` before entering the session.
 - `State::queue` calls `review::queue`, which orders pending documents by worst `Outcome` first, then topologically upstream-before-downstream within equal outcomes (refusing a cycle), and finally by path. Line mode queues due documents by default (`--all` includes pending non-due ones); full-screen displays all pending documents and labels non-due items `not due`.
+- With `--by-source`, `review::queue_by_source` changes the last tie-break. Each interface rebuilds the comparison groups from the eligible queue after evaluation. Line mode remembers printed previews and their omitted line counts. The screen remembers fully visible comparisons when the reviewer acts on the document. Neither cache can mark another document seen for a batch, narrow a selection or authorise a write.
 - Every review action (`y` or `r`) retains the declaration and its placement from the inventory it compared. Before planning the answer, the session checks that the declaration still matches, including previous reviews and rereads. It calls `mutate::attest` with `expectations: Some(compared.expectations)` and writes immediately through `GitRepository::apply_checked`. The validator checks the approved comparison per source, the planned write and any series completion. Batch writes also check the current eligibility of each approved item before it commits. An outdated answer refreshes the session. Undo checks that the written files still match the answer by bytes and the restore plan by canonical identity.
 
 > **Why `review` writes immediately and exits `0` on completion or quit.** Interactive review is a human workflow rather than a CI gate. Persisting each confirmed answer immediately ensures Ctrl-C, quitting, or a crash never loses completed reviews, while the in-session undo log provides safe local reversal.
@@ -151,6 +155,7 @@ The command checks that the plan was written and flushed before asking for confi
 
 ### Checkpoints, seen tracking, and reread protection
 
+- If a validated answer produces an empty write plan, both interfaces advance without counting a review or adding an undo step. A document waiting only on an upstream review can still receive a session checkpoint so the same question does not repeat.
 - **Checkpoints:** Line-mode skip (`n`) records `Checkpoint::Skipped(stamp)`, suppressing the document until a direct source changes. A whole-document review that remains pending (for example, while waiting on an upstream document) records `Checkpoint::reviewed`, pinned to the bound expectation OIDs—never freshly re-read OIDs—so a concurrent edit between write and reload still re-queues the document.
 - **Seen tracking:** `Seen` records the expectations, baselines, declaration and local document text behind the question. Background prefetching and sidebar wheel-scrolling do not mark documents seen. Partial reviews or edits to the text, sources or declaration invalidate seen status so bulk approval (`a`) accurately reports unseen counts.
 - **Document text:** The comparison supplies the same local bytes that the full screen can display. Review checks those bytes before staging and again before commit. Line mode can accept text changes with `--force`. The full screen asks for approval of the changed text while keeping the original answer and selection.

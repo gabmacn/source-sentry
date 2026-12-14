@@ -2,9 +2,39 @@
 
 use std::collections::BTreeSet;
 
-use super::{Claim, Directories, Unclaimed, is_source_sentry_file};
-use crate::config::ConfigSet;
+use super::{Claim, Directories, Inventory, Unclaimed, is_source_sentry_file};
+use crate::config::{ConfigSet, RootStatus};
 use crate::model::{DocumentId, RepoPath};
+
+impl Inventory {
+	/// The first eligible document in `paths` whose registration would
+	/// normally create a documentation root. These are suggestions for a
+	/// project without roots, never candidates for automatic registration.
+	/// The caller can offer paths outside the index separately. Only
+	/// `track` can validate a registration against the actual snapshot.
+	pub fn first_root_document<'a>(
+		&self,
+		configs: &ConfigSet,
+		paths: impl IntoIterator<Item = &'a RepoPath>,
+	) -> Option<&'a RepoPath> {
+		let mut directories = Directories::new(configs);
+		paths.into_iter().find(|path| {
+			!is_source_sentry_file(path)
+				&& configs.owns(path)
+				&& directories.of(path).eligibility(path).is_eligible()
+				&& path.parent().is_some_and(|parent| {
+					matches!(
+						configs.root_status(&parent),
+						RootStatus::DirectoryConfig | RootStatus::NotRoot
+					)
+				})
+				&& self.lockfile_for(path).is_none()
+				&& !self.claims.iter().any(|claim| {
+					matches!(&claim.document, DocumentId::Local(file) if file == *path)
+				})
+		})
+	}
+}
 
 /// Every tracked file that is unclaimed, sorted by path.
 ///

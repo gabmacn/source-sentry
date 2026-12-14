@@ -6,6 +6,119 @@ use crate::support::{AT, TestRepo, document};
 
 const CURRENT_LOCKFILE: &str = r#"{"schema":1,"documents":{},"retired":{}}"#;
 
+#[test]
+fn the_first_root_is_a_suggestion_until_the_user_tracks_a_document() {
+	let repo = TestRepo::init();
+	repo.write("docs/next.md", "# Next\n");
+	repo.commit_at(AT);
+	let check = repo.run(&["-C", "docs", "check"]);
+	check.expect_code(0);
+	assert!(
+		check.stdout.contains("`source-sentry -C docs init`"),
+		"{}",
+		check.stdout
+	);
+	assert_eq!(repo.run(&["check", "--quiet"]).stdout, "");
+	assert!(
+		!repo
+			.run(&["check", "--rev", "HEAD"])
+			.stdout
+			.contains(" init`")
+	);
+
+	for args in [
+		&["init"][..],
+		&["init", "--all", "--dry-run"],
+		&["init", "--all", "--yes"],
+	] {
+		let preview = repo.run(args);
+		preview.expect_code(0);
+		for expected in [
+			"Candidates (0)",
+			"`source-sentry track docs/guide.md`",
+			"make `docs` a root",
+			"`root: true`",
+		] {
+			assert!(preview.stdout.contains(expected), "{}", preview.stdout);
+		}
+	}
+	let refused = repo.run(&["init", "docs/guide.md", "--yes"]);
+	assert!(
+		refused.stderr.contains("`source-sentry init`"),
+		"{}",
+		refused.stderr
+	);
+	assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+	repo
+		.run(&["track", "docs/guide.md", "--yes"])
+		.expect_code(0);
+	let next = repo.run(&["init"]);
+	assert!(
+		next.stdout.contains("docs/next.md  in root docs"),
+		"{}",
+		next.stdout
+	);
+	assert!(!next.stdout.contains("source-sentry track"));
+}
+
+#[test]
+fn first_steps_respect_scope_eligibility_and_shell_quoting() {
+	let repo = TestRepo::init();
+	repo.write("README.md", "# Home\n");
+	repo.write(
+		"docs/source-sentry.yaml",
+		"documents:\n  ignore: [guide.md]\n",
+	);
+	repo.write("docs/a/source-sentry.yaml", "root: false\n");
+	repo.write("docs/a/private.md", "# Private\n");
+	repo.write("docs/b/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("docs/b/nested.md", "# Nested\n");
+	repo.write("docs/.source-sentry/internal.md", "# Internal\n");
+	repo.write("docs/my guide.md", "# Public\n");
+	let preview = repo.run(&["-C", "docs", "init"]);
+	preview.expect_code(0);
+	assert!(
+		preview
+			.stdout
+			.contains("`source-sentry -C docs track 'my guide.md'`"),
+		"{}",
+		preview.stdout
+	);
+}
+
+#[test]
+fn an_untracked_first_document_needs_git_add_before_track() {
+	let repo = TestRepo::init();
+	repo.git(&["rm", "--cached", "docs/guide.md"]);
+	let preview = repo.run(&["-C", "docs", "init"]);
+	preview.expect_code(0);
+	assert!(
+		preview
+			.stdout
+			.contains("git -C docs --literal-pathspecs add -- guide.md"),
+		"{}",
+		preview.stdout
+	);
+	assert!(
+		preview
+			.stdout
+			.contains("`source-sentry -C docs track guide.md`")
+	);
+	assert_eq!(repo.git(&["ls-files", "docs"]), "");
+}
+
+#[test]
+fn no_example_is_invented_when_the_only_directory_disables_roots() {
+	let repo = TestRepo::init();
+	repo.write("docs/source-sentry.yaml", "root: false\n");
+	let preview = repo.run(&["init"]);
+	preview.expect_code(0);
+	assert!(!preview.stdout.contains("track docs/guide.md"));
+	assert!(preview.stdout.contains("root: true"), "{}", preview.stdout);
+	assert_eq!(repo.run(&["init", "--quiet"]).stdout, "");
+}
+
 /// A repository whose `docs/` is a root with two untracked candidates.
 fn adoptable() -> TestRepo {
 	let repo = TestRepo::init();

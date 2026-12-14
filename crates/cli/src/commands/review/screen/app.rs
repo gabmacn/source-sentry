@@ -2,6 +2,7 @@
 //! touches the terminal, so scripted keys can drive a whole session.
 
 mod boxes;
+mod browser;
 mod input;
 mod picks;
 mod record;
@@ -15,6 +16,7 @@ use ratatui::layout::{Position, Rect};
 use source_sentry_core::model::{DocumentId, Outcome};
 
 pub(super) use self::boxes::{Kept, Listed, Mode, Open, Overlay, Past};
+use self::browser::Browser;
 pub(super) use self::picks::Picks;
 pub(super) use self::shown::Shown;
 use self::shown::reports;
@@ -292,6 +294,8 @@ pub(super) struct Drawing {
 	/// How far the open box's content scrolls at most, and how many of its
 	/// rows are in sight, when a box that scrolls inside itself was drawn.
 	pub(super) extent: Option<(usize, usize)>,
+	/// Whether the entire selected comparison fitted in the visible pane.
+	pub(super) complete: bool,
 }
 
 /// The mouse's pointer.
@@ -309,6 +313,8 @@ pub(super) struct App<'a> {
 	pub(super) session: Session<'a>,
 	/// The documents listed in the sidebar, and where the cursor is.
 	pub(super) sidebar: Sidebar,
+	/// Navigation and shared comparisons for `--by-source` only.
+	browser: Option<Browser>,
 	/// Which list the arrow keys and Tab move in, and what the pane shows.
 	view: View,
 	/// The document under the cursor, loaded.
@@ -352,6 +358,7 @@ impl<'a> App<'a> {
 				)
 			}),
 			session,
+			browser: args.by_source.then(Browser::default),
 			sidebar: Sidebar {
 				open: Vec::new(),
 				others: Vec::new(),
@@ -554,6 +561,9 @@ impl<'a> App<'a> {
 	/// beforehand.
 	fn rebuild(&mut self) -> Result<(), Failure> {
 		self.sidebar.open = self.session.pending()?;
+		if let Some(browser) = &mut self.browser {
+			browser.rebuild(&self.session.state, &self.sidebar.open);
+		}
 		let workspace = self.session.workspace;
 		let state = &self.session.state;
 		self.cache.retain(|id, shown| {
@@ -636,6 +646,7 @@ impl<'a> App<'a> {
 			self.withdraw();
 		}
 		self.shown = shown;
+		self.focus_change();
 		if let Some(failure) = self
 			.shown
 			.as_ref()
@@ -650,6 +661,7 @@ impl<'a> App<'a> {
 	/// ahead has not, and neither has one the wheel passed over in the
 	/// sidebar, until the reviewer acts while it is shown.
 	fn see_shown(&mut self) {
+		self.note_preview();
 		if let Some(shown) = &self.shown
 			&& let Some(compared) = shown.comparison()
 		{
@@ -679,6 +691,9 @@ impl<'a> App<'a> {
 	/// whether the layout fitted, where the panes wrap and how far the open
 	/// box scrolls. What was not drawn stays as it was last drawn.
 	pub(super) fn drew(&mut self, drawing: Drawing) {
+		if let Some(browser) = &mut self.browser {
+			browser.complete = drawing.complete;
+		}
 		self.layout.hits = drawing.hits;
 		self.layout.fits = drawing.fits;
 		if let Some(columns) = drawing.columns {

@@ -8,7 +8,7 @@ use source_sentry_core::claims::{
 };
 use source_sentry_core::config::{ConfigSet, LoadError};
 use source_sentry_core::evaluate::{
-	Evaluation, SubjectKind, check, unloadable,
+	DocumentState, Evaluation, SubjectKind, Timing, check, unloadable,
 };
 use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
 use source_sentry_core::policy::{ErrorKind, Threshold};
@@ -80,6 +80,17 @@ pub(super) fn run(
 			};
 			printer.print(&render(workspace, &evaluation, threshold, &outside));
 			if let Some(configs) = &configs {
+				if args.evaluation.rev.is_none()
+					&& evaluation.subjects.is_empty()
+					&& evaluation.diagnostics.is_empty()
+					&& configs.roots().is_empty()
+				{
+					printer.print(&format!(
+						"note  No tracked documents or documentation roots in this project. \
+						 Run `{} init` to see how to start tracking documents.",
+						workspace.command_prefix()
+					));
+				}
 				let nested: Vec<_> = configs
 					.projects()
 					.iter()
@@ -259,7 +270,13 @@ pub(super) fn render(
 		text.push('\n');
 	}
 	let upstreams = describe::Upstreams::new(evaluation);
+	let mut unknown = false;
 	for ((subject, outcome, own, reread), name) in listed.iter().zip(&names) {
+		// An unjudged document can have unknown clocks but no facts.
+		unknown |= subject.document().is_some_and(|doc| {
+			matches!(&doc.state, DocumentState::Live(live)
+				if live.sources.iter().any(|source| source.timing == Timing::Unknown))
+		});
 		let label = outcome.map_or_else(String::new, |outcome| {
 			format!("{}  ", output::outcome_label(outcome))
 		});
@@ -286,20 +303,16 @@ pub(super) fn render(
 		}
 	}
 
-	let rest: Vec<&Diagnostic> = evaluation
-		.diagnostics
-		.iter()
-		.zip(&shown)
-		.filter(|(_, shown)| !**shown)
-		.map(|(diagnostic, _)| diagnostic)
-		.collect();
-	if !rest.is_empty() {
-		text.push('\n');
-		for line in diagnostic_lines(workspace, rest) {
-			let _ = writeln!(text, "{line}");
-		}
+	if unknown {
+		let _ = writeln!(
+			text,
+			"\n{}  {}\n      `explain` lists every source and its versions.",
+			output::severity("note", false),
+			describe::UNKNOWN_TIMING
+		);
 	}
 
+	remaining_diagnostics(workspace, &mut text, evaluation, &shown);
 	if !outside.is_empty() {
 		text.push('\n');
 		text.push_str(&outside_note(workspace, outside));
@@ -308,6 +321,28 @@ pub(super) fn render(
 	text.push('\n');
 	text.push_str(&summary(evaluation, threshold));
 	text
+}
+
+/// Append diagnostics that did not appear under a document.
+fn remaining_diagnostics(
+	workspace: &Workspace,
+	text: &mut String,
+	evaluation: &Evaluation,
+	shown: &[bool],
+) {
+	let rest = evaluation
+		.diagnostics
+		.iter()
+		.zip(shown)
+		.filter(|(_, shown)| !**shown)
+		.map(|(diagnostic, _)| diagnostic);
+	let lines = diagnostic_lines(workspace, rest);
+	if !lines.is_empty() {
+		text.push('\n');
+		for line in lines {
+			let _ = writeln!(text, "{line}");
+		}
+	}
 }
 
 /// The most files the note on files outside the index names.

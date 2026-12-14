@@ -19,6 +19,26 @@ use crate::model::{
 };
 use crate::ports::{Canonical, Snapshot};
 
+/// Which selected files receive the review. Both modes check the entire
+/// selection, including unchanged files and pattern membership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttestMode {
+	/// Review the changes since each file's last attestation.
+	#[default]
+	Changes,
+	/// Confirm every selected source again, even at the same version.
+	Reconfirm,
+}
+
+impl AttestMode {
+	/// Whether this file takes the current review, including a removal
+	/// acknowledged through its pattern.
+	#[must_use]
+	pub fn reviews(self, entry: &AttestedEntry) -> bool {
+		self == Self::Reconfirm || entry.previous != entry.recorded
+	}
+}
+
 /// What to attest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttestRequest {
@@ -49,12 +69,13 @@ pub struct AttestSummary {
 	pub document: DocumentId,
 	/// Where its declaration is written.
 	pub declared_in: Location,
-	/// Each attested source, in declared order.
+	/// Each selected source, including unchanged ones, in declared order.
 	pub sources: Vec<AttestedSource>,
 	/// The expectations the attestation binds: every file of the selection
 	/// and every acknowledged removal, sorted by path.
 	pub expectations: Vec<Expectation>,
-	/// The review recorded on each attested source.
+	/// The review supplied for this operation. Unchanged files keep their
+	/// previous reviews unless explicitly reconfirmed.
 	pub review: Review,
 	/// Whether the document's own `reviewed` was updated.
 	pub reread: bool,
@@ -94,14 +115,17 @@ pub struct AttestedEntry {
 /// source refuses only when it is selected.
 const TOLERATED: &[DiagnosticKind] = &[DiagnosticKind::MissingSource];
 
-/// Plans an attestation.
+/// Plans a review of the changes since the previous attestation.
 ///
 /// For each selected path source, records its current canonical oid. For
 /// each selected pattern, replaces its members with the files it matches now
-/// and their oids, so additions are recorded and removals dropped. Every
-/// attested source, including a pattern with no remaining members, and each
-/// current member gets `Review::new(at, reviewer)`. Unselected sources keep
-/// their reviews. Only `reread` updates the document's own `reviewed`.
+/// and their oids, so additions are recorded and removals dropped. A new
+/// or changed file gets the new review. An unchanged file keeps its own,
+/// independently for each source that cites it. A pattern gets the new
+/// review if its membership or a member's oid changed, even when its last
+/// member left. To review unchanged sources too, use [`attest_with_mode`]
+/// with [`AttestMode::Reconfirm`]. Only `reread` updates the document's
+/// own `reviewed`.
 /// When the document is an entry of a `living` series, has no `completed`
 /// yet, and every source is attested at
 /// its current oid once this attestation is recorded, `completed` is set to
@@ -136,6 +160,21 @@ pub fn attest<S: Snapshot>(
 	snapshot: &S,
 	inventory: &Inventory,
 	request: &AttestRequest,
+) -> Result<Planned<AttestSummary>, MutateError> {
+	attest_with_mode(snapshot, inventory, request, AttestMode::Changes)
+}
+
+/// Plans an attestation with an explicit choice of which reviews to renew.
+/// Selection, expectations, completion and rereading work as in [`attest`].
+///
+/// # Errors
+///
+/// Refuses under the same conditions as [`attest`].
+pub fn attest_with_mode<S: Snapshot>(
+	snapshot: &S,
+	inventory: &Inventory,
+	request: &AttestRequest,
+	mode: AttestMode,
 ) -> Result<Planned<AttestSummary>, MutateError> {
 	let repo = Repo::new(snapshot, inventory)?;
 	let reviewer = checked_reviewer(request.reviewer.as_deref())?;
@@ -172,6 +211,7 @@ pub fn attest<S: Snapshot>(
 		claim,
 		&observed,
 		&review,
+		mode,
 		&mut declaration,
 	);
 	if request.reread {
@@ -188,7 +228,10 @@ pub fn attest<S: Snapshot>(
 	}
 
 	let mut edits = Edits::default();
-	edits.set(&repo, claim, Some(declaration))?;
+	// Even re-emitting the same frontmatter could change its formatting.
+	if declaration != claim.declaration {
+		edits.set(&repo, claim, Some(declaration))?;
+	}
 	let plan = edits.finish(&repo)?;
 	verify(&repo, &plan)?;
 	Ok(Planned {
@@ -254,6 +297,7 @@ fn record(
 	claim: &Claim,
 	observed: &Observed,
 	review: &Review,
+	mode: AttestMode,
 	declaration: &mut Declaration,
 ) -> Vec<AttestedSource> {
 	let document = match &claim.document {
@@ -274,35 +318,35 @@ fn record(
 						},
 						SourceDecl::Path(declared),
 					) => {
-						declared.attestation = Some(Attestation {
-							oid: current.clone(),
-							reviewed: review.clone(),
-						});
-						vec![AttestedEntry {
+						let entry = AttestedEntry {
 							path: path.clone(),
 							previous: attestation.as_ref().map(|old| old.oid.clone()),
 							recorded: Some(current.clone()),
-						}]
+						};
+						if mode.reviews(&entry) {
+							declared.attestation = Some(Attestation {
+								oid: current.clone(),
+								reviewed: review.clone(),
+							});
+						}
+						vec![entry]
 					}
 					(
 						SourceState::Pattern { matches, members },
 						SourceDecl::Pattern(declared),
 					) => {
-						declared.reviewed = Some(review.clone());
-						declared.members = matches
-							.iter()
-							.map(|(path, oid)| Member {
-								oid: oid.clone(),
-								path: member_spelling(
-									project,
-									document,
-									&declared.pattern,
-									path,
-								),
-								reviewed: review.clone(),
-							})
-							.collect();
-						pattern_entries(matches, members)
+						let entries = pattern_entries(matches, members);
+						// An already reviewed empty pattern can also be reconfirmed.
+						if mode == AttestMode::Reconfirm
+							|| entries.iter().any(|entry| mode.reviews(entry))
+						{
+							declared.reviewed = Some(review.clone());
+							declared.members =
+								current_members(&entries, members, review, mode, |path| {
+									member_spelling(project, document, &declared.pattern, path)
+								});
+						}
+						entries
 					}
 					// Discovery resolves each declared source as what it is
 					// declared as, so the kinds always agree.
@@ -313,6 +357,32 @@ fn record(
 				declared: source.declared.clone(),
 				pattern: matches!(source.state, SourceState::Pattern { .. }),
 				entries,
+			})
+		})
+		.collect()
+}
+
+/// Rebuilds a changed pattern from the same entries the preview describes.
+/// Reviews belong to this declaration, even when other sources overlap it.
+fn current_members(
+	entries: &[AttestedEntry],
+	members: &BTreeMap<RepoPath, Attestation>,
+	review: &Review,
+	mode: AttestMode,
+	spelling: impl Fn(&RepoPath) -> String,
+) -> Vec<Member> {
+	entries
+		.iter()
+		.filter_map(|entry| {
+			let oid = entry.recorded.as_ref()?;
+			let reviewed = members
+				.get(&entry.path)
+				.filter(|_| !mode.reviews(entry))
+				.map_or(review, |old| &old.reviewed);
+			Some(Member {
+				oid: oid.clone(),
+				path: spelling(&entry.path),
+				reviewed: reviewed.clone(),
 			})
 		})
 		.collect()

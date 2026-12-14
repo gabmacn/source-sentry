@@ -52,9 +52,20 @@ impl Interface for Terminal {
 		self.printer.print(&opening.text());
 	}
 
-	fn show(&mut self, workspace: &Workspace, view: &View) {
+	fn show(
+		&mut self,
+		workspace: &Workspace,
+		view: &View,
+		shared: Option<render::Shared<'_>>,
+	) {
 		self.asked = workspace.display_document(&view.compared.diff.document);
-		output::data(&render::document(workspace, view, Paint::Styled, width()));
+		output::data(&render::document(
+			workspace,
+			view,
+			Paint::Styled,
+			width(),
+			shared,
+		));
 	}
 
 	fn answer(&mut self) -> Result<Option<Answer>, Failure> {

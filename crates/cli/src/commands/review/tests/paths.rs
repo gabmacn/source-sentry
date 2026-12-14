@@ -79,6 +79,7 @@ fn check_paths(case: &Value) {
 		context: "default".to_owned(),
 		reviewer: Some("Test Reviewer".to_owned()),
 		plain: false,
+		by_source: false,
 		force: false,
 		all: false,
 	};

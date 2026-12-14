@@ -4,6 +4,7 @@
 
 mod apply;
 mod attest;
+mod changes;
 mod check;
 mod completions;
 mod diff;
@@ -68,6 +69,7 @@ pub(crate) fn run(cli: &Cli, printer: Printer) -> Result<u8, Failure> {
 	}
 	match &cli.command {
 		Command::Check(args) => check::run(&workspace, args, printer),
+		Command::Changes(args) => changes::run(&workspace, args, printer),
 		Command::Explain(args) => explain::run(&workspace, &origin, args, printer),
 		Command::Impact(args) => impact::run(&workspace, args, printer),
 		Command::Diff(args) => diff::run(&workspace, args, printer),

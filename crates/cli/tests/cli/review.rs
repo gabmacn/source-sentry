@@ -19,6 +19,14 @@ fn interactive_review_requires_terminal_input_and_output() {
 	assert!(run.stderr.contains("terminal input and output"));
 	assert!(run.stderr.contains("diff"));
 	assert!(run.stderr.contains("attest"));
+	for args in [
+		&["review", "--by-source"][..],
+		&["review", "--by-source", "--plain", "--all", "docs/guide.md"],
+	] {
+		let run = repo.run(args);
+		run.expect_code(1);
+		assert!(run.stderr.contains("terminal input and output"));
+	}
 	assert_eq!(repo.read("docs/source-sentry.lock"), before);
 	repo.run_in("..", &["review"]).expect_code(1);
 	let rejected = repo.run(&["review", "--yes"]);

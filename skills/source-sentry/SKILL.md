@@ -57,7 +57,7 @@ Paths typed on the command line start in the effective current directory;
 document's project root and `:/` for the repository root. Relative sources
 in declarations start beside the document. Sources can leave their project
 but never the repository. A tracked `.source-sentry/source-sentry.yaml`
-marks a project root; the repository root always counts. `check` and `init`
+marks a project root. The repository root always counts. `check`, `changes` and `init`
 cover only the starting project, document commands use the document's project,
 and `review` traverses nested projects. Check each affected project with
 `source-sentry -C <project> check`; an enclosing check excludes it.
@@ -251,6 +251,12 @@ exits 3.
 
 ## Reading results as data
 
+- `source-sentry changes --base main --format json` compares the effective
+  documentation policy at `main` with the tracked working tree. Use `--rev`
+  for a committed target and `--context` for the intended deployment.
+  `changes` lists subjects with differing `before` and `after` values under
+  `fields`. An outcome such as `stale` describes what that fact would mean.
+  Run `check` separately to find out whether the fact holds.
 - `source-sentry check --format json` prints one object. `subjects` lists
   what was judged, each with its `facts`, its `outcome` and, for documents,
   its `sources` and next `deadline`. `diagnostics` lists every problem with

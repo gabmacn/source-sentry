@@ -9,6 +9,7 @@
 //! them exactly as the answer left them, and refuses otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use jiff::Timestamp;
@@ -41,6 +42,8 @@ use source_sentry_core::review::{
 
 /// What an attempt to record a review did.
 pub(super) enum Written {
+	/// The comparison still matched, but there was no review to write.
+	Unchanged,
 	/// The review was written; `true` when it recorded a reread.
 	Recorded {
 		reread: bool,
@@ -144,7 +147,7 @@ impl BatchProblems {
 
 /// The result of attempting one answer in a line-mode batch.
 enum LineBatchItem {
-	Recorded,
+	Finished,
 	Skipped,
 	Failed(Failure),
 }
@@ -279,6 +282,8 @@ pub(super) struct Session<'a> {
 	pub(super) selected: BTreeSet<DocumentId>,
 	/// Whether the line mode also asks about documents that are not due yet.
 	all: bool,
+	/// Whether the reviewer is following changes across documents.
+	pub(super) by_source: bool,
 	/// Whether line mode may record an answer after the local text changes.
 	force: bool,
 	/// The reviewer, resolved as for `attest` when the session begins.
@@ -340,6 +345,7 @@ impl<'a> Session<'a> {
 			context: args.context.clone(),
 			selected,
 			all: args.all,
+			by_source: args.by_source,
 			force: args.force,
 			reviewer: super::super::person(workspace, args.reviewer.as_deref())?,
 			state,
@@ -435,7 +441,9 @@ impl<'a> Session<'a> {
 	/// The remaining eligible queue in the current evaluation: the due
 	/// documents, and with `--all` those not due yet.
 	fn queue(&self) -> Result<Vec<DocumentId>, Failure> {
-		self.state.queue(&self.selected, &self.answered, self.all)
+		self
+			.state
+			.queue(&self.selected, &self.answered, self.all, self.by_source)
 	}
 
 	/// Every eligible document that needs review, due or not, in queue
@@ -450,7 +458,9 @@ impl<'a> Session<'a> {
 			.filter(|(_, answer)| matches!(answer, Checkpoint::Reviewed(_)))
 			.map(|(id, answer)| (id.clone(), answer.clone()))
 			.collect();
-		self.state.queue(&self.selected, &reviewed, true)
+		self
+			.state
+			.queue(&self.selected, &reviewed, true, self.by_source)
 	}
 
 	/// Whether `id` is due, or waits on an upstream document that is.
@@ -621,8 +631,8 @@ impl<'a> Session<'a> {
 	}
 
 	/// Writes one approved comparison. A refused answer needs
-	/// [`Self::refresh_refused_answer`]; a written review needs [`Self::settle`],
-	/// so a caller can report the write first.
+	/// [`Self::refresh_refused_answer`]. An accepted answer needs [`Self::settle`]
+	/// even when it made no changes, to avoid repeating the question.
 	pub(super) fn write(
 		&mut self,
 		id: &DocumentId,
@@ -657,7 +667,11 @@ impl<'a> Session<'a> {
 		};
 		let (restore, document_changed) =
 			match self.apply_answer(id, comparison, &request, eligibility) {
-				Ok(applied) => applied,
+				Ok(Some(applied)) => applied,
+				Ok(None) => {
+					self.finished += 1;
+					return Ok(Written::Unchanged);
+				}
 				Err(AnswerCheck::Changed(message)) => {
 					return Ok(Written::Changed(message));
 				}
@@ -698,13 +712,14 @@ impl<'a> Session<'a> {
 	/// Retries once if a forced on-file answer needs a plan that preserves a
 	/// concurrent text edit. The second attempt binds the same attestation
 	/// decision and captures undo for the bytes it will actually replace.
+	/// An empty plan still has to pass the checks, but has nothing to undo.
 	fn apply_answer(
 		&self,
 		id: &DocumentId,
 		comparison: &Comparison,
 		request: &AttestRequest,
 		eligibility: Eligibility,
-	) -> Result<(Restore, bool), AnswerCheck> {
+	) -> Result<Option<(Restore, bool)>, AnswerCheck> {
 		let mut original_summary = None;
 		loop {
 			let snapshot = self
@@ -733,11 +748,12 @@ impl<'a> Session<'a> {
 					AnswerCheck::Failed(Failure::backend_in(self.workspace, &error))
 				})?;
 			match self.commit_answer(id, comparison, request, &planned, eligibility) {
+				Ok(_) if planned.plan.writes.is_empty() => return Ok(None),
 				Ok(changed) => {
-					return Ok((
+					return Ok(Some((
 						restore,
 						text_changed || changed || original_summary.is_some(),
-					));
+					)));
 				}
 				Err(AnswerCheck::RestageDocument) if original_summary.is_none() => {
 					original_summary = Some(planned.summary);
@@ -1176,6 +1192,16 @@ impl<'a> Session<'a> {
 		ui: &mut impl Interface,
 	) -> Result<bool, Failure> {
 		match self.write(id, compared, reread, Eligibility::Single)? {
+			Written::Unchanged => {
+				self.settle(
+					id,
+					&compared.diff,
+					&Selection::All,
+					Eligibility::Single,
+				)?;
+				ui.message(&self.unchanged_notice(id));
+				Ok(true)
+			}
 			Written::DocumentChanged(_) => {
 				ui.message(&self.document_changed_notice(id));
 				self.refresh_refused_answer(id)?;
@@ -1225,6 +1251,25 @@ impl<'a> Session<'a> {
 			));
 		}
 		ui.message(&self.recorded_notice(&compared.diff, reread));
+	}
+
+	/// A pending document can be waiting solely on an upstream review.
+	pub(super) fn unchanged_notice(&self, id: &DocumentId) -> String {
+		let name = id.display(self.workspace);
+		let mut notice = format!("No new review to record for {name}.");
+		if let Some(document) = self.state.documents.get(id)
+			&& !document.stamp.upstreams.is_empty()
+		{
+			let upstreams = document
+				.stamp
+				.upstreams
+				.iter()
+				.map(|path| self.workspace.display_path(path))
+				.collect::<Vec<_>>()
+				.join(", ");
+			let _ = write!(notice, " Waiting for review of {upstreams}.");
+		}
+		notice
 	}
 
 	/// The sentence that reports a written review.
@@ -1333,7 +1378,7 @@ impl<'a> Session<'a> {
 			let before = self.recorded.len();
 			let name = id.display(self.workspace);
 			match self.record_line_item(id, compared, *reread, include_later, ui) {
-				Ok(LineBatchItem::Recorded) => {}
+				Ok(LineBatchItem::Finished) => {}
 				Ok(LineBatchItem::Skipped) => not_attempted.push(id),
 				Ok(LineBatchItem::Failed(failure)) => {
 					if failure.code == exit::SUCCESS && retry.is_none() {
@@ -1386,13 +1431,18 @@ impl<'a> Session<'a> {
 		}
 		let eligibility = Eligibility::LineBatch { include_later };
 		let detail = match self.write(id, compared, reread, eligibility)? {
+			Written::Unchanged => {
+				self.settle(id, &compared.diff, &Selection::All, eligibility)?;
+				ui.message(&self.unchanged_notice(id));
+				return Ok(LineBatchItem::Finished);
+			}
 			Written::Recorded {
 				reread,
 				document_changed,
 			} => {
 				self.announce_recorded(id, compared, reread, document_changed, ui);
 				self.settle(id, &compared.diff, &Selection::All, eligibility)?;
-				return Ok(LineBatchItem::Recorded);
+				return Ok(LineBatchItem::Finished);
 			}
 			Written::BatchFailed(failure) => {
 				return Ok(LineBatchItem::Failed(failure));
@@ -1567,6 +1617,7 @@ pub(super) fn run(
 		ui.message(&format!("Project {} does not declare context `{}`; ordering its documents by its own `default`.", workspace.display_path(project), args.context));
 	}
 	let mut retry = None;
+	let mut previews = BTreeMap::new();
 	'session: loop {
 		let mut queue = session.queue()?;
 		if queue.is_empty() {
@@ -1591,7 +1642,13 @@ pub(super) fn run(
 			rereads: session.state.documents[&id].reread.is_due(),
 		};
 		session.see(&id, &view.compared);
-		ui.show(workspace, &view);
+		let shared = session.by_source.then(|| super::render::Shared {
+			groups: super::by_source::groups(&session.state, &queue),
+			queue: &queue,
+			current: &id,
+			previews: &mut previews,
+		});
+		ui.show(workspace, &view, shared);
 		loop {
 			match ui.answer()? {
 				None | Some(Answer::Quit) => break 'session,

@@ -213,6 +213,11 @@ impl App<'_> {
 		match (self.focus(), key) {
 			(_, Key::Interrupt | Key::Char('q' | 'Q')) => return Ok(Flow::Quit),
 			(_, Key::Char('?')) => self.open_box(Overlay::Keys),
+			(_, Key::Char(key @ ('[' | ']' | 'n' | 'N')))
+				if self.browser.is_some() =>
+			{
+				self.browse(key);
+			}
 			// Escape first lets go of what was picked.
 			(_, Key::Escape) if picking || !self.picks.sources.is_empty() => {
 				self.picks.documents.clear();

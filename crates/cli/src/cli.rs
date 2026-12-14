@@ -121,6 +121,10 @@ pub(crate) enum Command {
 	/// gate's code.
 	#[command(after_long_help = CHECK_EXIT_CODES)]
 	Check(CheckArgs),
+	/// Compare effective documentation policy with a base commit. Show
+	/// changed obligations and rule outcomes even for passing documents.
+	#[command(after_long_help = CHANGES_EXIT_CODES)]
+	Changes(ChangesArgs),
 	/// Explain one document, file or series in full: its settings and their
 	/// origins, its facts, the rules that matched, the timing evidence and its
 	/// next deadline, and the documents that cite it. A file that documents
@@ -133,7 +137,7 @@ pub(crate) enum Command {
 	/// Show each source's changes since its attestation, and the `attest`
 	/// command that binds exactly what was shown.
 	Diff(DiffArgs),
-	/// Record that a document was reviewed against its sources.
+	/// Record a review of changes to a document's sources.
 	#[command(after_long_help = MUTATION_EXIT_CODES)]
 	Attest(AttestArgs),
 	/// Review pending documents on a terminal: on the full screen where it
@@ -160,8 +164,9 @@ pub(crate) enum Command {
 	/// and completion. The new path must be tracked, including intent-to-add.
 	#[command(after_long_help = MUTATION_EXIT_CODES)]
 	Rename(RenameArgs),
-	/// Preview adoption: roots, claims and candidates. With paths or `--all`,
-	/// register candidates as unattested.
+	/// Preview roots, tracked documents and candidates. Without a root,
+	/// suggest how to start one. With paths or `--all`, register candidates
+	/// within existing roots as unattested.
 	#[command(after_long_help = MUTATION_EXIT_CODES)]
 	Init(InitArgs),
 	/// Migrate lockfiles to the current schema.
@@ -205,6 +210,13 @@ Exit codes:
   2   A failure
   3   A configuration or integrity error
   4   An operational error: the evaluation could not complete
+  64  Invalid command-line usage";
+
+/// A policy comparison is informational.
+const CHANGES_EXIT_CODES: &str = "Exit codes:
+  0   Compared successfully, with or without differences
+  3   Invalid configuration, declarations or project selection
+  4   A revision, repository or output could not be read or written
   64  Invalid command-line usage";
 
 /// The exit codes of `impact`, which is not a gate.
@@ -294,6 +306,23 @@ pub(crate) enum Format {
 	Json,
 }
 
+/// `changes`.
+#[derive(Debug, Args)]
+pub(crate) struct ChangesArgs {
+	/// Compare against this exact commit, branch or tag.
+	#[arg(long, value_name = "REVISION")]
+	pub(crate) base: String,
+	/// Compare the base to this commit instead of the tracked working tree.
+	#[arg(long, value_name = "REVISION")]
+	pub(crate) rev: Option<String>,
+	/// Apply the same context to both snapshots.
+	#[arg(long, value_name = "NAME", default_value = "default")]
+	pub(crate) context: String,
+	/// The output format.
+	#[arg(long, value_enum, default_value_t = Format::Human, value_name = "FORMAT")]
+	pub(crate) format: Format,
+}
+
 /// `explain`.
 #[derive(Debug, Args)]
 pub(crate) struct ExplainArgs {
@@ -308,6 +337,28 @@ pub(crate) struct ExplainArgs {
 /// `impact`.
 #[derive(Debug, Args)]
 pub(crate) struct ImpactArgs {
+	#[command(flatten)]
+	pub(crate) files: ImpactFiles,
+	/// List every uncited input from Git or standard input in human
+	/// output. By default, show up to ten. JSON always includes all inputs.
+	#[arg(long)]
+	pub(crate) uncited: bool,
+	/// Read the declarations of a committed snapshot instead of the working
+	/// tree.
+	#[arg(
+		long,
+		value_name = "REVISION",
+		conflicts_with_all = ["changed", "staged"]
+	)]
+	pub(crate) rev: Option<String>,
+	/// The output format.
+	#[arg(long, value_enum, default_value_t = Format::Human, value_name = "FORMAT")]
+	pub(crate) format: Format,
+}
+
+/// File inputs to `impact`, combined into one query.
+#[derive(Debug, Args)]
+pub(crate) struct ImpactFiles {
 	/// Files, relative to the current directory. `-` reads paths from
 	/// standard input instead, one per line and relative to the repository
 	/// root, as git prints them.
@@ -325,17 +376,6 @@ pub(crate) struct ImpactArgs {
 	/// -z` writes them.
 	#[arg(short = 'z')]
 	pub(crate) nul: bool,
-	/// Read the declarations of a committed snapshot instead of the working
-	/// tree.
-	#[arg(
-		long,
-		value_name = "REVISION",
-		conflicts_with_all = ["changed", "staged"]
-	)]
-	pub(crate) rev: Option<String>,
-	/// The output format.
-	#[arg(long, value_enum, default_value_t = Format::Human, value_name = "FORMAT")]
-	pub(crate) format: Format,
 }
 
 /// `diff`.
@@ -357,6 +397,10 @@ pub(crate) struct DiffArgs {
 
 /// The arguments of `review`.
 #[derive(Debug, Args)]
+#[expect(
+	clippy::struct_excessive_bools,
+	reason = "clap parses four composable switches, including --force with --plain"
+)]
 pub(crate) struct ReviewArgs {
 	/// Limit the session to these documents, relative to the current directory,
 	/// or remote identities. By default, every document needing review.
@@ -372,6 +416,10 @@ pub(crate) struct ReviewArgs {
 	/// Ask one question after another instead of taking over the screen.
 	#[arg(long)]
 	pub(crate) plain: bool,
+	/// Share identical source comparisons across pending documents.
+	/// Each document still takes its own answer.
+	#[arg(long)]
+	pub(crate) by_source: bool,
 	/// In line mode, allow answers to be recorded after the document text changes.
 	#[arg(long, requires = "plain")]
 	pub(crate) force: bool,
@@ -398,6 +446,10 @@ pub(crate) struct AttestArgs {
 	/// exactly; otherwise the current state is recorded.
 	#[arg(long = "expect", value_name = "PATH@STATE", value_parser = parse_expectation)]
 	pub(crate) expectations: Vec<ExpectationArg>,
+	/// Record a fresh review of every selected source, including unchanged
+	/// files. By default, unchanged files keep their reviewer and time.
+	#[arg(long)]
+	pub(crate) reconfirm: bool,
 	/// Who reviewed. By default, `source-sentry.reviewer` in git's
 	/// configuration, or else git's `user.name`.
 	#[arg(long, value_name = "NAME")]
@@ -564,7 +616,7 @@ pub(crate) struct InitArgs {
 	/// Without paths or `--all`, `init` only previews.
 	#[arg(value_name = "PATH", conflicts_with = "all")]
 	pub(crate) paths: Vec<PathBuf>,
-	/// Register every candidate.
+	/// Register every candidate within existing documentation roots.
 	#[arg(long)]
 	pub(crate) all: bool,
 	/// A class to assign to every registered document.

@@ -13,6 +13,8 @@
 #[cfg(test)]
 mod attest;
 #[cfg(test)]
+mod changes;
+#[cfg(test)]
 mod check;
 #[cfg(test)]
 mod diff;

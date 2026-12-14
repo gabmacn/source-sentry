@@ -6,6 +6,7 @@ use source_sentry_core::claims::Claim;
 use source_sentry_core::evaluate::SourceState as State;
 use source_sentry_core::model::{ObjectId, Outcome, RepoPath};
 
+use super::super::super::by_source::Change;
 use super::super::super::changes::{self, Entry};
 use super::super::super::session::{
 	ComparedDeclaration, Comparison, DocumentText, document_text,
@@ -14,6 +15,7 @@ use super::super::super::state::{
 	Document, Key as Id, Named as _, Stamp, State as Evaluated,
 };
 use super::App;
+use super::browser::Browser;
 use crate::workspace::Workspace;
 
 /// The document on display.
@@ -93,7 +95,9 @@ pub(in super::super) struct Compared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct File {
 	/// The file and its changes.
-	pub(in super::super) entry: Entry,
+	pub(in super::super) entry: Rc<Entry>,
+	/// Its full identity when following changes across documents.
+	pub(super) change: Option<Change>,
 	/// The place of its source among those the document declares. The files
 	/// of a pattern share one source.
 	pub(in super::super) owner: usize,
@@ -102,14 +106,25 @@ pub(in super::super) struct File {
 impl Compared {
 	/// The changed files of `diff`, with how many files it holds and when a
 	/// source was last reviewed.
-	fn of(workspace: &Workspace, comparison: Comparison) -> Self {
+	fn of(
+		workspace: &Workspace,
+		comparison: Comparison,
+		mut browser: Option<&mut Browser>,
+	) -> Self {
 		let mut files = Vec::new();
 		let mut total = 0;
 		for (owner, source) in comparison.diff.sources.iter().enumerate() {
 			total += source.entries.len();
 			for entry in source.entries.iter().filter(|entry| entry.is_changed()) {
+				let (entry, change) = if let Some(browser) = &mut browser {
+					let change = Change::of(entry);
+					(browser.entry(workspace, &change, entry), Some(change))
+				} else {
+					(Rc::new(changes::entry(workspace, entry)), None)
+				};
 				files.push(File {
-					entry: changes::entry(workspace, entry),
+					entry,
+					change,
 					owner,
 				});
 			}
@@ -308,7 +323,7 @@ impl App<'_> {
 	}
 
 	/// Loads a document: its comparison, its changed files and its text.
-	pub(super) fn read(&self, id: &Id) -> Shown {
+	pub(super) fn read(&mut self, id: &Id) -> Shown {
 		let workspace = self.workspace();
 		let compared = self
 			.session
@@ -351,7 +366,7 @@ impl App<'_> {
 		shown.reading = match compared {
 			Ok(diff) => Reading::Compared {
 				live,
-				compared: Compared::of(workspace, diff),
+				compared: Compared::of(workspace, diff, self.browser.as_mut()),
 			},
 			Err(failure) => Reading::Failed {
 				live,

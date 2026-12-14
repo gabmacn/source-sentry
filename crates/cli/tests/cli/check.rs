@@ -725,6 +725,55 @@ fn unknown_timing_never_calls_a_future_deadline_missed() {
 	);
 }
 
+/// Each document keeps its own count and dated change. The shared
+/// explanation appears once, and both detailed reports retain all paths.
+#[test]
+fn repeated_unknown_clocks_share_one_first_parent_explanation() {
+	let repo = TestRepo::init();
+	repo.guide_with_unknown_timing();
+	let mut lock: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	let guide = &mut lock["documents"]["docs/guide.md"];
+	for path in ["src/c.rs", "src/d.rs"] {
+		repo.write(path, "fn example() {}\n");
+		let mut source = guide["sources"][1].clone();
+		source["path"] = json!(format!("/{path}"));
+		guide["sources"].as_array_mut().unwrap().push(source);
+	}
+	let copy = guide.clone();
+	lock["documents"]["docs/other.md"] = copy;
+	repo.write("docs/other.md", "# Other\n");
+	repo.write("source-sentry.lock", &lock.to_string());
+	repo.commit_at("2026-11-16T10:00:00Z");
+	let at = "2026-11-16T12:00:00Z";
+	let check = repo.run(&["check", "--at", at]);
+	check.expect_code(1);
+	let text = check.stdout;
+	assert_eq!(text.matches("first-parent history").count(), 1, "{text}");
+	assert_eq!(text.matches("src/a.rs changed in").count(), 2, "{text}");
+	assert_eq!(
+		text
+			.matches(
+				"3 changed sources with unknown timing: src/b.rs, src/c.rs and 1 more"
+			)
+			.count(),
+		2,
+		"{text}"
+	);
+	let detail = repo.run(&["explain", "docs/guide.md", "--at", at]);
+	detail.expect_code(0);
+	assert_eq!(detail.stdout.matches("first-parent history").count(), 1);
+	assert!(detail.stdout.contains("src/d.rs  drifted"));
+	let report = repo.run(&["check", "--at", at, "--format", "json"]);
+	report.expect_code(1);
+	let json = report.json();
+	for page in ["docs/guide.md", "docs/other.md"] {
+		let sources = &document(&json, page)["sources"];
+		assert_eq!(sources[3]["path"], "src/d.rs");
+		assert_eq!(sources[3]["clock"], "unknown");
+	}
+}
+
 #[test]
 fn downstream_details_name_unknown_timing_through_direct_and_transitive_citations()
  {

@@ -8,7 +8,7 @@ For the user-facing rules on clocks, schedules, reread schedules, and series win
 
 | File | Responsibility |
 |---|---|
-| `crates/core/src/evaluate/mod.rs` | Public facade exporting `cadence`, `clock`, `schedule`, `settings`, and `run`'s entrypoints (`check`, `context_errors`, `unloadable`). |
+| `crates/core/src/evaluate/mod.rs` | Public facade exporting `cadence`, `changes`, `clock`, `schedule`, `settings`, and `run`'s entrypoints (`check`, `context_errors`, `unloadable`). |
 | `crates/core/src/evaluate/settings.rs` | Merges a document's `Declaration` over `DocumentDefaults` into `EffectiveSettings` with per-field `SettingOrigin` attribution. |
 | `crates/core/src/evaluate/schedule.rs` | `EffectiveSchedule`, `Deadline`, `DeadlineKind` (`Change`, `Reread`), `deadline`, and `reread_deadline`, re-exporting `ScheduleError`, `written_rules`, `invalid_rules`, and `add_days` from `crate::schedule`. |
 | `crates/core/src/evaluate/schedule/recurrence.rs` | Re-exports `Recurrence` and `HORIZON_DAYS` from `crates/core/src/schedule/recurrence.rs` for the evaluation's schedule module. |
@@ -18,6 +18,7 @@ For the user-facing rules on clocks, schedules, reread schedules, and series win
 | `crates/core/src/evaluate/cadence.rs` | Pure series cadence evaluator: overlapping `(d_{k-1}, d_k + grace]` windows, greedy earliest-window completion credits, and `overdue` vs. `missed` classification. |
 | `crates/core/src/evaluate/clock.rs` | First-parent walk engine (`trailing_runs`), suffix-minimum timestamp dating, 24-hour `FUTURE_TOLERANCE`, `BlobLookup` path deduplication, `drift` / `drift_sources`, and `introduced_at`. |
 | `crates/core/src/evaluate/run.rs` | Single-project pipeline (`check_within`), `Coverage` (`Project` vs. `Cited`), `unloadable`, `judge_all`, `mark_awaiting_seal`, and unclaimed subject construction. |
+| `crates/core/src/evaluate/run/changes.rs` | `Policy::resolve` uses `Scopes`, `series::roles` and `judge` to resolve obligations without clocks or source hashes. `Policy::changes_from` compares canonical subjects, effective settings and conditional outcomes. |
 | `crates/core/src/evaluate/run/projects.rs` | Public `evaluate::check`: transitive cross-project citation discovery, narrowed foreign evaluation, combined dependency graph, cross-project propagation, and final target judgment. |
 | `crates/core/src/evaluate/run/model.rs` | Owned evaluation outputs (`Evaluation`, `Subject`, `DocumentSubject`, `LiveDocument`, `RereadClock`, `SourceReport`, `Timing`, `RecordCheck`, `SeriesSubject`, `earliest`). |
 | `crates/core/src/evaluate/run/scopes.rs` | Context selection and validation (including unimported preset contexts), IANA time zone validation, and per-evaluation `Scopes` + shared `Recurrence` cache. |

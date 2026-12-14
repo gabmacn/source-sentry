@@ -84,7 +84,11 @@ fn queue(app: &App, pen: &mut Pen, area: Rect) -> u16 {
 	pen.text(
 		area.x + 1,
 		y,
-		"NEEDS REVIEW",
+		if app.session.by_source {
+			"BY SOURCE"
+		} else {
+			"NEEDS REVIEW"
+		},
 		dim().add_modifier(Modifier::BOLD),
 		u16::MAX,
 	);
@@ -119,6 +123,9 @@ fn queue(app: &App, pen: &mut Pen, area: Rect) -> u16 {
 		}
 		if app.picks.documents.contains(id) {
 			picked_bar(pen, area.x, y, 2);
+		}
+		if app.related().contains(&index) {
+			pen.text(area.x + 5, y, "•", mark.unwrap_or_else(text), 1);
 		}
 		let strong = |plain: Style| {
 			mark.map_or(plain, |style| style.add_modifier(Modifier::BOLD))

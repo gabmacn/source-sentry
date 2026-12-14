@@ -7,6 +7,7 @@ use jiff::Timestamp;
 
 use super::super::{
 	Document, Key, NotJudged, Reread, close, is_due, is_pending, live, queue,
+	queue_by_source,
 };
 use crate::claims::{Inventory, discover};
 use crate::config::ConfigSet;
@@ -205,6 +206,32 @@ fn the_queue_puts_each_upstream_document_before_its_dependants() {
 	assert_eq!(queued.len(), 4, "{queued:?}");
 	assert!(at("docs/a.md") < at("docs/b.md"), "{queued:?}");
 	assert!(at("docs/b.md") < at("docs/c.md"), "{queued:?}");
+}
+
+/// A and D cite the same change. B still has to precede C even when
+/// the file C compares would come first.
+#[test]
+fn source_order_keeps_dependencies_and_includes_upstream_only_reviews() {
+	let mut documents = documents(&setup());
+	close(&mut documents);
+	let by_source = |docs: &BTreeMap<Key, Document>| {
+		queue_by_source(docs, &BTreeSet::new(), &BTreeMap::new(), false).unwrap()
+	};
+	assert_eq!(
+		by_source(&documents),
+		["docs/a.md", "docs/d.md", "docs/b.md", "docs/c.md"].map(key)
+	);
+	let mut earlier = documents[&key("docs/a.md")].reports[0].clone();
+	earlier.path = path("a.rs");
+	documents
+		.get_mut(&key("docs/c.md"))
+		.unwrap()
+		.reports
+		.push(earlier);
+	assert_eq!(
+		by_source(&documents),
+		["docs/a.md", "docs/d.md", "docs/b.md", "docs/c.md"].map(key)
+	);
 }
 
 /// A live document without an outcome cannot be queued: the first one, in

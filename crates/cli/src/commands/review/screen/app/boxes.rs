@@ -496,11 +496,12 @@ impl App<'_> {
 				None,
 				"It was never reviewed: its latest commits.".to_owned(),
 			),
-			(_, Some(_)) => (
+			(Some(Timing::Unknown), Some(_)) => (
 				None,
-				"Its reviewed version is not in the history: its latest commits."
+				"Its reviewed version is missing from first-parent history. Showing latest commits."
 					.to_owned(),
 			),
+			(_, Some(_)) => (None, "Showing latest commits.".to_owned()),
 		};
 		let repository = &self.workspace().repository;
 		let listed = if matches!(timing, Some(Timing::NotStarted(_))) {

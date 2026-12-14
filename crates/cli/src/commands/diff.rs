@@ -289,6 +289,19 @@ fn render(
 			"\nThis document declares no sources, so reviewing it means rereading \
 			 it.\n",
 		);
+	} else if changed == 0
+		&& compared
+			.sources
+			.iter()
+			.all(|source| !source.entries.is_empty() || source.reviewed.is_some())
+	{
+		let _ = write!(
+			text,
+			"\nNo source reviews need updating. Append `--reread` if you reread \
+			 the whole document or `--reconfirm` if you checked every selected \
+			 source again.\n  {line}"
+		);
+		return text;
 	}
 	let _ = write!(
 		text,

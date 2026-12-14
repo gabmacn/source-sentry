@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 
 use source_sentry_core::model::{DocumentId, RepoPath};
-use source_sentry_core::mutate::{AttestRequest, Selection, attest};
+use source_sentry_core::mutate::{
+	AttestMode, AttestRequest, Selection, attest,
+};
 use source_sentry_core::ports::{Canonical, Snapshot};
 
 use super::apply_approved;
@@ -91,9 +93,14 @@ fn an_approved_plan_refuses_changed_oids_and_membership() {
 			"remove" => git(&["update-index", "--force-remove", "a.rs"]),
 			_ => panic!("unknown fixture change"),
 		}
-		let error =
-			apply_approved(&workspace, &inventory.project, &request, &planned)
-				.unwrap_err();
+		let error = apply_approved(
+			&workspace,
+			&inventory.project,
+			&request,
+			AttestMode::Changes,
+			&planned,
+		)
+		.unwrap_err();
 		assert_eq!(error.code, exit::REFUSED);
 		assert!(error.message.contains("fresh preview"), "{}", error.message);
 		assert_eq!(fs::read_to_string(&lockfile).unwrap(), declaration);
@@ -104,7 +111,14 @@ fn an_approved_plan_refuses_changed_oids_and_membership() {
 			"remove" => git(&["add", "a.rs"]),
 			_ => panic!("unknown fixture change"),
 		}
-		apply_approved(&workspace, &inventory.project, &request, &planned).unwrap();
+		apply_approved(
+			&workspace,
+			&inventory.project,
+			&request,
+			AttestMode::Changes,
+			&planned,
+		)
+		.unwrap();
 		assert_ne!(fs::read_to_string(&lockfile).unwrap(), declaration);
 	}
 }

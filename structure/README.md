@@ -155,17 +155,17 @@ declarations can only advance an obligation's deadline; they grant no credit.
 Project-rooted provenance also resolves in an exported project's history.
 
 Each pattern source may carry **`reviewed`**, with `at` and `by`, as well as
-its members' reviews. Attesting a pattern writes the same review on the
-pattern and all current members, and drops removed members. Sources are
-selected as whole paths or patterns; individual pattern members cannot be
-selected. Attesting a path that also matches a pattern leaves that pattern
-and its members unchanged. Unselected sources keep their reviews.
+its members' reviews. A file joining, leaving or changing updates the
+pattern's review. Departed members are removed. Only new and changed files
+receive a new reviewer and time. A pattern therefore keeps evidence of a
+review even after its final member leaves. This review alone says nothing
+about a whole-document reread or the contents of a future match.
 
-The pattern's review remains when its last member is removed. It records
-review evidence without recording a whole-document reread, and does not
-attest a new member or replace any member's oid and review. Older lockfiles
-may omit it, including on patterns with reviewed members; those member
-reviews still count as review evidence. The schema remains 1. Frontmatter
+`attest --reconfirm` renews every selected path, pattern and current member.
+Select whole paths or patterns. Selecting a path alone leaves any pattern
+that also covers it untouched. Older lockfiles may omit the pattern's own
+review. Their member reviews still count, and an ordinary attestation with
+no changes leaves the pattern as it was. The schema remains 1. Frontmatter
 uses the same optional field.
 
 Keys are sorted alphabetically and every value sits on its own line, so two

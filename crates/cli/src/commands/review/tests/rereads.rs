@@ -49,8 +49,10 @@ fn yes_records_a_reread_when_no_source_changed() {
 		"docs/b.md": rereads(&[]),
 	}));
 	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Yes]);
+	let sources = repo.entry("docs/a.md")["sources"].clone();
 	repo.run(&[], &mut script).unwrap();
 
+	assert_eq!(repo.entry("docs/a.md")["sources"], sources);
 	assert_eq!(script.shown, [local("docs/a.md"), local("docs/b.md")]);
 	assert!(
 		script.displays[0].contains("Its reread is due: `y` and `r` both"),
@@ -73,7 +75,9 @@ fn yes_records_a_reread_when_no_source_changed() {
 #[test]
 fn with_a_changed_source_yes_leaves_the_reread_due() {
 	for (answer, reread) in [(Answer::Yes, false), (Answer::Reread, true)] {
-		let repo = reviewed(json!({"docs/a.md": rereads(&["/src/a.rs"])}));
+		let repo =
+			reviewed(json!({"docs/a.md": rereads(&["/src/a.rs", "/src/b.rs"])}));
+		let unchanged = repo.entry("docs/a.md")["sources"][1].clone();
 		repo.write("src/a.rs", "new a\n");
 		repo.commit();
 		let mut script = Script::answers(&repo, &[answer]);
@@ -85,6 +89,7 @@ fn with_a_changed_source_yes_leaves_the_reread_due() {
 			script.displays[0]
 		);
 		let entry = repo.entry("docs/a.md");
+		assert_eq!(entry["sources"][1], unchanged);
 		assert!(
 			entry["sources"][0]["oid"]
 				.as_str()

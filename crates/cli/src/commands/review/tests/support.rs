@@ -163,6 +163,7 @@ impl Repo {
 			context: "default".to_owned(),
 			reviewer: None,
 			plain: false,
+			by_source: false,
 			force: false,
 			all: false,
 		}
@@ -281,11 +282,20 @@ impl Interface for Script {
 		self.openings.push(opening.clone());
 	}
 
-	fn show(&mut self, workspace: &Workspace, view: &View) {
+	fn show(
+		&mut self,
+		workspace: &Workspace,
+		view: &View,
+		shared: Option<render::Shared<'_>>,
+	) {
 		self.shown.push(view.compared.diff.document.clone());
-		self
-			.displays
-			.push(render::document(workspace, view, Paint::Plain, WIDTH));
+		self.displays.push(render::document(
+			workspace,
+			view,
+			Paint::Plain,
+			WIDTH,
+			shared,
+		));
 		self.comparisons.push(view.compared.diff.clone());
 	}
 
@@ -350,6 +360,7 @@ impl Interface for Script {
 			None,
 			Paint::Plain,
 			WIDTH,
+			None,
 		));
 		Ok(())
 	}

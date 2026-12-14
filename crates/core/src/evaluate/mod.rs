@@ -20,6 +20,7 @@ mod run;
 pub mod schedule;
 pub mod settings;
 
+pub use run::changes;
 pub use run::{
 	AppliedContext, AppliedRule, CompletionState, DocumentState, DocumentSubject,
 	Evaluation, Gates, HistoricalSourcePath, LiveDocument, MemberCompletion,

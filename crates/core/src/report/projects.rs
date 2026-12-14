@@ -26,6 +26,9 @@ use super::{
 	SettingReport, SettingsReport, SourceReport, SubjectReport, SummaryReport,
 	UnclaimedReport, WindowReport,
 };
+use super::{
+	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
+};
 use crate::config::project_of;
 use crate::model::{RemoteIdentity, RepoPath, directory, rebase_path};
 
@@ -146,6 +149,83 @@ fn expectation(value: &mut String, project: &RepoPath) {
 		let mut path = path.to_owned();
 		relative(&mut path, project);
 		*value = format!("{path}@{state}");
+	}
+}
+
+impl Rebase for ChangesReport {
+	fn rebase(&mut self, project: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self {
+			schema: _,
+			project: own,
+			base,
+			revision,
+			context: _,
+			changes,
+		} = self;
+		name(own, project);
+		base.rebase(project, roots);
+		revision.rebase(project, roots);
+		changes.rebase(project, roots);
+	}
+}
+
+impl Rebase for ChangeReport {
+	fn rebase(&mut self, project: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self {
+			kind: _,
+			subject,
+			fields,
+		} = self;
+		subject.rebase(project, roots);
+		for field in fields.values_mut() {
+			field.rebase(project, roots);
+		}
+	}
+}
+
+impl Rebase for ChangeSubject {
+	fn rebase(&mut self, project: &RepoPath, _roots: &BTreeSet<RepoPath>) {
+		match self {
+			Self::Project
+			| Self::Document {
+				document: _,
+				remote: true,
+			} => {}
+			Self::Document {
+				document,
+				remote: false,
+			} => relative(document, project),
+			Self::Series {
+				scope: definer,
+				name: _,
+			} => scope(definer, project),
+		}
+	}
+}
+
+impl Rebase for FieldChange {
+	fn rebase(&mut self, project: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self { before, after } = self;
+		before.rebase(project, roots);
+		after.rebase(project, roots);
+	}
+}
+
+impl Rebase for FieldValue {
+	fn rebase(&mut self, project: &RepoPath, _roots: &BTreeSet<RepoPath>) {
+		match self {
+			Self::Paths(paths) => relative_each(paths, project),
+			Self::Patterns(patterns) => {
+				for value in patterns {
+					pattern(value, project);
+				}
+			}
+			Self::Text(_)
+			| Self::Names(_)
+			| Self::Grace(_)
+			| Self::Cadence(_)
+			| Self::Outcome(_) => {}
+		}
 	}
 }
 

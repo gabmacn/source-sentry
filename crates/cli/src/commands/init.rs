@@ -4,11 +4,14 @@
 
 use std::fmt::Write as _;
 
-use source_sentry_core::model::DocumentId;
+use source_sentry_core::claims::Inventory;
+use source_sentry_core::config::ConfigSet;
+use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::mutate::{
 	Candidates, InitPreview, InitRequest, InitSummary, MutateError, Placement,
 	init, init_preview, recheck_init,
 };
+use source_sentry_core::ports::Snapshot;
 
 use super::apply::{
 	apply_checked, confirm_and_apply_with, recheck_load, recheck_mutation,
@@ -37,21 +40,7 @@ pub(super) fn run(
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	let (configs, inventory) = load(workspace, &snapshot)?;
 	if args.paths.is_empty() && !args.all {
-		for candidate in &inventory.unclaimed {
-			if let Some(diagnostic) =
-				inventory.unreadable_local_lockfile(&candidate.path)
-			{
-				return Err(Failure::mutate(
-					workspace,
-					&MutateError::DocumentHasErrors {
-						document: DocumentId::Local(candidate.path.clone()),
-						diagnostics: vec![diagnostic.clone()],
-					},
-				));
-			}
-		}
-
-		let text = preview(workspace, &init_preview(&configs, &inventory));
+		let text = preview(workspace, &snapshot, &configs, &inventory)?;
 		if args.confirm.dry_run {
 			output::data(&text);
 		} else {
@@ -75,8 +64,20 @@ pub(super) fn run(
 		classes: args.classes.clone(),
 		owners: args.owners.clone(),
 	};
-	let planned = init(&snapshot, &configs, &inventory, &request)
-		.map_err(|error| Failure::mutate(workspace, &error))?;
+	let planned =
+		init(&snapshot, &configs, &inventory, &request).map_err(|error| {
+			let mut failure = Failure::mutate(workspace, &error);
+			if matches!(error, MutateError::NotACandidate { .. })
+				&& configs.roots().is_empty()
+			{
+				let _ = write!(
+					failure.message,
+					". No documentation root yet. Run `{} init` to see how to start one.",
+					workspace.command_prefix()
+				);
+			}
+			failure
+		})?;
 	if args.all {
 		request.candidates = Candidates::Only(
 			inventory
@@ -86,10 +87,15 @@ pub(super) fn run(
 				.collect(),
 		);
 	}
+	let text = if args.all && configs.roots().is_empty() {
+		preview(workspace, &snapshot, &configs, &inventory)?
+	} else {
+		summary(workspace, &planned.summary)
+	};
 	confirm_and_apply_with(
 		workspace,
 		&planned.plan,
-		&summary(workspace, &planned.summary),
+		&text,
 		args.confirm,
 		printer,
 		|| {
@@ -125,9 +131,101 @@ pub(super) fn run(
 	)
 }
 
+/// Refuse a misleading candidate list when a lockfile could hide claims.
+fn preview(
+	workspace: &Workspace,
+	snapshot: &impl Snapshot,
+	configs: &ConfigSet,
+	inventory: &Inventory,
+) -> Result<String, Failure> {
+	for candidate in &inventory.unclaimed {
+		if let Some(diagnostic) =
+			inventory.unreadable_local_lockfile(&candidate.path)
+		{
+			return Err(Failure::mutate(
+				workspace,
+				&MutateError::DocumentHasErrors {
+					document: DocumentId::Local(candidate.path.clone()),
+					diagnostics: vec![diagnostic.clone()],
+				},
+			));
+		}
+	}
+	let state = init_preview(configs, inventory);
+	let mut text = render_preview(workspace, &state);
+	if state.roots.is_empty() {
+		text.push_str(&getting_started(workspace, snapshot, configs, inventory)?);
+	}
+	Ok(text)
+}
+
+/// Suggest one real starting point without changing the scope of `init`.
+/// Prefer a tracked file and, within each set, the effective directory.
+fn getting_started(
+	workspace: &Workspace,
+	snapshot: &impl Snapshot,
+	configs: &ConfigSet,
+	inventory: &Inventory,
+) -> Result<String, Failure> {
+	let example = |paths: Vec<RepoPath>| {
+		let local = |path: &&RepoPath| path.starts_with(&workspace.scope);
+		let ordered = paths
+			.iter()
+			.filter(local)
+			.chain(paths.iter().filter(|path| !local(path)));
+		inventory.first_root_document(configs, ordered).cloned()
+	};
+	let mut text = String::from(
+		"\n`init` looks for unclaimed documents only within documentation roots.\n",
+	);
+	let tracked = snapshot
+		.paths()
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
+	let first = if let Some(path) = example(tracked) {
+		Some(path)
+	} else {
+		let untracked = workspace
+			.repository
+			.untracked_files()
+			.map_err(|error| Failure::backend_in(workspace, &error))?;
+		let path = example(untracked);
+		if let Some(file) = &path {
+			let _ = writeln!(
+				text,
+				"First add the document to Git with `{}`.",
+				workspace.git_command(&["--literal-pathspecs", "add"], &[file])
+			);
+		}
+		path
+	};
+	let command = workspace.command_prefix();
+	if let Some(path) = first {
+		let directory = path.parent().unwrap_or(RepoPath::ROOT);
+		let _ = writeln!(
+			text,
+			"To make `{}` a root, run `{command} track {}`.\n\
+			 This creates a lockfile without recording a review. Add `--source <path>` \
+			 for each file the document describes.\n\
+			 Run `{command} init` again to see the other eligible documents under that root.",
+			workspace.display_path(&directory),
+			crate::quote::shell_word(&workspace.document_argument(&path))
+		);
+	} else {
+		let _ = writeln!(
+			text,
+			"Use `{command} track <document>` for a document already in Git."
+		);
+	}
+	text.push_str(
+		"To choose a root directly, set `root: true` in that directory's \
+		 `source-sentry.yaml` and add it to Git.",
+	);
+	Ok(text)
+}
+
 /// The preview: roots, the candidates in full, and the documents already
 /// tracked, counted by placement, because `init` only acts on candidates.
-fn preview(workspace: &Workspace, preview: &InitPreview) -> String {
+fn render_preview(workspace: &Workspace, preview: &InitPreview) -> String {
 	let mut text = String::new();
 	let roots: Vec<String> = preview
 		.roots
@@ -139,9 +237,7 @@ fn preview(workspace: &Workspace, preview: &InitPreview) -> String {
 		"{}  {}",
 		output::bold("Roots"),
 		if roots.is_empty() {
-			"none yet: a local lockfile makes its directory a root by default, \
-			 or set `root: true` in a directory config"
-				.to_owned()
+			"none yet".to_owned()
 		} else {
 			roots.join(", ")
 		}

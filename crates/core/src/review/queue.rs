@@ -348,28 +348,71 @@ pub fn queue<D: AsRef<Document>>(
 	answered: &BTreeMap<Key, Checkpoint>,
 	later: bool,
 ) -> Result<Vec<Key>, Cycle> {
-	let mut rest: BTreeSet<_> = documents
+	ordered(documents, selected, answered, later, false)
+}
+
+/// Queues the same documents as [`queue`], with the same outcome and
+/// dependency priorities. Breaks ties by the first changed file in path
+/// order, then by its reviewed and current object names, then by document.
+/// Documents without file changes follow their peers.
+///
+/// # Errors
+///
+/// Fails with [`Cycle`] under the same conditions as [`queue`].
+pub fn queue_by_source<D: AsRef<Document>>(
+	documents: &BTreeMap<Key, D>,
+	selected: &BTreeSet<Key>,
+	answered: &BTreeMap<Key, Checkpoint>,
+	later: bool,
+) -> Result<Vec<Key>, Cycle> {
+	ordered(documents, selected, answered, later, true)
+}
+
+/// Only the order in which ready peers are considered changes with the
+/// presentation. An upstream still blocks a peer even if it sorts later.
+fn ordered<D: AsRef<Document>>(
+	documents: &BTreeMap<Key, D>,
+	selected: &BTreeSet<Key>,
+	answered: &BTreeMap<Key, Checkpoint>,
+	later: bool,
+	by_source: bool,
+) -> Result<Vec<Key>, Cycle> {
+	let mut rest: Vec<_> = documents
 		.iter()
 		.map(|(id, document)| (id, document.as_ref()))
 		.filter(|(id, document)| eligible(id, document, selected, answered, later))
-		.map(|(id, _)| id.clone())
+		.map(|(id, _)| id)
 		.collect();
+	if by_source {
+		rest.sort_by_cached_key(|id| {
+			let first = documents[*id]
+				.as_ref()
+				.reports
+				.iter()
+				.filter(|report| report.state.is_stale())
+				.map(|report| (&report.path, &report.attested, &report.current))
+				.min();
+			(first.is_none(), first)
+		});
+	}
 
 	let outcome = |id: &Key| documents[id].as_ref().outcome;
-	let mut queue = Vec::new();
+	let mut waiting: BTreeSet<_> = rest.iter().copied().collect();
+	let mut queue = Vec::with_capacity(rest.len());
 	while !rest.is_empty() {
-		let worst = rest.iter().map(outcome).max();
-		let next = rest.iter().find(|id| {
+		let worst = rest.iter().copied().map(outcome).max();
+		let next = rest.iter().position(|id| {
 			Some(outcome(id)) == worst
 				&& !documents[*id].as_ref().ancestors.iter().any(|upstream| {
-					rest.contains(upstream) && Some(outcome(upstream)) == worst
+					waiting.contains(upstream) && Some(outcome(upstream)) == worst
 				})
 		});
-		let Some(next) = next.cloned() else {
+		let Some(index) = next else {
 			return Err(Cycle);
 		};
-		rest.remove(&next);
-		queue.push(next);
+		let next = rest.remove(index);
+		waiting.remove(next);
+		queue.push(next.clone());
 	}
 	Ok(queue)
 }

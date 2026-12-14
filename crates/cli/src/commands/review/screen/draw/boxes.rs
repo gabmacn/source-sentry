@@ -129,7 +129,7 @@ pub(super) fn overlay_box(
 	area: Rect,
 ) {
 	match overlay {
-		Overlay::Keys => keys_box(pen, area),
+		Overlay::Keys => keys_box(pen, area, app.session.by_source),
 		Overlay::Path(path) => whole_box(app, pen, area, "Source", path),
 		Overlay::Name(name) => whole_box(app, pen, area, "Document", name),
 		Overlay::Sources(at) => sources_box(app, *at, pen, area),
@@ -675,7 +675,7 @@ fn count(rows: usize) -> u16 {
 }
 
 /// The list of keys.
-fn keys_box(pen: &mut Pen, area: Rect) {
+fn keys_box(pen: &mut Pen, area: Rect, by_source: bool) {
 	// Each key says what it acts on, because it acts only on that.
 	let keys = [
 		(
@@ -713,9 +713,17 @@ fn keys_box(pen: &mut Pen, area: Rect) {
 		("Click", "Like the key; a drag over rows picks that range"),
 		("q", "Quit; reviews already recorded stay"),
 	];
-	let inside = frame(pen, area, 78, count(keys.len()) + 4, "Keys");
+	let source_keys = [
+		("[ ]", "Previous or next distinct change in the queue"),
+		("n", "Next document comparing the same versions (•)"),
+	];
+	let extra = if by_source { &source_keys[..] } else { &[] };
+	let inside =
+		frame(pen, area, 78, count(keys.len() + extra.len()) + 4, "Keys");
 	// On a short screen the box holds what fits; nothing is drawn below it.
-	for (y, (key, action)) in (inside.y..inside.bottom()).zip(keys) {
+	for (y, (key, action)) in
+		(inside.y..inside.bottom()).zip(extra.iter().copied().chain(keys))
+	{
 		pen.text(inside.x, y, key, strong(), 10);
 		pen.text(
 			inside.x + 11,

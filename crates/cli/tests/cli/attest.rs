@@ -1,8 +1,181 @@
-//! Pattern reviews remain recorded after their final member is removed.
+//! Reviews of source changes, reconfirmations and whole-document rereads.
 
 use serde_json::{Value, json};
 
 use crate::support::{TestRepo, document};
+
+const GUIDE: &str = "docs/guide.md";
+const LOCK: &str = "docs/source-sentry.lock";
+
+/// A reviewed guide with two paths and a two-member pattern.
+fn reviewed_guide() -> TestRepo {
+	let repo = TestRepo::init();
+	for file in ["src/b.rs", "lib/x.rs", "lib/y.rs"] {
+		repo.write(file, "original\n");
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&[
+			"track",
+			GUIDE,
+			"--source",
+			"/src/a.rs",
+			"--source",
+			"/src/b.rs",
+			"--pattern",
+			"/lib/*.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo
+		.run(&["attest", GUIDE, "--reread", "--reviewer", "First", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo
+}
+
+/// Lockfiles sort sources and members by their declared spelling.
+fn guide(repo: &TestRepo) -> Value {
+	let lock: Value = serde_json::from_str(&repo.read(LOCK)).unwrap();
+	let guide = &lock["documents"]["guide.md"];
+	let sources = &guide["sources"];
+	assert_eq!(sources[0]["pattern"], "/lib/*.rs");
+	assert_eq!(sources[1]["path"], "/src/a.rs");
+	assert_eq!(sources[2]["path"], "/src/b.rs");
+	guide.clone()
+}
+
+#[test]
+fn only_changed_and_new_files_take_the_new_review() {
+	let repo = reviewed_guide();
+	let before = guide(&repo);
+	repo.write("src/a.rs", "changed\n");
+	repo.write("lib/x.rs", "changed\n");
+	repo.write("lib/z.rs", "new\n");
+	let run = repo.run(&["attest", GUIDE, "--reviewer", "Second", "--yes"]);
+	run.expect_code(0);
+	assert!(run.stdout.contains("2 unchanged files"), "{}", run.stdout);
+	assert!(!run.stdout.contains("lib/y.rs"));
+	assert!(!run.stdout.contains("src/b.rs"));
+
+	let after = guide(&repo);
+	let (old, new) = (&before["sources"], &after["sources"]);
+	assert_eq!(after["reviewed"], before["reviewed"]);
+	assert_eq!(new[2], old[2]);
+	assert_eq!(new[0]["reviewed"]["by"], "Second");
+	let members = &new[0]["members"];
+	assert_eq!(members[1], old[0]["members"][1]);
+	for (file, entry) in [
+		("src/a.rs", &new[1]),
+		("lib/x.rs", &members[0]),
+		("lib/z.rs", &members[2]),
+	] {
+		assert_eq!(entry["reviewed"]["by"], "Second");
+		assert_eq!(
+			entry["oid"],
+			format!("sha1:{}", repo.git(&["hash-object", file]))
+		);
+	}
+}
+
+/// Use the actual command emitted by diff, including unchanged members.
+#[test]
+fn expectations_still_cover_every_selected_file() {
+	let repo = reviewed_guide();
+	repo.write("src/a.rs", "changed\n");
+	let before = repo.read(LOCK);
+	let diff = repo.run(&["diff", GUIDE, "--format", "json"]).json();
+	assert_eq!(diff["expectations"].as_array().unwrap().len(), 4);
+	let mut args: Vec<_> = diff["attest"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.skip(1)
+		.map(|arg| arg.as_str().unwrap())
+		.collect();
+	args.push("--yes");
+	let changed =
+		format!("/src/a.rs@sha1:{}", repo.git(&["hash-object", "src/a.rs"]));
+	repo
+		.run(&["attest", GUIDE, "--expect", &changed, "--yes"])
+		.expect_code(2);
+	assert_eq!(repo.read(LOCK), before);
+	repo.write("lib/y.rs", "changed after diff\n");
+	repo.run(&args).expect_code(2);
+	assert_eq!(repo.read(LOCK), before);
+	repo.write("lib/y.rs", "original\n");
+	repo.run(&args).expect_code(0);
+}
+
+#[test]
+fn an_unchanged_selection_only_updates_the_document_on_reread() {
+	let repo = reviewed_guide();
+	let before = repo.read(LOCK);
+	let diff = repo.run(&["diff", GUIDE]);
+	diff.expect_code(0);
+	assert!(diff.stdout.contains("No source reviews need updating."));
+	let command = diff.stdout.lines().last().unwrap();
+	assert_eq!(command.matches("--expect").count(), 4);
+	assert!(!command.contains("--reconfirm"));
+	assert!(!command.contains("--reread"));
+	let run = repo.run(&["attest", GUIDE, "--reviewer", "Second", "--yes"]);
+	run.expect_code(0);
+	assert!(run.stdout.contains("Nothing to change."));
+	assert!(!run.stdout.contains("Reviewed by"));
+	assert_eq!(repo.read(LOCK), before);
+	let initial = guide(&repo);
+	repo
+		.run(&["attest", GUIDE, "--reread", "--reviewer", "Second", "--yes"])
+		.expect_code(0);
+	let after = guide(&repo);
+	assert_eq!(after["reviewed"]["by"], "Second");
+	assert_eq!(after["sources"], initial["sources"]);
+}
+
+#[test]
+fn reconfirmation_is_limited_to_the_selection_and_combines_with_a_reread() {
+	let repo = reviewed_guide();
+	let before = guide(&repo);
+	repo
+		.run(&[
+			"attest",
+			GUIDE,
+			"--source",
+			"/src/b.rs",
+			"--reconfirm",
+			"--reviewer",
+			"Second",
+			"--yes",
+		])
+		.expect_code(0);
+	let after = guide(&repo);
+	assert_eq!(after["sources"][2]["reviewed"]["by"], "Second");
+	assert_eq!(after["sources"][1], before["sources"][1]);
+	assert_eq!(after["sources"][0], before["sources"][0]);
+	assert_eq!(after["reviewed"], before["reviewed"]);
+
+	repo
+		.run(&[
+			"attest",
+			GUIDE,
+			"--source",
+			"/lib/*.rs",
+			"--reconfirm",
+			"--reread",
+			"--reviewer",
+			"Third",
+			"--yes",
+		])
+		.expect_code(0);
+	let last = guide(&repo);
+	let pattern = &last["sources"][0];
+	assert_eq!(last["reviewed"]["by"], "Third");
+	assert_eq!(pattern["reviewed"], last["reviewed"]);
+	assert_eq!(pattern["members"][0]["reviewed"], last["reviewed"]);
+	assert_eq!(pattern["members"][1]["reviewed"], last["reviewed"]);
+	assert_eq!(last["sources"][1], after["sources"][1]);
+	assert_eq!(last["sources"][2], after["sources"][2]);
+}
 
 /// An explicit expectation can name an older blob restored for the review.
 #[test]
@@ -81,23 +254,25 @@ fn rereading_an_emptied_pattern_succeeds_after_acknowledgement() {
 			"--yes",
 		])
 		.expect_code(0);
+	let before: Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
 	repo
 		.run(&[
 			"attest",
 			"guide.md",
 			"--reread",
 			"--reviewer",
-			"QA",
+			"Editor",
 			"--yes",
 		])
 		.expect_code(0);
 	let lockfile: Value = serde_json::from_str(&repo.read("source-sentry.lock"))
 		.expect("lockfile JSON");
 	let declaration = &lockfile["documents"]["guide.md"];
-	assert_eq!(declaration["reviewed"]["by"], "QA");
+	assert_eq!(declaration["reviewed"]["by"], "Editor");
 	assert_eq!(
-		declaration["sources"][0]["reviewed"],
-		declaration["reviewed"]
+		declaration["sources"],
+		before["documents"]["guide.md"]["sources"]
 	);
 }
 

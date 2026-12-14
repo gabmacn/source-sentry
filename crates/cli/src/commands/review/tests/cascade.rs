@@ -21,6 +21,33 @@ fn clearing_upstream_staleness_drops_the_dependent_without_an_answer() {
 	assert!(script.summary().contains("0 documents still need review"));
 }
 
+/// An approval with no direct changes advances the queue without claiming
+/// a review. The document still needs its upstream to be reviewed.
+#[test]
+fn waiting_on_an_upstream_alone_records_no_review() {
+	let repo = Repo::new(json!({
+		"docs/index.md": {"sources": [{"path": "z.md"}]},
+		"docs/z.md": {"sources": [{"path": "/src/a.rs"}]},
+	}));
+	repo.attest("docs/z.md");
+	repo.attest("docs/index.md");
+	repo.commit();
+	repo.write("src/a.rs", "changed\n");
+	let before = repo.read("source-sentry.lock");
+	let mut script = Script::answers(&repo, &[Answer::Yes]);
+	repo.run(&["docs/index.md"], &mut script).unwrap();
+	assert_eq!(script.shown, [local("docs/index.md")]);
+	assert!(
+		script.messages.iter().any(|message| {
+			message.contains("Waiting for review of") && message.contains("z.md")
+		}),
+		"{:?}",
+		script.messages
+	);
+	assert!(script.summary().contains("Recorded 0 reviews"));
+	assert_eq!(repo.read("source-sentry.lock"), before);
+}
+
 /// An unchanged skipped document stays skipped through unrelated writes.
 #[test]
 fn next_does_not_repeat_after_an_unrelated_write() {

@@ -312,16 +312,77 @@ fn inputs_come_from_git_and_from_standard_input() {
 		.run_with_input(&["impact", "-"], b"\"src/\\303\\251.rs\"\n")
 		.expect_code(64);
 	repo.run_with_input(&["impact", "-"], b"").expect_code(0);
-	// Unmatched files from standard input are counted, not listed.
-	let counted =
-		repo.run_with_input(&["impact", "-"], b"src/a.rs\nsrc/none.txt\n");
+	// An unmatched path from standard input is displayed from the
+	// effective directory, just like a matched path.
+	let counted = repo.run_with_input(
+		&["-C", "docs", "impact", "-"],
+		b"src/a.rs\nsrc/none.txt\n",
+	);
 	assert!(
 		counted
 			.stdout
-			.contains("1 other file is cited by no document."),
+			.contains("1 other file is cited by no document.\n  ../src/none.txt\n"),
 		"{}",
 		counted.stdout
 	);
+}
+
+#[test]
+fn uncited_lists_the_rest_without_losing_matches_or_changing_json() {
+	let repo = chain();
+	repo.write("src/a.rs", "fn changed() {}\n");
+	for i in 1..=12 {
+		repo.write(&format!("src/new/{i:02}.rs"), "fn extracted() {}\n");
+	}
+	let short = repo.run(&["impact", "--changed"]);
+	short.expect_code(0);
+	assert!(
+		short
+			.stdout
+			.contains("12 other files are cited by no document."),
+		"{}",
+		short.stdout
+	);
+	assert!(short.stdout.contains("  src/new/10.rs\n"));
+	assert!(!short.stdout.contains("src/new/11.rs"));
+	assert!(short.stdout.contains("and 2 more. Add `--uncited`"));
+	let full = repo.run(&["impact", "--staged", "--uncited", "src/new/11.rs"]);
+	full.expect_code(0);
+	assert!(full.stdout.contains("direct  docs/guide.md"));
+	assert!(full.stdout.contains("  src/new/12.rs\n"));
+	assert_eq!(full.stdout.matches("src/new/11.rs").count(), 1);
+	assert!(!full.stdout.contains("and 2 more"));
+	let json = repo.run(&["impact", "--changed", "--format", "json"]);
+	let expanded =
+		repo.run(&["impact", "--changed", "--uncited", "--format", "json"]);
+	assert_eq!(json.json(), expanded.json());
+	assert_eq!(json.json()["inputs"].as_array().unwrap().len(), 13);
+	let quiet = repo.run(&["impact", "--changed", "--uncited", "--quiet"]);
+	quiet.expect_code(0);
+	assert_eq!(quiet.stdout, "");
+}
+
+#[test]
+fn inputs_from_an_unsearched_project_are_not_reported_as_uncited() {
+	let repo = nested();
+	let run = repo.run_with_input(
+		&["-C", "app", "impact", "--uncited", "-"],
+		b"app/new.rs\nsrc/a.rs\nsrc/b.rs\n",
+	);
+	run.expect_code(0);
+	let text = run.stdout;
+	assert!(
+		text.contains(
+			"No citation found for 1 file in the documents searched.\n  new.rs\n"
+		),
+		"{text}"
+	);
+	assert!(
+		text.contains("2 files lie in project `..`, which was not searched."),
+		"{text}"
+	);
+	assert_eq!(text.matches("../src/a.rs").count(), 1, "{text}");
+	assert!(!text.contains("cited by no document"), "{text}");
 }
 
 /// What `impact` refuses as usage errors.
@@ -722,6 +783,8 @@ fn a_project_whose_configs_fail_to_load_was_not_searched() {
 	assert_eq!(json["diagnostics"][0]["code"], "invalid-config");
 	let run = repo.run(&["impact", "src/a.rs"]);
 	run.expect_code(3);
+	assert!(!run.stdout.contains("No document cites"), "{}", run.stdout);
+	assert!(!run.stdout.contains("No citation found"), "{}", run.stdout);
 	assert!(
 		run.stdout.contains(
 			"note  Project not searched because its configs could not be \

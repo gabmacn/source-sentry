@@ -9,8 +9,9 @@ use crate::model::{
 	SourceDecl,
 };
 use crate::mutate::{
-	AttestRequest, AttestedEntry, CompletionCheck, Expectation, Mismatch,
-	MutateError, Selection, SourceSpec, UntrackRequest, attest, untrack,
+	AttestMode, AttestRequest, AttestedEntry, CompletionCheck, Expectation,
+	Mismatch, MutateError, Selection, SourceSpec, UntrackRequest, attest,
+	attest_with_mode, untrack,
 };
 use crate::ports::{BytesHash, Canonical, Refusal, Snapshot as _};
 
@@ -165,6 +166,107 @@ fn in_a_lockfile_with_matching_expectations() {
 				reviewed: review(),
 			},
 		]
+	);
+}
+
+/// A removal alone renews the pattern's review. The surviving members
+/// keep their own reviewers, even in a legacy pattern without a review.
+#[test]
+fn a_removal_preserves_the_reviews_of_the_remaining_members() {
+	let tree = in_lockfile(
+		&[
+			attested("/db/0.sql", "zero\n"),
+			attested("/db/1.sql", "one\n"),
+			attested("/db/2.sql", "two\n"),
+		]
+		.join(", "),
+	);
+	let document = "docs/guide.md";
+	let before = pattern_of(&tree, document);
+	let mut request = request(local(document));
+	request.selection = Selection::Sources(vec!["/db/*.sql".to_owned()]);
+	let planned = attest(&tree.snapshot, &tree.inventory, &request).unwrap();
+	let after = tree.apply(&planned.plan);
+	let pattern = pattern_of(&after, document);
+	assert_eq!(pattern.reviewed, Some(review()));
+	assert_eq!(pattern.members, before.members[1..]);
+
+	request.at = "2026-11-08T12:00:00Z".parse().unwrap();
+	request.reviewer = None;
+	let again = attest(&after.snapshot, &after.inventory, &request).unwrap();
+	assert_eq!(again.plan.writes, Vec::new());
+	assert_eq!(again.summary.expectations.len(), 2);
+	let renewed = attest_with_mode(
+		&after.snapshot,
+		&after.inventory,
+		&request,
+		AttestMode::Reconfirm,
+	)
+	.unwrap();
+	let renewed = after.apply(&renewed.plan);
+	let pattern = pattern_of(&renewed, document);
+	let anonymous = Review::new(request.at, None);
+	assert_eq!(pattern.reviewed.as_ref(), Some(&anonymous));
+	assert!(
+		pattern
+			.members
+			.iter()
+			.all(|member| member.reviewed == anonymous)
+	);
+	assert_eq!(renewed.claim(&request.document).declaration.reviewed, None);
+}
+
+/// A single file can already be current as a path but stale as a member.
+/// Its one expectation guards both baselines, which are renewed separately.
+#[test]
+fn overlapping_sources_compare_against_their_own_attestations() {
+	let entry = format!(
+		r#"{{"sources": [{}, {{"pattern": "../src/*.rs", "members": [{}]}}]}}"#,
+		attested("/src/a.rs", SOURCE),
+		attested("../src/a.rs", "old\n"),
+	);
+	let tree = Tree::new(&[
+		(REPOSITORY, BASE),
+		("src/a.rs", SOURCE),
+		("docs/guide.md", "# Guide\n"),
+		(
+			"docs/source-sentry.lock",
+			&lockfile(&[("guide.md", &entry)], &[]),
+		),
+	]);
+	let document = "docs/guide.md";
+	let planned =
+		attest(&tree.snapshot, &tree.inventory, &request(local(document))).unwrap();
+	assert_eq!(planned.summary.expectations, [present("src/a.rs", SOURCE)]);
+	let after = tree.apply(&planned.plan);
+	assert_eq!(path_of(&after, document), path_of(&tree, document));
+	let pattern = pattern_of(&after, document);
+	assert_eq!(pattern.reviewed, Some(review()));
+	assert_eq!(pattern.members[0].reviewed, review());
+	assert_eq!(pattern.members[0].oid, oid(SOURCE));
+}
+
+/// With no changes, even a noncanonical frontmatter layout stays intact.
+#[test]
+fn unchanged_sources_leave_frontmatter_alone_until_a_reread() {
+	let document = "docs/guide.md";
+	let text = markdown(&format!(
+		"  sources:\n    - path: ../src/a.rs\n      oid: '{}'\n      reviewed:\n        by: Bruno Costa\n        at: 2026-11-01T00:00:00Z\n",
+		oid(SOURCE),
+	));
+	let tree =
+		Tree::new(&[(REPOSITORY, BASE), ("src/a.rs", SOURCE), (document, &text)]);
+	let mut request = request(local(document));
+	let planned = attest(&tree.snapshot, &tree.inventory, &request).unwrap();
+	assert_eq!(planned.plan.writes, Vec::new());
+	assert_eq!(planned.summary.expectations, [present("src/a.rs", SOURCE)]);
+	request.reread = true;
+	let planned = attest(&tree.snapshot, &tree.inventory, &request).unwrap();
+	let after = tree.apply(&planned.plan);
+	assert_eq!(path_of(&after, document), path_of(&tree, document));
+	assert_eq!(
+		after.claim(&request.document).declaration.reviewed,
+		Some(review())
 	);
 }
 

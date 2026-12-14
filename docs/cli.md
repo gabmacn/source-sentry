@@ -168,6 +168,9 @@ is reported but never changes the exit code. Exit 0 can still accompany
 diagnostic warnings or outcomes below the selected threshold; read the
 report even when the gate passes.
 
+An empty working-tree check with no documentation roots or diagnostics
+points to `init` for setup. This hint appears only in the human report.
+
 Every written cadence and reread schedule is validated when its config or
 declaration loads, including unused presets, overridden settings and sealed
 records. An invalid one is reported once at its written line as
@@ -232,7 +235,12 @@ commit's own.
   sources set is called missed only once it has passed, and the JSON report
   and `explain` give that deadline either way. When unknown timing is why
   an upstream document is due, the lines naming it under its direct and
-  transitive dependants also say `overdue, timing unknown`.
+  transitive dependants also say `overdue, timing unknown`. A version on a
+  merged branch can be absent from the first-parent history. The human
+  report explains this once. For each document it groups changed files
+  with unknown timing, showing their count and up to two paths. Removals
+  and dated changes keep their own lines. Use `explain <document>` or
+  `check --format json` for every path and version.
 - **A clock up to 24 hours after `--at`** counts from `--at` when deciding
   whether the document is due. One further ahead is a `future-dated` error,
   exit 4, rather than being moved to the evaluation instant.
@@ -307,10 +315,84 @@ searched projects, which may hide a citing document, sets the exit code to
 nothing and that no document cites exits 2. The message names any error
 in the search, since it may hide a document that cites the name.
 
+## Comparing documentation policy
+
+```
+source-sentry changes --base <revision> [--rev <revision>]
+                      [--context <name>] [--format <human|json>]
+```
+
+Use `changes` to review what a branch asks of each document. For example,
+a project might shorten the grace period for public guides and make
+staleness block a production deployment. Even if the guide passes today,
+the comparison shows what would happen if its source changed.
+
+```text
+$ source-sentry changes --base main --context production
+Context production · commit 4f3c2a1 → working tree on 7d2e9b0
+
+changed  docs/guide.md
+  grace  7 days → 1 day
+  if stale  notice → fail
+
+0 added · 1 changed · 0 removed
+```
+
+`--base` names the exact starting commit, branch or tag. By default the
+other side is the tracked working tree, including unstaged edits to
+tracked files. Add a new file to Git for it to take part. To compare
+commits in CI, run `source-sentry changes --base origin/main --rev HEAD`.
+The command reads both snapshots directly and leaves the checkout alone.
+It does not compute a merge base.
+
+The effective starting directory must select the same project in both
+snapshots. Run with `-C` to select another project. The context defaults
+to `default` and must exist on both sides. Each side resolves its own
+presets, directory and remote defaults, declarations and scoped rules.
+
+- A document is identified by its path or remote identity. An unclaimed
+  file that becomes tracked is one changed subject. A rename appears as
+  a removal and an addition. The totals count subjects, once each.
+- The report shows changes to tracking, owners, classes, source paths
+  and patterns, grace, cadence and whole-document rereads. The human
+  report marks individual path and pattern additions with `+` and
+  removals with `-`. Patterns use `/` for the project or `:/` for the
+  repository. Sealed records have no active source or review schedule.
+- `if stale` gives the outcome for that fact alone. Source Sentry applies
+  the same class filters, most severe matching rule and fallback as
+  `check`. It compares outcomes for facts applicable on both sides.
+  Use `check` for today's facts and overall verdict.
+- Project-wide changes to documentation roots and the time zone appear
+  once. Series are identified by scope and name. Their settings and
+  living head are compared, including the effect of a successor on
+  documents awaiting a seal.
+
+Moving an unchanged setting to a preset, reordering owners, classes or
+sources, editing prose or source contents, or recording a review leaves
+the comparison unchanged. It compares the resolved patterns themselves,
+so changes to the files matched by an unchanged pattern do not appear.
+Use `diff` to inspect changes since a document's last review.
+
+`--format json` prints one object with `schema`, `project`, `base`,
+`revision`, `context` and `changes`. Each change gives its `kind`
+(`added`, `changed` or `removed`), `subject` (`project`, `document` or
+`series`) and the differing `fields`. A document has `document` and
+`remote`. A series has `scope` and `name`. Each field has `before` and
+`after` values with complete lists and `null` for absence. Paths are
+relative to the project. An empty `changes` array means the effective
+policy is unchanged for the subjects in this context.
+
+A completed comparison exits 0 regardless of differences. Invalid
+configuration, an unavailable context, conflicting declarations or
+different projects exit 3. The command identifies the affected snapshot
+on standard error and omits the comparison if either side is invalid.
+An unreadable revision, repository or output failure exits 4. Invalid
+usage exits 64.
+
 ## Impact
 
 ```
-source-sentry impact [<path>...] [-] [-z] [--changed] [--staged]
+source-sentry impact [<path>...] [-] [-z] [--changed] [--staged] [--uncited]
                      [--rev <revision>] [--format <human|json>]
 ```
 
@@ -321,6 +403,7 @@ source-sentry impact [<path>...] [-] [-z] [--changed] [--staged]
 | `-z` | With `-`, paths on standard input are separated by NUL |
 | `--changed` | Also take every file that differs from `HEAD` or the index, and every untracked file that is not ignored |
 | `--staged` | Also take the files whose staged content differs from `HEAD` |
+| `--uncited` | Show all uncited inputs from Git and standard input in the human report |
 | `--rev` | Read the declarations of a committed snapshot instead of the working tree |
 | `--format` | `human`, or `json` |
 
@@ -373,10 +456,9 @@ tracked in two projects, a double claim, is listed once for each.
 `impact` searches the project containing the effective starting directory
 and the projects nested in it, as `review` does. A project outside it may
 still cite the files, with `:/` or parents, and a note names each such
-project, and each file that lies in one. Run `impact` from an enclosing
-project to include it. A project among the searched ones whose configs
-cannot be loaded is not searched either: a note names it, its errors are
-listed, and the exit code is 3.
+project, with up to ten input paths per skipped project. Run `impact` from
+an enclosing project to include it. If a project's configs cannot be
+loaded, `impact` skips that project, names it, lists its errors and exits 3.
 
 Each document carries what its declarations and configs say: how it is
 tracked, a remote document's owner, its classes, its owners, its grace
@@ -401,9 +483,16 @@ No document cites `src/unrelated.rs`.
 1 direct · 1 through other documents · 1 sealed record · exit 0
 ```
 
-Files named as arguments that no document cites are listed; those from
-standard input, `--changed` and `--staged` are counted. Both hold when no
-document cites any of the files.
+The human report lists uncited files named as arguments. For standard
+input, `--changed` and `--staged`, it gives a count and up to ten paths.
+Use `source-sentry impact --changed --uncited` to see every uncited path
+alongside the affected documents. This can help spot a new file extracted
+from a source that a document still cites. An uncited file does not change
+the exit code.
+
+Files whose own project was skipped appear separately. A partial search
+can only report the citations it found in readable declarations. JSON
+always includes every input, including those in skipped projects.
 
 The JSON report has `schema`, `project`, `revision`, `documents`, `inputs`,
 `not-searched` and `diagnostics`. Each document has `project` and paths
@@ -434,10 +523,10 @@ since asking what a deleted file affects is one of its purposes.
 ```
 source-sentry diff <document> [--source <path-or-pattern>]... [--format <human|json>]
 source-sentry review [<document>...] [--context <name>] [--reviewer <name>]
-                     [--plain [--force]] [--all]
+                     [--by-source] [--plain [--force]] [--all]
 source-sentry attest <document> [--source <path-or-pattern>]...
                      [--expect <path@oid|path@absent>]... [--reviewer <name>]
-                     [--reread] [--dry-run] [--yes]
+                     [--reconfirm] [--reread] [--dry-run] [--yes]
 ```
 
 `diff` shows each source's changes since its attestation. The heading counts
@@ -456,10 +545,11 @@ whether or not anything changed.
 - **A document without sources** is reviewed by rereading it, so its command
   carries `--reread`. A pattern that never matched a file and was never
   attested cannot be attested: correct it, or `untrack` it.
-  A previously reviewed pattern keeps its review when its last member's
-  removal is acknowledged. It then has only the `empty-pattern` warning,
-  without becoming `unattested` or regaining its declaration deadline.
-  It can be attested again, including with `--reread`.
+  Acknowledging the removal of a previously reviewed pattern's last member
+  records a new review on the pattern. It then has only the `empty-pattern`
+  warning, without becoming `unattested` or regaining its declaration
+  deadline. It can still be selected, and `--reconfirm` records its review
+  afresh.
 - **`--source`** selects a path source by the file it resolves to from the
   current directory, from the document's project root with `/`, or from the
   repository root with `:/`. A pattern is selected by its exact declared
@@ -488,7 +578,19 @@ it is set, and otherwise to git's `user.name`. Set it with
 `git config source-sentry.reviewer "<name>"`, at any level git offers, or
 from the header of the full-screen review. Each key takes the value git
 itself uses; an empty one counts as unset, even when another level sets a
-name. `--reread` also records that the whole document was reread.
+name.
+
+With `attest` you confirm that the document remains accurate in light of
+the changes since its previous review. The first review of a file sets its
+baseline. Subsequent reviews update only new and changed files. The preview
+lists the changes and counts unchanged files, which keep their earlier
+reviews. Even those unchanged files must match the full set of `--expect`
+arguments when you supply them.
+
+- **`--reconfirm`** records that you checked every selected source again,
+  including unchanged files.
+- **`--reread`** records that you also reread the whole document. It works
+  independently of `--reconfirm`, and you can use both together.
 
 Before applying the shown plan, `attest` checks the selected sources again,
 with or without `--expect`. If a selected source's canonical OID or a selected
@@ -501,10 +603,11 @@ rechecks the completion decision and the sources that keep their reviews.
 A change to the decision, a retained source's canonical OID, or a retained
 pattern's membership also requires a fresh preview.
 
-Attesting a selected pattern records its own `reviewed` and the same review
-on every current member, and removes former members. Selection covers whole
-sources; individual pattern members cannot be selected. Attesting a path
-that also matches a pattern leaves the pattern and its members unchanged.
+Select a pattern as a whole. When a member joins, leaves or changes, the
+pattern gets a new `reviewed` of its own. Former members are removed.
+The remaining files keep their earlier reviews unless their content changed
+or you passed `--reconfirm`. Selecting just a path that also matches a
+pattern leaves the pattern and its members unchanged.
 Unselected sources keep their reviews. A pattern's review counts as evidence
 that the document was reviewed, but does not attest new matches or record a
 whole-document reread. Member oids still determine source changes, and
@@ -526,6 +629,45 @@ an outcome, then path. Named documents limit the
 queue to those that need review. Sealed records are never queued. A
 configuration or integrity error refuses the session before its first
 question.
+
+### Review by source
+
+Use `source-sentry review --by-source` when a change affects several
+documents. Two comparisons match only if the repository path, the full
+reviewed object name and the full current object name all agree. Two
+guides last reviewed against different versions of the same file get
+separate diffs. A file cited directly and through a pattern can share a
+comparison.
+
+The queue still puts worse outcomes and upstream documents first. Among
+peers, it groups documents by their first changed file in path order and
+the versions compared. Documents with no file changes follow their peers.
+They still receive any questions about rereads or upstream reviews.
+
+On the **full screen**, a dot marks each queued document that shares the
+selected comparison. Use `[` and `]` to move between distinct comparisons
+in path order, staying on the same document when it cites the next change.
+Press `n` to keep the same diff and scroll position while
+moving to the next document that compares those versions. These keys
+clear any picks. Moving down the sidebar or recording an answer instead
+favours a change you have yet to see. When all the changes fitted on
+screen with other documents, the local document opens for reading.
+Press `→` to return to the changes.
+
+In **line mode**, `review --plain --by-source` divides the 40 preview
+lines among changes still to show. A shared preview names the other
+queued documents. Later questions show the versions and refer back to
+that preview, including how many lines were omitted. A file whose heading
+alone fitted still gets a preview when space permits. Press `d` to open
+the complete diff for the current document. In this mode `n` still
+leaves the document for another time.
+
+For example, if six recipes share three changes and one also has a fourth,
+you answer six questions. The fourth change appears with the recipe it
+affects. With nothing picked, `y` covers all the current document's changes.
+It cannot approve a second recipe. Each answer checks the versions again,
+including shared files. Seeing a shared diff leaves other documents unseen
+for bulk confirmation.
 
 ### The full screen
 
@@ -787,6 +929,12 @@ one-letter answer and submit it with Enter:
 | `q` | Quit, preserving earlier reviews |
 
 For a document without sources, `y` and `r` both record a reread.
+
+In both modes, `y`, `r` and `a` follow the same rules as `attest`. To renew
+unchanged source reviews, use `attest --reconfirm`. When a document is
+waiting solely on another review, a plain `y` advances without writing a
+review or adding an undo step. The closing report still lists any pending
+documents.
 
 For a document whose reread is due, `reread-due` or `reread-overdue`:
 
@@ -1094,8 +1242,17 @@ source-sentry migrate [--dry-run] [--yes]
   claims. Without paths it only previews roots, claims and candidates. With
   paths, or `--all`, it registers them as unattested. Candidate paths start
   at the current directory, or are absolute filesystem paths. It never
-  creates a root: `track` a first document, or add a directory config with
-  `root: true`.
+  creates a root. Without roots, both the preview and `init --all` show how
+  to start one. They suggest `track` with an eligible document when possible.
+  The suggestion favours a file already in Git, then one under the current
+  directory. If only an untracked document is available, the preview shows
+  how to add it to Git first.
+
+  For example, `source-sentry track docs/guide.md --source src/settings.py`
+  creates a lockfile in `docs/` by default. Run `source-sentry init` again
+  to see the other candidates under that root. To choose a different root
+  or start without a first document, set `root: true` in the directory's
+  `source-sentry.yaml` and add that file to Git.
 
   If a candidate's nearest lockfile cannot be read, the preview reports that
   error and exits 3. Correct the lockfile to see which documents are unclaimed.

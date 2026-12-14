@@ -316,6 +316,7 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 			area.width.saturating_sub(2),
 		);
 		return Drawing {
+			complete: false,
 			hits: pen.hits,
 			fits,
 			columns: None,
@@ -335,12 +336,12 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 	sidebar(app, &mut pen, Rect::new(0, body.y, SIDEBAR, body.height));
 	let right =
 		Rect::new(SIDEBAR + 2, body.y, pane_width(area.width), body.height);
-	match &app.shown {
-		Some(shown) => pane(app, shown, &mut pen, right),
-		None => {
-			pen.text(right.x, right.y, empty_message(app), dim(), right.width);
-		}
-	}
+	let complete = if let Some(shown) = &app.shown {
+		pane(app, shown, &mut pen, right)
+	} else {
+		pen.text(right.x, right.y, empty_message(app), dim(), right.width);
+		false
+	};
 	question(app, &mut pen, body.bottom() + 1, area.width);
 	if let Some(overlay) = app.overlay() {
 		step_back(pen.buffer);
@@ -351,6 +352,7 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 	}
 	// Scrolling counts the panes' rows as they wrap at this width.
 	Drawing {
+		complete: complete && app.overlay().is_none(),
 		hits: pen.hits,
 		fits,
 		columns: Some(area.width),

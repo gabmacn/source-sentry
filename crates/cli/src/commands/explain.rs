@@ -790,6 +790,13 @@ fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 	if live.sources.is_empty() {
 		text.push_str("  no source files to show\n");
 	}
+	if live
+		.sources
+		.iter()
+		.any(|source| source.timing == Timing::Unknown)
+	{
+		let _ = writeln!(text, "  {}", describe::UNKNOWN_TIMING);
+	}
 
 	for source in &live.sources {
 		// The pattern as declared, as `diff` names it: its resolved form

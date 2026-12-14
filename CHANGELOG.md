@@ -25,6 +25,16 @@ that version's section, so a release cannot be made without one.
 
 ### Added
 
+- `changes --base main` shows which documents gain or lose obligations
+  and how their rule outcomes change, even when they pass today. Use
+  `--rev` to compare two commits and `--format json` for scripts.
+- `review --by-source` groups identical source comparisons and keeps a
+  separate answer for each document. In the full screen, use `[` and `]`
+  to browse changes and `n` to follow one change across documents.
+- `attest --reconfirm` renews the review of every selected file and pattern,
+  including unchanged ones. It can be combined with `--reread`.
+- `impact --uncited` lists every uncited input from Git or standard input
+  alongside the documents affected by the change.
 - `review --plain --force` records answers even when a document's text
   changed after its question was asked, saying so for each.
 - Local lockfile tombstones can carry an optional `renamed` list. `retire`
@@ -35,6 +45,16 @@ that version's section, so a release cannot be made without one.
 
 ### Changed
 
+- `attest` and interactive `review` keep the reviewer and time on unchanged
+  files. A pattern gets a new review when a file joins, leaves or changes.
+  The preview summarises unchanged files. A review that writes nothing no
+  longer counts towards the session total or adds an undo step.
+- An empty `check` points to `init`. Without a documentation root, `init`
+  suggests a first `track` command and explains how to choose a root.
+- `check` groups changed sources with unknown timing by document and
+  explains first-parent history once. `explain` and JSON keep every path.
+- `impact` shows up to ten uncited paths from Git or standard input by
+  default. It groups files in unsearched projects separately.
 - Source Sentry refuses an owner lockfile,
   `.source-sentry/remotes/<owner>.lock`, or a paired config whose owner name
   the commands could not write themselves: a name must use ASCII letters,

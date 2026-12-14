@@ -1,5 +1,6 @@
 //! Scripted keys and drawn grids against real temporary repositories.
 
+mod by_source;
 mod layout;
 mod states;
 

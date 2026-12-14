@@ -29,6 +29,7 @@ pub(super) fn full_diff(
 		None,
 		super::render::Paint::Plain,
 		FULL_DIFF_WIDTH,
+		None,
 	);
 	let viewer = match editor(workspace)? {
 		Some(editor) => Some(editor),

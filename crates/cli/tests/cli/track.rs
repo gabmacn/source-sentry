@@ -139,12 +139,19 @@ fn source_patterns_refuse_a_trailing_slash() {
 			"{}",
 			impact.stdout
 		);
-		assert!(
-			impact.stdout.contains("No document cites"),
-			"{}",
-			impact.stdout
-		);
+		assert_no_readable_citation(&impact.stdout);
 	}
+}
+
+/// An invalid source pattern leaves a partial answer. It must neither
+/// match the queried file nor claim that all declarations were searched.
+fn assert_no_readable_citation(stdout: &str) {
+	assert!(
+		stdout
+			.contains("No citation found for `src/a.rs` in the documents searched."),
+		"{stdout}"
+	);
+	assert!(stdout.contains("0 direct"), "{stdout}");
 }
 
 #[test]
@@ -213,7 +220,7 @@ fn an_invalid_brace_arm_contributes_no_citations() {
 			assert!(stdout.contains("invalid-pattern"), "{stdout}");
 			assert!(stdout.contains(reason), "{stdout}");
 			if args[0] == "impact" {
-				assert!(stdout.contains("No document cites"), "{stdout}");
+				assert_no_readable_citation(stdout);
 			}
 		}
 	}
