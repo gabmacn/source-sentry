@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::fmt::temporal::Pieces;
@@ -609,8 +609,17 @@ pub(crate) struct UntrackArgs {
 	pub(crate) ordered: Vec<SourceSpec>,
 }
 
-/// The arguments of `init`.
+/// The arguments of `init`. Without paths or `--all` it only previews, so
+/// the options that shape a registration, `--yes` among them, require one
+/// of the two rather than being ignored; `--dry-run` remains valid alone.
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("candidates").args(["paths", "all"])))]
+#[command(group(
+	ArgGroup::new("registration")
+		.args(["classes", "owners", "yes"])
+		.multiple(true)
+		.requires("candidates")
+))]
 pub(crate) struct InitArgs {
 	/// Candidates to register, as relative or absolute filesystem paths.
 	/// Without paths or `--all`, `init` only previews.

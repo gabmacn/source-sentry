@@ -128,6 +128,26 @@ fn adoptable() -> TestRepo {
 	repo
 }
 
+/// Without paths or `--all` nothing is registered, so the options that
+/// shape a registration are refused rather than silently ignored.
+#[test]
+fn registration_options_require_paths_or_all() {
+	let repo = adoptable();
+	for args in [
+		&["init", "--class", "guide"][..],
+		&["init", "--owner", "platform"],
+		&["init", "--yes"],
+		&["init", "--dry-run", "--yes"],
+	] {
+		let run = repo.run(args);
+		run.expect_code(64);
+		assert!(run.stderr.contains("--all"), "{args:?}: {}", run.stderr);
+	}
+	assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+	repo.run(&["init", "--dry-run"]).expect_code(0);
+}
+
 #[test]
 fn init_without_paths_only_previews() {
 	let repo = adoptable();
