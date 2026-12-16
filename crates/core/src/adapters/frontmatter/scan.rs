@@ -262,11 +262,16 @@ fn double_quoted(content: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 }
 
 /// The character a YAML double-quoted escape stands for, from the bytes after
-/// its backslash, and how many of them it uses.
+/// its backslash, and how many of them it uses. A numeric escape takes hex
+/// digits only: YAML refuses a sign, such as the `+` of `\u+02d`.
 fn escape(after: &[u8]) -> Option<(char, usize)> {
 	let hex = |digits: usize| {
-		let text = std::str::from_utf8(after.get(1..=digits)?).ok()?;
-		let code = u32::from_str_radix(text, 16).ok()?;
+		let text = after.get(1..=digits)?;
+		if !text.iter().all(u8::is_ascii_hexdigit) {
+			return None;
+		}
+
+		let code = u32::from_str_radix(std::str::from_utf8(text).ok()?, 16).ok()?;
 		Some((char::from_u32(code)?, 1 + digits))
 	};
 	let simple = |character: char| Some((character, 1));
@@ -875,6 +880,25 @@ mod tests {
 		assert_eq!(classify(b"url: http://x"), Kind::Key(false));
 		assert_eq!(classify(b"&a title: x"), Kind::Key(false));
 		assert_eq!(classify(b"!!str 'title': x"), Kind::Key(false));
+	}
+
+	/// A numeric escape takes hex digits only, as YAML does: one with a
+	/// sign is invalid, so its line starts no key.
+	#[test]
+	fn a_numeric_escape_with_a_sign_starts_no_key() {
+		assert_eq!(classify(b"\"source\\u002dsentry\": {}"), Kind::Key(true));
+		for line in [
+			&b"\"source\\u+02dsentry\": {}"[..],
+			b"\"source\\U+000002dsentry\": {}",
+			b"\"source\\x+dsentry\": {}",
+		] {
+			assert_eq!(
+				classify(line),
+				Kind::Other,
+				"{}",
+				String::from_utf8_lossy(line)
+			);
+		}
 	}
 
 	#[test]

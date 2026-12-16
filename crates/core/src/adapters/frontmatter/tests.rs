@@ -373,6 +373,19 @@ fn a_key_spelled_with_escapes_is_read() {
 	assert_eq!(read_str(text).unwrap().unwrap().owners, ["docs"]);
 }
 
+/// YAML refuses a sign in a numeric escape, so a key spelled with one is
+/// not the declaration, however it would decode, and it does not repeat the
+/// one that is.
+#[test]
+fn a_key_with_a_signed_escape_is_not_the_declaration() {
+	let alone = "---\n\"source\\u+02dsentry\": {owners: [docs]}\n---\n";
+	assert_eq!(read_str(alone), Ok(None));
+
+	let beside = "---\nsource-sentry: {owners: [docs]}\n\
+	              \"source\\u+02dsentry\": {owners: [legal]}\n---\n";
+	assert_eq!(read_str(beside), Ok(Some(owned_by(&["docs"]))));
+}
+
 #[test]
 fn a_write_that_would_break_an_alias_is_refused() {
 	let text = "---\nsource-sentry: &shared\n  sources:\n    - path: /a.txt\n\
