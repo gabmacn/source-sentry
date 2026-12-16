@@ -870,7 +870,7 @@ impl MutateError {
 			Self::InvalidOwnerName { owner } => write!(
 				formatter,
 				"`{owner}` cannot name an owner lockfile; {}",
-				crate::model::OWNER_NAME_RULE
+				crate::model::owner_name_rule(owner)
 			),
 			Self::InvalidOwnerLockfileName { path, owner } => write!(
 				formatter,

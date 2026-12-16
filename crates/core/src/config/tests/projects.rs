@@ -88,4 +88,23 @@ fn paired_configs_with_names_the_commands_cannot_write_are_refused() {
 		"owners: [team]\n",
 	)]);
 	assert!(ConfigSet::load(&valid).is_ok());
+
+	let device = ".source-sentry/remotes/aux.yaml";
+	let Err(LoadError::Invalid(errors)) =
+		ConfigSet::load(&snapshot(&[(device, "owners: [team]\n")]))
+	else {
+		panic!("`aux` is refused");
+	};
+	let [error] = errors.as_slice() else {
+		panic!("one error for `aux`: {errors:?}");
+	};
+	assert_eq!(
+		error.correction.as_deref(),
+		Some(
+			"Rename the paired config and its owner lockfile; owner names avoid \
+			 the names Windows reserves for devices: `con`, `prn`, `aux`, `nul`, \
+			 `com1` to `com9` and `lpt1` to `lpt9`, in any case, alone or before \
+			 a `.`"
+		)
+	);
 }

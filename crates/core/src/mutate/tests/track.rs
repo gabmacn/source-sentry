@@ -701,6 +701,19 @@ fn other_refusals() {
 		matches!(error, MutateError::InvalidOwnerName { .. }),
 		"{error:?}"
 	);
+
+	let error = attempt(&request(
+		remote("abstract:video"),
+		Target::Remote {
+			project: crate::model::RepoPath::ROOT,
+			owner: "Con".to_owned(),
+		},
+		Vec::new(),
+	));
+	assert!(
+		matches!(&error, MutateError::InvalidOwnerName { owner } if owner == "Con"),
+		"{error:?}"
+	);
 }
 
 /// Cycles are rejected, whichever registration closes them.

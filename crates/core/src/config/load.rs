@@ -20,6 +20,7 @@ use crate::evaluate::schedule::TimeZone;
 use crate::graph::{components, cycle_through};
 use crate::model::{
 	ClassName, OWNER_NAME_RULE, Position, RepoPath, is_owner_name,
+	owner_name_rule,
 };
 use crate::ports::{BackendError, Revision, Snapshot};
 use crate::yaml::quote;
@@ -238,7 +239,8 @@ impl Files {
 				} else {
 					format!(
 						"Rename the paired config and its owner lockfile; owner names \
-						 {OWNER_NAME_RULE}"
+						 {}",
+						owner_name_rule(owner)
 					)
 				};
 				errors.push(error.correct(correction));

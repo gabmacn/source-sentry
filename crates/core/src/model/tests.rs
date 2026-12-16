@@ -392,3 +392,29 @@ fn owner_names_are_portable_file_names() {
 		assert!(!is_owner_name(owner), "{owner}");
 	}
 }
+
+/// Git for Windows refuses a path whose name Windows reserves for a device,
+/// alone or before a `.`, so such an owner could not be checked out there.
+#[test]
+fn owner_names_are_not_windows_device_names() {
+	for owner in [
+		"con", "CON", "Prn", "aux", "NUL", "com1", "COM9", "lpt1", "Lpt9", "con.a",
+		"nul.lock", "aux.",
+	] {
+		assert!(!is_owner_name(owner), "{owner}");
+	}
+
+	for owner in [
+		"com0",
+		"lpt0",
+		"com10",
+		"lpt",
+		"conx",
+		"con-a",
+		"con_a",
+		"a.con",
+		"legal.nul",
+	] {
+		assert!(is_owner_name(owner), "{owner}");
+	}
+}

@@ -85,6 +85,34 @@ fn owner_lockfiles_with_names_the_commands_cannot_write_are_refused() {
 	}
 }
 
+/// An owner lockfile named after a Windows device is refused with the rule
+/// it breaks, since Git for Windows cannot check it out.
+#[test]
+fn owner_lockfiles_named_after_windows_devices_are_refused() {
+	let lockfile = r#"{"schema":1,"documents":{"abstract:a":{}},"retired":{}}"#;
+	for owner in ["con", "NUL", "com1", "lpt9.team"] {
+		let file = format!(".source-sentry/remotes/{owner}.lock");
+		let remote = snapshot(&[(file.as_str(), lockfile)]);
+		let configs = ConfigSet::load(&remote).unwrap();
+		let inventory = discover(&remote, &configs).unwrap();
+		assert!(inventory.claims.is_empty(), "{owner}");
+
+		let [diagnostic] = inventory.diagnostics.as_slice() else {
+			panic!("one diagnostic for `{owner}`: {:?}", inventory.diagnostics);
+		};
+		assert_eq!(diagnostic.kind, DiagnosticKind::InvalidLockfile, "{owner}");
+		assert_eq!(
+			diagnostic.message,
+			format!(
+				"`{owner}` cannot name an owner lockfile. Rename the owner lockfile \
+				 and its paired config; owner names avoid the names Windows \
+				 reserves for devices: `con`, `prn`, `aux`, `nul`, `com1` to `com9` \
+				 and `lpt1` to `lpt9`, in any case, alone or before a `.`"
+			)
+		);
+	}
+}
+
 /// Owner lockfiles with valid names are read as before.
 #[test]
 fn owner_lockfiles_with_valid_names_are_read() {

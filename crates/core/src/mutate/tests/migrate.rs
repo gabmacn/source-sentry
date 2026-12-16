@@ -99,7 +99,7 @@ fn an_unreadable_schema_is_refused() {
 /// discovery refuses it, rather than reported current.
 #[test]
 fn an_owner_lockfile_with_an_invalid_name_is_refused() {
-	for owner in ["legal team", "team@other", ".hidden"] {
+	for owner in ["legal team", "team@other", ".hidden", "con"] {
 		let file = format!(".source-sentry/remotes/{owner}.lock");
 		let tree = Tree::new(&[(REPOSITORY, BASE), (&file, &lockfile(&[], &[]))]);
 		let error = migrate(&tree.snapshot, &tree.inventory).unwrap_err();
