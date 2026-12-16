@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{MutateError, Planned};
 use crate::adapters::lockfile::{
-	LocalLockfile, RemoteLockfile, SCHEMA, check_json,
+	LocalLockfile, RemoteLockfile, SCHEMA, check_json, without_bom,
 };
 use crate::claims::{DiagnosticKind, Inventory, LockfileKind};
 use crate::config::project_of;
@@ -137,7 +137,7 @@ fn schema_of(path: &RepoPath, bytes: &[u8]) -> Result<u64, MutateError> {
 		path: path.clone(),
 		reason,
 	};
-	let value: Value = serde_json::from_slice(bytes)
+	let value: Value = serde_json::from_slice(without_bom(bytes))
 		.map_err(|error| unreadable(format!("it is not valid JSON ({error})")))?;
 	let schema = value.get("schema").and_then(Value::as_u64);
 

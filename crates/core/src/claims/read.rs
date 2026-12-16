@@ -9,7 +9,9 @@ use super::{
 	is_source_sentry_file,
 };
 use crate::adapters::frontmatter::{self, FrontmatterError};
-use crate::adapters::lockfile::{LocalLockfile, LockfileError, RemoteLockfile};
+use crate::adapters::lockfile::{
+	LocalLockfile, LockfileError, RemoteLockfile, without_bom,
+};
 use crate::adapters::{Adapter, DeclarationError};
 use crate::model::{
 	DocumentId, Position, RepoPath, invalid_owner_lockfile_name, is_owner_name,
@@ -137,8 +139,10 @@ pub(super) fn lockfiles<S: Snapshot>(
 /// Positions for a successfully parsed JSON lockfile, in diagnostic field
 /// spelling. The shared YAML walker also reads JSON with key and item spans.
 /// Build this map once per lockfile, before distributing it among entries.
+/// A leading byte order mark is skipped, as parsing skips it; the mark is on
+/// the first line, so every line number stays the same.
 fn lockfile_lines(bytes: &[u8]) -> BTreeMap<String, u64> {
-	let Ok(text) = std::str::from_utf8(bytes) else {
+	let Ok(text) = std::str::from_utf8(without_bom(bytes)) else {
 		return BTreeMap::new();
 	};
 	crate::yaml::field_lines_with(text, |path, key| match path {

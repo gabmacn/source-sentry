@@ -28,9 +28,10 @@ pub(super) fn check(bytes: &[u8]) -> Result<(), LockfileError> {
 	walk(bytes, true)
 }
 
-/// Checks JSON syntax and duplicate keys before the schema is known.
+/// Checks JSON syntax and duplicate keys before the schema is known. A
+/// leading byte order mark is skipped, as the full parse skips it.
 pub(crate) fn check_json(bytes: &[u8]) -> Result<(), LockfileError> {
-	walk(bytes, false)
+	walk(super::without_bom(bytes), false)
 }
 
 /// Walks one JSON value, applying schema 1's array rules when requested.

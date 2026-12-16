@@ -203,6 +203,28 @@ fn lockfile_fields_keep_their_entry_keys_and_lines() {
 	}
 }
 
+/// A lockfile that starts with a byte order mark is read, and its fields
+/// keep the lines an editor shows.
+#[test]
+fn a_byte_order_mark_keeps_lockfile_lines() {
+	let inventory = inventory(&[
+		(
+			"docs/source-sentry.lock",
+			"\u{FEFF}{\n  \"documents\": {\n    \"a.md\": {\n      \"classes\": \
+			 [\"missing\"]\n    }\n  },\n  \"retired\": {},\n  \"schema\": 1\n}\n",
+		),
+		("docs/a.md", "# A\n"),
+	]);
+	assert!(inventory.lockfiles[0].parsed);
+
+	let diagnostic = only(&inventory, DiagnosticKind::UndeclaredClass);
+	assert_eq!(
+		diagnostic.location.field.as_deref(),
+		Some("documents[\"a.md\"].classes[0]")
+	);
+	assert_eq!(diagnostic.location.line, Some(4));
+}
+
 #[test]
 fn escaped_json_keys_use_the_decoded_diagnostic_spelling() {
 	let inventory = inventory(&[(

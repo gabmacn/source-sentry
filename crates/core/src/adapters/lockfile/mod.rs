@@ -5,9 +5,10 @@
 //! `.source-sentry/remotes/<owner>.lock`, keys each document by its
 //! [`RemoteIdentity`]. Both hold `documents`, `retired` and `schema`.
 //!
-//! Parsing is strict. Every object key must be unique, and objects cannot be
-//! written as arrays, which `serde_json` does not check on its own (see
-//! `shape`); `schema` must be [`SCHEMA`]; and every key and declaration is
+//! A leading UTF-8 byte order mark is skipped before anything is read.
+//! Parsing is otherwise strict. Every object key must be unique, and objects
+//! cannot be written as arrays, which `serde_json` does not check on its own
+//! (see `shape`); `schema` must be [`SCHEMA`]; and every key and declaration is
 //! validated for its kind of lockfile. A path may appear in both `documents`
 //! and `retired`, because a new document may reuse a retired path. Every
 //! retired key holds a non-empty list, oldest retirement first, with equal
@@ -17,7 +18,9 @@
 //! Writing is deterministic: keys are sorted at every level, sources by
 //! their declared path or pattern, and members by path; the output is
 //! pretty-printed with two-space indentation, one value per line, and ends
-//! with a newline. Writing a parsed canonical lockfile reproduces its bytes.
+//! with a newline. Writing a parsed canonical lockfile reproduces its bytes,
+//! apart from a byte order mark, which writing never adds; a command that
+//! rewrites a lockfile puts back the mark the lockfile was read with.
 
 mod shape;
 
@@ -537,8 +540,20 @@ fn validate_tombstones(
 	Ok(())
 }
 
+/// A UTF-8 byte order mark, which some editors write at the start of a file:
+/// Windows PowerShell 5.1's `Set-Content -Encoding UTF8` among them.
+pub(crate) const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// `bytes` without one leading [`BOM`]. JSON has no place for the mark, so a
+/// lockfile is read from after it, as frontmatter is.
+pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
+	bytes.strip_prefix(BOM).unwrap_or(bytes)
+}
+
 /// Parses `bytes` up to the point where keys need interpreting.
 fn parse_raw(bytes: &[u8]) -> Result<RawLockfile, LockfileError> {
+	let bytes = without_bom(bytes);
+
 	if let Err(error) = check_schema(bytes) {
 		check_json(bytes)?;
 		return Err(error);

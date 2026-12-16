@@ -15,7 +15,7 @@ use super::repo::{
 	LockfileEntry, Placed, Repo, lockfile_path, remote_lockfile_path,
 };
 use crate::adapters::frontmatter;
-use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile};
+use crate::adapters::lockfile::{BOM, LocalLockfile, RemoteLockfile};
 use crate::claims::Claim;
 use crate::model::{Declaration, RepoPath};
 use crate::ports::{
@@ -28,6 +28,9 @@ struct Loaded<T> {
 	/// The lockfile as the snapshot holds it, with the hash of the bytes it
 	/// was parsed from, or `None` when it does not exist yet.
 	original: Option<(T, BytesHash)>,
+	/// Whether those bytes start with a byte order mark, which a rewrite
+	/// keeps, as a frontmatter rewrite does.
+	bom: bool,
 	/// The lockfile as edited.
 	current: T,
 }
@@ -52,6 +55,16 @@ impl<T: PartialEq> Loaded<T> {
 			Some((_, read)) if empty => Fate::Delete(*read),
 			None if empty => Fate::Keep,
 			Some(_) | None => Fate::Write,
+		}
+	}
+
+	/// `canonical`, the lockfile's written bytes, after the byte order mark
+	/// that the lockfile was read with, if it had one.
+	fn with_bom(&self, canonical: Vec<u8>) -> Vec<u8> {
+		if self.bom {
+			[BOM, canonical.as_slice()].concat()
+		} else {
+			canonical
 		}
 	}
 }
@@ -104,8 +117,10 @@ impl Edits {
 			Entry::Occupied(entry) => Ok(&mut entry.into_mut().current),
 			Entry::Vacant(entry) => {
 				let path = lockfile_path(directory);
+				let mut bom = false;
 				let original = if repo.tracked.contains(&path) {
 					let bytes = repo.snapshot.read(&path)?;
+					bom = bytes.starts_with(BOM);
 					let lockfile = LocalLockfile::parse_in_project(
 						&crate::config::project_of(&repo.inventory.projects, directory),
 						directory,
@@ -116,11 +131,17 @@ impl Edits {
 				} else {
 					None
 				};
+
 				let current = original.as_ref().map_or_else(
 					|| LocalLockfile::new(directory.clone()),
 					|(lockfile, _)| lockfile.clone(),
 				);
-				Ok(&mut entry.insert(Loaded { original, current }).current)
+				let loaded = Loaded {
+					original,
+					bom,
+					current,
+				};
+				Ok(&mut entry.insert(loaded).current)
 			}
 		}
 	}
@@ -142,19 +163,27 @@ impl Edits {
 			Entry::Occupied(entry) => Ok(&mut entry.into_mut().current),
 			Entry::Vacant(entry) => {
 				let path = remote_lockfile_path(project, owner)?;
+				let mut bom = false;
 				let original = if repo.tracked.contains(&path) {
 					let bytes = repo.snapshot.read(&path)?;
+					bom = bytes.starts_with(BOM);
 					let lockfile = RemoteLockfile::parse_in_project(project, &bytes)
 						.map_err(|error| MutateError::InvalidLockfile { path, error })?;
 					Some((lockfile, BytesHash::of(&bytes)))
 				} else {
 					None
 				};
+
 				let current = original
 					.as_ref()
 					.map(|(lockfile, _)| lockfile.clone())
 					.unwrap_or_default();
-				Ok(&mut entry.insert(Loaded { original, current }).current)
+				let loaded = Loaded {
+					original,
+					bom,
+					current,
+				};
+				Ok(&mut entry.insert(loaded).current)
 			}
 		}
 	}
@@ -258,7 +287,8 @@ impl Edits {
 	/// Writes every changed file and returns the plan, sorted by path.
 	///
 	/// - A changed lockfile is written with its adapter's `to_bytes` and
-	///   parsed back. One that the change leaves with no documents and no
+	///   parsed back, and keeps the byte order mark it was read with, if
+	///   any. One that the change leaves with no documents and no
 	///   tombstones is deleted instead, and a new one that would be empty is
 	///   never created.
 	/// - A document's frontmatter is rewritten with [`frontmatter::write`] and
@@ -294,11 +324,11 @@ impl Edits {
 			match loaded.fate(empty) {
 				Fate::Keep => {}
 				Fate::Write => {
-					let bytes = write_local(
+					let bytes = loaded.with_bom(write_local(
 						&crate::config::project_of(&repo.inventory.projects, &path),
 						&path,
 						lockfile,
-					)?;
+					)?);
 					if let Some((_, hash)) = loaded.original {
 						read.insert(path.clone(), hash);
 					}
@@ -314,7 +344,7 @@ impl Edits {
 			match loaded.fate(empty) {
 				Fate::Keep => {}
 				Fate::Write => {
-					let bytes = write_remote(&project, &path, lockfile)?;
+					let bytes = loaded.with_bom(write_remote(&project, &path, lockfile)?);
 					if let Some((_, hash)) = loaded.original {
 						read.insert(path.clone(), hash);
 					}

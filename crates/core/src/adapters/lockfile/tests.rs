@@ -165,6 +165,34 @@ fn the_remote_example_round_trips() {
 	);
 }
 
+/// Windows PowerShell 5.1 writes a byte order mark with
+/// `Set-Content -Encoding UTF8`. Both readers skip one at the start, and
+/// only there.
+#[test]
+fn a_leading_byte_order_mark_is_skipped() {
+	let local = local_example();
+	let remote = remote_example();
+
+	let marked = format!("\u{FEFF}{local}");
+	assert_eq!(parse_local(&marked).unwrap(), parse_local(&local).unwrap());
+	assert!(check_json(marked.as_bytes()).is_ok());
+	let marked = format!("\u{FEFF}{remote}");
+	assert_eq!(
+		parse_remote(&marked).unwrap(),
+		parse_remote(&remote).unwrap()
+	);
+
+	for misplaced in [
+		format!("\u{FEFF}\u{FEFF}{local}"),
+		format!(" \u{FEFF}{local}"),
+	] {
+		assert!(
+			matches!(parse_local(&misplaced), Err(LockfileError::Syntax { .. })),
+			"{misplaced:?}"
+		);
+	}
+}
+
 #[test]
 fn a_lockfile_at_the_repository_root_round_trips() {
 	let example = local_example();

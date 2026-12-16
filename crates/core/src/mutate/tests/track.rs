@@ -229,6 +229,56 @@ fn an_explicit_ancestor_directory_is_accepted() {
 	tree.apply(&planned.plan).assert_clean();
 }
 
+/// A lockfile that starts with a byte order mark is read, and a rewrite
+/// keeps the mark, as a frontmatter rewrite does. A lockfile without one
+/// does not gain one.
+#[test]
+fn a_rewritten_lockfile_keeps_its_byte_order_mark() {
+	let owner = ".source-sentry/remotes/legal.lock";
+	for mark in ["\u{FEFF}", ""] {
+		let marked = format!("{mark}{}", lockfile(&[], &[]));
+		let tree = fixture(&[("source-sentry.lock", &marked), (owner, &marked)]);
+		tree.assert_clean();
+
+		let local_request =
+			request(local("docs/guide.md"), nearest(), vec![source("/src/a.rs")]);
+		let mut remote_request = request(
+			remote("abstract:video"),
+			Target::Remote {
+				project: crate::model::RepoPath::ROOT,
+				owner: "legal".to_owned(),
+			},
+			vec![source("/src/a.rs")],
+		);
+		remote_request.url = Some("https://example.com/video".to_owned());
+
+		let mut after = tree;
+		for request in [local_request, remote_request] {
+			let planned =
+				track(&after.snapshot, &after.configs, &after.inventory, &request)
+					.unwrap();
+			after = after.apply(&planned.plan);
+		}
+
+		after.assert_clean();
+		assert_eq!(
+			after.claim(&local("docs/guide.md")).mode,
+			Mode::LocalLockfile
+		);
+		assert_eq!(
+			after.claim(&remote("abstract:video")).mode,
+			Mode::RemoteLockfile {
+				owner: "legal".to_owned(),
+			}
+		);
+		for file in ["source-sentry.lock", owner] {
+			let text = after.text(file);
+			assert_eq!(text.starts_with('\u{FEFF}'), !mark.is_empty(), "{text:?}");
+			assert!(text.contains("\"schema\": 1"), "{text:?}");
+		}
+	}
+}
+
 /// An owner lockfile is created with the identity and a `url`.
 #[test]
 fn a_remote_document_goes_to_its_owner_lockfile() {

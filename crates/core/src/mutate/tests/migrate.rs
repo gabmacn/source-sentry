@@ -29,6 +29,25 @@ fn a_current_tree_plans_nothing() {
 	);
 }
 
+/// The schema is read after a leading byte order mark, as the lockfile is.
+#[test]
+fn a_byte_order_mark_does_not_hide_the_schema() {
+	let marked = format!("\u{FEFF}{}", lockfile(&[], &[]));
+	let tree =
+		Tree::new(&[(REPOSITORY, BASE), ("docs/source-sentry.lock", &marked)]);
+	tree.assert_clean();
+
+	let planned = migrate(&tree.snapshot, &tree.inventory).unwrap();
+	assert_eq!(planned.plan.writes, [] as [PlannedWrite; 0]);
+	assert_eq!(
+		planned.summary.lockfiles,
+		[LockfileSchema {
+			path: path("docs/source-sentry.lock"),
+			schema: 1,
+		}]
+	);
+}
+
 #[test]
 fn an_unknown_schema_is_refused() {
 	let tree = Tree::new(&[
