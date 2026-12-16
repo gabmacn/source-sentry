@@ -526,6 +526,39 @@ fn a_session_with_nothing_to_review_closes_after_a_final_evaluation() {
 	);
 }
 
+/// A terminal that fails during the session, such as a keyboard that can
+/// no longer be read, still ends it with the closing: the reviews recorded
+/// before it are listed, since the screen that reported them is gone, and
+/// the failure is returned with its operational exit code.
+#[test]
+fn a_terminal_failure_still_lists_what_was_recorded() {
+	use super::super::super::closing::Part;
+	use crate::exit::{self, Failure};
+
+	let repo = super::fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+
+	let failed =
+		Failure::new(exit::OPERATIONAL, "cannot read the keyboard: gone");
+	let mut parts = Vec::new();
+	let closed = super::super::close(&mut app, Err(failed), |closing, part| {
+		parts.push((part, closing.part(part, true)));
+	});
+
+	let Err(failure) = closed else {
+		panic!("the terminal's failure is returned");
+	};
+	assert_eq!(failure.code, exit::OPERATIONAL);
+	assert_eq!(failure.message, "cannot read the keyboard: gone");
+	assert_eq!(
+		parts[0],
+		(Part::Known, "Recorded 1 review.\n  docs/a.md".to_owned())
+	);
+	assert_eq!(parts[1].0, Part::Evaluated);
+}
+
 /// A name that no review could be recorded under, such as an email
 /// address, is refused in the header: git's configuration and the session
 /// keep the name they had, and the notice gives the reason.

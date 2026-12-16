@@ -25,7 +25,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 
 use self::app::{App, Flow, Key, Target};
-use super::closing::Writer;
+use super::closing::{Closing, Part, Writer};
 use super::external;
 use crate::cli::ReviewArgs;
 use crate::exit::{self, Failure};
@@ -51,7 +51,8 @@ pub(super) fn supported() -> bool {
 ///
 /// Fails as the line mode does, and when the terminal cannot be taken over.
 /// A write that fails after others of the same answer were recorded fails
-/// once the closing has listed them.
+/// once the closing has listed them, as does a terminal that fails during
+/// the session.
 pub(super) fn run(
 	workspace: &Workspace,
 	args: &ReviewArgs,
@@ -65,19 +66,32 @@ pub(super) fn run(
 /// then ends the session as both modes do: what it recorded at once, then
 /// what remains after a final evaluation.
 fn review(app: &mut App, quiet: bool) -> Result<(), Failure> {
-	let mut stopped = None;
+	let mut ran = Ok(None);
 	if !app.sidebar.open.is_empty() {
 		release_mouse_on_panic();
 		let mut terminal = take_over()?;
-		let result = events(&mut terminal, app);
+		ran = events(&mut terminal, app);
 		hand_back();
-		stopped = result?;
 	}
+
 	// The alternate screen leaves nothing behind, so no blank line is needed.
 	let mut closing = Writer::new(quiet, false);
-	let closed = app
-		.session
-		.finish(|summary, part| closing.show(summary, part));
+	close(app, ran, |summary, part| closing.show(summary, part))
+}
+
+/// Ends the session once the screen has closed, after `ran`, what the
+/// event loop returned: `show` presents what was recorded and what remains,
+/// then the failure that stopped the session, if any, is returned. A
+/// failure of the terminal itself, such as a keyboard that can no longer be
+/// read, stops the session as a failed write does. The reviews recorded
+/// before it are still listed, since the screen that reported them is gone.
+fn close(
+	app: &mut App,
+	ran: Result<Option<Failure>, Failure>,
+	show: impl FnMut(&Closing, Part),
+) -> Result<(), Failure> {
+	let stopped = ran.unwrap_or_else(Some);
+	let closed = app.session.finish(show);
 	stopped.map_or(closed, Err)
 }
 
