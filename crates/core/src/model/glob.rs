@@ -28,8 +28,10 @@ use crate::model::{
 /// Matching uses gitignore-style glob conventions on the whole repository
 /// path: `*`, `?` and classes such as `[*]` never match `/`, while `**`
 /// matches any number of directories when it is a whole component (elsewhere
-/// it acts as `*`). Each brace alternative uses its own component boundaries,
-/// including resolution of empty, `.` and `..` components. For example,
+/// it acts as `*`). `?` and a class match one character, such as `é`,
+/// however many bytes it takes. Each brace alternative uses its own
+/// component boundaries, including resolution of empty, `.` and `..`
+/// components. For example,
 /// `input/{**,./a}/leaf.rs` can match `input/leaf.rs` and `input/a/leaf.rs`.
 /// An empty alternative can omit part of the pattern, as in `{,a}b.txt`.
 /// Every arm must leave a nonempty body without a trailing slash, and must
@@ -279,8 +281,8 @@ impl SourceGlob {
 			.collect::<Vec<_>>();
 		let prefix = pattern_prefix(&literal)?;
 		let glob = spell(&components, None);
-		let matcher =
-			compile_path_glob(&glob, false).map_err(PatternProblem::Glob)?;
+		let matcher = compile_path_glob(&glob, false, Unit::Character)
+			.map_err(PatternProblem::Glob)?;
 		let alternatives = if body.contains('{') {
 			let has_globstar =
 				body.bytes().filter(|&byte| byte == b'*').take(2).count() == 2;
@@ -387,13 +389,15 @@ impl SourceGlob {
 
 	/// A globset candidate filter that accepts every match of this pattern.
 	/// Brace alternatives with normalized components, globstars or empty
-	/// arms need the full matcher to be tested.
+	/// arms need the full matcher to be tested. The glob library reads `?`
+	/// and a class as one byte, so each is widened to `*`, which accepts any
+	/// one character, however many bytes it takes.
 	pub(crate) fn prefilter(&self) -> Result<Glob, globset::Error> {
 		let glob = match self.matcher {
-			Matcher::Regex(_) => self.glob.as_str(),
-			Matcher::Alternatives(_) => "**",
+			Matcher::Regex(_) => widened(&self.glob),
+			Matcher::Alternatives(_) => Cow::Borrowed("**"),
 		};
-		path_glob(glob, false)
+		path_glob(&glob, false)
 	}
 
 	/// Whether the pattern matches `path`, excluding Source Sentry lockfiles.
@@ -403,10 +407,9 @@ impl SourceGlob {
 			return false;
 		}
 
-		let bytes = path.as_str().as_bytes();
 		match &self.matcher {
-			Matcher::Regex(matcher) => matcher.is_match(bytes),
-			Matcher::Alternatives(matcher) => matcher.is_match(bytes),
+			Matcher::Regex(matcher) => matcher.is_match(path.as_str().as_bytes()),
+			Matcher::Alternatives(matcher) => matcher.is_match(path.as_str()),
 		}
 	}
 
@@ -420,6 +423,34 @@ impl SourceGlob {
 			.cloned()
 			.collect()
 	}
+}
+
+/// `glob` with each `?` and each class written as `*`, which matches every
+/// path either matches, and more. A glob without them is returned as it is.
+fn widened(glob: &str) -> Cow<'_, str> {
+	if !glob.contains(['?', '[']) {
+		return Cow::Borrowed(glob);
+	}
+
+	let mut widened = String::with_capacity(glob.len());
+	let mut copied = 0;
+	let mut bytes = glob.bytes().enumerate().peekable();
+	while let Some((start, byte)) = bytes.next() {
+		let end = match byte {
+			b'?' => start,
+			b'[' => match alternatives::class_end(&mut bytes) {
+				Some(end) => end,
+				None => break,
+			},
+			_ => continue,
+		};
+		widened.push_str(&glob[copied..start]);
+		widened.push('*');
+		copied = end + 1;
+	}
+
+	widened.push_str(&glob[copied..]);
+	Cow::Owned(widened)
 }
 
 /// Split a pattern before the component that first uses glob syntax.
@@ -482,8 +513,20 @@ fn pattern_prefix(components: &[&str]) -> Result<RepoPath, PatternProblem> {
 	})
 }
 
+/// What `?` and a character class consume of a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+	/// One character, a Unicode scalar value, as source globs read a path.
+	Character,
+	/// One byte, as git reads a `.gitignore` pattern, so that `?` takes one
+	/// of the two bytes of `é`.
+	Byte,
+}
+
 /// Compiles a path glob with the caller's escape rules and with `/`
 /// excluded from `*`, `?` and both positive and negated character classes.
+/// `?` and each class consume one `unit` of the path; `*` and `**` match the
+/// same paths whatever the unit.
 ///
 /// # Errors
 ///
@@ -492,15 +535,20 @@ fn pattern_prefix(components: &[&str]) -> Result<RepoPath, PatternProblem> {
 pub(crate) fn compile_path_glob(
 	glob: &str,
 	backslash_escape: bool,
+	unit: Unit,
 ) -> Result<Regex, String> {
 	let glob = path_glob(glob, backslash_escape)
 		.map_err(|error| error.kind().to_string())?;
+	let source = match unit {
+		Unit::Character => Cow::Owned(character_regex(glob.regex())?),
+		Unit::Byte => Cow::Borrowed(glob.regex()),
+	};
 
 	// Globset emits flat regex classes and escapes literal brackets, but
 	// literal_separator only affects the star and question-mark tokens.
 	// Intersect each complete class with `[^/]`, including its negation.
-	let mut regex = String::with_capacity(glob.regex().len());
-	let mut characters = glob.regex().chars();
+	let mut regex = String::with_capacity(source.len());
+	let mut characters = source.chars();
 	while let Some(character) = characters.next() {
 		match character {
 			'\\' => {
@@ -517,6 +565,48 @@ pub(crate) fn compile_path_glob(
 		.dot_matches_new_line(true)
 		.build()
 		.map_err(|error| error.to_string())
+}
+
+/// Globset's regex `source`, rewritten to read characters. Globset turns
+/// Unicode off, with a leading `(?-u)`, and spells each non-ASCII character
+/// as the `\xNN` escapes of its UTF-8 bytes, so that `?` and a class consume
+/// one byte, and `[é]` holds two bytes rather than one character. With
+/// Unicode on, and each run of such escapes written as the characters it
+/// encodes, they consume one character, and a range such as `[à-é]` spans
+/// characters. Other escapes are copied as they are.
+fn character_regex(source: &str) -> Result<String, String> {
+	let invalid =
+		|| format!("the glob library wrote an unexpected regex: {source}");
+	let source = source.strip_prefix("(?-u)").unwrap_or(source);
+	let mut rewritten = String::with_capacity(source.len());
+	let mut encoded = Vec::new();
+	let mut characters = source.chars();
+	while let Some(character) = characters.next() {
+		let escaped = (character == '\\').then(|| characters.next());
+		if let Some(Some('x')) = escaped {
+			let mut byte = 0;
+			for _ in 0..2 {
+				let digit = characters.next().and_then(|digit| digit.to_digit(16));
+				byte = byte * 16 + digit.ok_or_else(invalid)?;
+			}
+			encoded.push(u8::try_from(byte).map_err(|_| invalid())?);
+			continue;
+		}
+
+		// Globset escapes every byte of a character, so a run of escapes
+		// ends with a whole character.
+		let decoded =
+			String::from_utf8(std::mem::take(&mut encoded)).map_err(|_| invalid())?;
+		rewritten.push_str(&decoded);
+		rewritten.push(character);
+		if let Some(escaped) = escaped {
+			rewritten.extend(escaped);
+		}
+	}
+
+	let decoded = String::from_utf8(encoded).map_err(|_| invalid())?;
+	rewritten.push_str(&decoded);
+	Ok(rewritten)
 }
 
 /// Build a globset pattern with the shared path and escape rules.

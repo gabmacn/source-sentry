@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use regex::bytes::Regex;
 
-use super::{PatternProblem, RepoPath, compile_path_glob, components, spell};
+use super::{
+	PatternProblem, RepoPath, Unit, compile_path_glob, components, spell,
+};
 
 mod parents;
 mod spelling;
@@ -292,7 +294,7 @@ impl Alternatives {
 
 	/// Match every byte of a repository path. Each state is visited once,
 	/// even when several arms lead to the same suffix and path offset.
-	pub(super) fn is_match(&self, path: &[u8]) -> bool {
+	pub(super) fn is_match(&self, path: &str) -> bool {
 		let mut pending = vec![State {
 			step: self.start,
 			offset: 0,
@@ -305,7 +307,7 @@ impl Alternatives {
 			}
 
 			let State { step, offset, mode } = state;
-			let byte = path.get(offset).copied();
+			let byte = path.as_bytes().get(offset).copied();
 			let mut advance = |step, offset, mode| {
 				pending.push(State { step, offset, mode });
 			};
@@ -348,13 +350,13 @@ impl Alternatives {
 					advance(*next, offset, Mode::ComponentBody);
 				}
 				(Step::Match(atom, next), _) => {
-					if let Some(byte) = byte.filter(|&byte| atom.matches(byte)) {
-						let mode = if byte == b'/' {
+					if let Some(length) = atom.matched(path, offset) {
+						let mode = if byte == Some(b'/') {
 							Mode::ComponentStart
 						} else {
 							Mode::ComponentBody
 						};
-						advance(*next, offset + 1, mode);
+						advance(*next, offset + length, mode);
 					}
 				}
 			}
@@ -364,13 +366,28 @@ impl Alternatives {
 }
 
 impl Atom {
-	/// Match one byte with the source pattern's separator rules.
-	fn matches(&self, byte: u8) -> bool {
+	/// How many bytes of `path` the atom matches at `offset`, with the source
+	/// pattern's separator rules: a literal matches its own byte, while `?`
+	/// and a class match the whole character that starts there, never `/`,
+	/// and nothing at an offset inside a character. A star is matched by
+	/// the caller.
+	fn matched(&self, path: &str, offset: usize) -> Option<usize> {
+		let character = || path.get(offset..)?.chars().next();
 		match self {
-			Self::Byte(literal) => *literal == byte,
-			Self::Any => byte != b'/',
-			Self::Class { matcher, .. } => matcher.is_match(&[byte]),
-			Self::Star => false,
+			Self::Byte(literal) => {
+				(path.as_bytes().get(offset) == Some(literal)).then_some(1)
+			}
+			Self::Any => character()
+				.filter(|&character| character != '/')
+				.map(char::len_utf8),
+			Self::Class { matcher, .. } => {
+				let character = character()?;
+				let mut encoded = [0; 4];
+				matcher
+					.is_match(character.encode_utf8(&mut encoded).as_bytes())
+					.then(|| character.len_utf8())
+			}
+			Self::Star => None,
 		}
 	}
 }
@@ -424,7 +441,7 @@ pub(super) fn normalize_class_components(
 }
 
 /// Consume a class after its open bracket. The first member may be `]`.
-fn class_end(
+pub(super) fn class_end(
 	bytes: &mut Peekable<impl Iterator<Item = (usize, u8)>>,
 ) -> Option<usize> {
 	if matches!(bytes.peek(), Some((_, b'!' | b'^'))) {
@@ -451,7 +468,7 @@ fn tokens(glob: &str) -> Result<Vec<Token>, String> {
 					return Err("unclosed character class".into());
 				};
 				let spelled = &glob[start..=end];
-				let class = compile_path_glob(spelled, false)?;
+				let class = compile_path_glob(spelled, false, Unit::Character)?;
 				Token::Atom(Atom::Class {
 					matcher: class,
 					spelling: Arc::from(spelled),

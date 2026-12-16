@@ -9,7 +9,7 @@ use std::str::Chars;
 use globset::ErrorKind;
 use regex::Regex;
 
-use crate::model::{RepoPath, compile_path_glob};
+use crate::model::{RepoPath, Unit, compile_path_glob};
 use crate::yaml::quote;
 
 /// Why a pattern was rejected, and how to fix it when that is known.
@@ -126,7 +126,10 @@ impl PathPattern {
 			glob.push_str("/*");
 		}
 
-		let matcher = compile_path_glob(&glob, true).map_err(PatternError::new)?;
+		// Git reads a `.gitignore` pattern one byte at a time, so `?` and a
+		// class take one byte of a non-ASCII character here, as there.
+		let matcher =
+			compile_path_glob(&glob, true, Unit::Byte).map_err(PatternError::new)?;
 		Ok(Self {
 			source: source.to_owned(),
 			anchor: RepoPath::ROOT,
@@ -837,6 +840,24 @@ mod tests {
 				&["a", "b", "-", "0", "d"],
 				&[true, true, true, true, false],
 			),
+		] {
+			assert_eq!(matches(pattern, names), expected, "{pattern}");
+		}
+	}
+
+	/// Git reads a pattern one byte at a time, so that `?` and a class take
+	/// one of the two bytes of `é`. The answers are those of
+	/// `git check-ignore --no-index`, unlike a source glob's.
+	#[test]
+	fn non_ascii_names_are_read_by_the_byte_as_in_gitignore() {
+		for (pattern, names, expected) in [
+			("caf?.md", &["café.md", "cafe.md"][..], &[false, true][..]),
+			("caf??.md", &["café.md"], &[true]),
+			("[é]x", &["éx"], &[false]),
+			("[é][é]x", &["éx"], &[true]),
+			("x[!a]", &["xé", "xb"], &[false, true]),
+			("x[!a][!a]", &["xé"], &[true]),
+			("[![:alpha:]][![:alpha:]]", &["é"], &[true]),
 		] {
 			assert_eq!(matches(pattern, names), expected, "{pattern}");
 		}

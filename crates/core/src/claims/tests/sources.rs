@@ -478,6 +478,48 @@ fn source_classes_do_not_match_a_separator() {
 	}
 }
 
+/// `?` and a class match one character, however many bytes it takes, both
+/// in the plain matcher and in the brace graph, which an empty arm selects.
+/// `*` and `**` match as before. The candidate filter of `impact` accepts
+/// every match.
+#[test]
+fn source_wildcards_and_classes_match_one_character() {
+	for (pattern, name, expected) in [
+		("/docs/caf?.md", "docs/café.md", true),
+		("/docs/caf??.md", "docs/café.md", false),
+		("/docs/caf??.md", "docs/cafés.md", true),
+		("/[é]x", "éx", true),
+		("/[é]x", "ex", false),
+		("/x[!a]", "xé", true),
+		("/x[!a]", "xa", false),
+		("/x[!é]", "xé", false),
+		("/x[!é]", "xe", true),
+		("/[à-é]", "è", true),
+		("/[à-é]", "ê", false),
+		("/[à-é]", "a", false),
+		("/é?.md", "éé.md", true),
+		("/caf*.md", "café.md", true),
+		("/**/é.md", "a/b/é.md", true),
+	] {
+		let braced = format!("/{{,unused/}}{}", &pattern[1..]);
+		for spelled in [pattern, &braced] {
+			let glob = SourceGlob::compile(None, spelled).unwrap();
+			let filter = glob.prefilter().unwrap();
+			assert_eq!(
+				glob.is_match(&path(name)),
+				expected,
+				"{spelled} against {name}"
+			);
+			assert!(
+				!expected || filter.compile_matcher().is_match(name),
+				"the filter of {spelled} keeps {name}"
+			);
+		}
+		let graph = SourceGlob::compile(None, &braced).unwrap();
+		assert_eq!(graph.prefilter().unwrap().glob(), "**", "{braced}");
+	}
+}
+
 /// Both local and remote lockfiles are forbidden, even for sealed records;
 /// diagnostics retain the source's written line and document.
 #[test]

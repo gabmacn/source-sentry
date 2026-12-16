@@ -24,8 +24,8 @@ pub use declaration::{
 	SourceDecl, UnpairedAttestation, parse_date, whole_second,
 };
 pub use display::{PathDisplay, RecordedPaths};
-pub(crate) use glob::compile_path_glob;
 pub use glob::{PatternProblem, SourceGlob};
+pub(crate) use glob::{Unit, compile_path_glob};
 pub use identity::{DocumentId, IdentityError, RemoteIdentity, Service};
 pub use oid::{CommitId, HashAlgorithm, ObjectId, OidError};
 pub use owner::{OWNER_NAME_RULE, is_owner_name};
