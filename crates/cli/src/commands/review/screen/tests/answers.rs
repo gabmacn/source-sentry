@@ -386,6 +386,115 @@ fn a_confirmed_document_outside_the_named_ones_is_recorded() {
 	assert_eq!(app.notice.as_deref(), Some("Recorded 1 review."));
 }
 
+/// The picked documents, by their paths.
+fn picked(app: &App) -> Vec<String> {
+	app
+		.picks
+		.documents
+		.iter()
+		.map(|id| id.document.to_string())
+		.collect()
+}
+
+/// Closing the other documents lets go of those picked among them, which
+/// would otherwise take the next answer out of sight: `y` and `r` on the
+/// label then record nothing, and opening the list again brings no pick
+/// back. A document picked in the queue stays picked, and takes the answer
+/// alone.
+#[test]
+fn closing_the_other_documents_lets_go_of_those_picked_among_them() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	let (workspace, args) = (repo.workspace(), repo.args(&["docs/a.md"]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	let before = repo.read("source-sentry.lock");
+
+	press(
+		&mut app,
+		&[
+			Key::Char('o'),
+			Key::Down,
+			Key::Down,
+			Key::Char(' '),
+			Key::Down,
+			Key::Char(' '),
+		],
+	);
+	assert_eq!(picked(&app), ["docs/b.md", "docs/c.md"]);
+
+	press(&mut app, &[Key::Char('o')]);
+	assert_eq!(app.sidebar.cursor, Cursor::Others);
+	assert_eq!(picked(&app), Vec::<String>::new());
+	for key in ['y', 'r'] {
+		press(&mut app, &[Key::Char(key)]);
+		assert_eq!(app.overlay(), None, "`{key}` opened a confirmation");
+	}
+	assert_eq!(app.session.recorded, Vec::new());
+	assert_eq!(repo.read("source-sentry.lock"), before);
+
+	press(&mut app, &[Key::Char('o')]);
+	assert!(app.sidebar.expanded);
+	assert_eq!(picked(&app), Vec::<String>::new());
+
+	// A pick in the queue outlasts the closing; one among the others does not.
+	press(
+		&mut app,
+		&[
+			Key::Down,
+			Key::Char(' '),
+			Key::Up,
+			Key::Up,
+			Key::Char(' '),
+			Key::Char('o'),
+		],
+	);
+	assert_eq!(picked(&app), ["docs/a.md"]);
+
+	press(&mut app, &[Key::Char('r')]);
+	let Some(Overlay::Picked(comparisons, _, true)) = app.overlay() else {
+		panic!("expected the confirmation");
+	};
+	assert_eq!(comparisons.len(), 1);
+	assert_eq!(comparisons[0].0.document.to_string(), "docs/a.md");
+
+	press(&mut app, &[Key::Char('y')]);
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_null());
+}
+
+/// A picked document that leaves the queue on a new evaluation, while the
+/// other documents are closed, is let go of as closing them would: out of
+/// sight, it would still take the next answer.
+#[test]
+fn a_picked_document_that_leaves_the_queue_out_of_sight_is_let_go_of() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+	}));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char(' '), Key::Down, Key::Char(' ')]);
+	assert_eq!(picked(&app), ["docs/a.md", "docs/b.md"]);
+
+	// The cursor is on the document that stays in the queue, so the list of
+	// the others stays closed.
+	repo.attest("docs/a.md");
+	app.edited(Ok(())).unwrap();
+	assert_eq!((app.sidebar.open.len(), app.sidebar.expanded), (1, false));
+	assert_eq!(picked(&app), ["docs/b.md"]);
+
+	press(&mut app, &[Key::Char('r')]);
+	let Some(Overlay::Picked(comparisons, _, true)) = app.overlay() else {
+		panic!("expected the confirmation");
+	};
+	assert_eq!(comparisons.len(), 1);
+	assert_eq!(comparisons[0].0.document.to_string(), "docs/b.md");
+}
+
 /// A write that fails partway through a batch ends the session without
 /// hiding the reviews already written: the failure says how many were
 /// recorded and which document was not, and the closing lists them. A

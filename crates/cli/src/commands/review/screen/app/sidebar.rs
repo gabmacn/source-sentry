@@ -118,10 +118,13 @@ impl App<'_> {
 		self.select(self.sidebar.row(next));
 	}
 
-	/// Opens or closes the other documents. Closing them leaves the cursor
-	/// on their label when it was among them.
+	/// Opens or closes the other documents. Closing them lets go of those
+	/// picked among them, which would otherwise take an answer out of sight,
+	/// and leaves the cursor on their label when it was among them.
 	pub(super) fn toggle_others(&mut self) {
 		self.sidebar.expanded = !self.sidebar.expanded;
+		self.let_go_of_hidden();
+
 		if !self.sidebar.expanded && matches!(self.sidebar.cursor, Cursor::Other(_))
 		{
 			self.select(Cursor::Others);

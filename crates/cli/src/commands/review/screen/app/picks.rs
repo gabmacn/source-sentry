@@ -70,6 +70,23 @@ impl App<'_> {
 		}
 	}
 
+	/// Lets go of the picked documents that are out of sight: those among the
+	/// other documents while their list is closed. A pick carries no bar
+	/// there, yet it would take the next answer given to the picked.
+	pub(super) fn let_go_of_hidden(&mut self) {
+		if self.sidebar.expanded {
+			return;
+		}
+		let open = &self.sidebar.open;
+		let before = self.picks.documents.len();
+		self.picks.documents.retain(|id| open.contains(id));
+
+		// A range under way would pick them again from what it kept.
+		if self.picks.documents.len() != before {
+			self.picks.end_range();
+		}
+	}
+
 	/// Picks every document from where the range started to `row`, besides
 	/// what was picked before that range, and moves the cursor there. Going
 	/// back within a range lets go of its rows alone.

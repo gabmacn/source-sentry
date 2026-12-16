@@ -558,7 +558,9 @@ impl<'a> App<'a> {
 	/// is unchanged: its sources and what they were attested at, its facts,
 	/// its declaration and placement, and its own text, which no evaluation
 	/// reads, so it is read again. A caller drops what was written or edited
-	/// beforehand.
+	/// beforehand. A picked document that this evaluation moves among the
+	/// other documents while they are closed is let go of, as closing them
+	/// does.
 	fn rebuild(&mut self) -> Result<(), Failure> {
 		self.sidebar.open = self.session.pending()?;
 		if let Some(browser) = &mut self.browser {
@@ -611,6 +613,7 @@ impl<'a> App<'a> {
 		}
 		self.picks.documents.retain(|id| listed.contains(id));
 		self.sidebar.others = others;
+		self.let_go_of_hidden();
 		Ok(())
 	}
 
