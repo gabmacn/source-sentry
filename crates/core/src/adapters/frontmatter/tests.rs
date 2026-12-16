@@ -386,6 +386,22 @@ fn a_key_with_a_signed_escape_is_not_the_declaration() {
 	assert_eq!(read_str(beside), Ok(Some(owned_by(&["docs"]))));
 }
 
+/// YAML breaks a line at a lone `\r`, which the line scan does not: the
+/// declaration after one is still found, read and rewritten in place.
+#[test]
+fn a_lone_carriage_return_before_the_key_is_not_ambiguous() {
+	let text = "---\ntitle: a\r  b\nsource-sentry: {owners: [docs]}\n---\nBody\n";
+	assert_eq!(read_str(text), Ok(Some(owned_by(&["docs"]))));
+	assert_eq!(
+		write_str(text, Some(&owned_by(&["legal"]))).unwrap(),
+		"---\ntitle: a\r  b\nsource-sentry:\n  owners: ['legal']\n---\nBody\n"
+	);
+	assert_eq!(
+		write_str(text, None).unwrap(),
+		"---\ntitle: a\r  b\n---\nBody\n"
+	);
+}
+
 #[test]
 fn a_write_that_would_break_an_alias_is_refused() {
 	let text = "---\nsource-sentry: &shared\n  sources:\n    - path: /a.txt\n\

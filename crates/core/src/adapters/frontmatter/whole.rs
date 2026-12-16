@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
-use serde_saphyr::Spanned;
+use serde_saphyr::{Span, Spanned};
 
 use super::{KEY, scan};
 
@@ -15,10 +15,20 @@ use super::{KEY, scan};
 #[derive(Debug, PartialEq)]
 pub(super) struct Whole {
 	/// The file lines, counting the opening `---` as line 1, of the
-	/// top-level keys that decode to `source-sentry`.
+	/// top-level keys that decode to `source-sentry`. Lines are counted as
+	/// the line scan counts them, at each `\n`.
 	pub(super) keys: Vec<usize>,
 	/// Every other top-level entry, in order, with aliases resolved.
 	pub(super) others: Vec<(Node, Node)>,
+}
+
+/// The top-level mapping as the parser reads it, with where each key that
+/// decodes to `source-sentry` starts in the parsed text.
+struct Parsed {
+	/// The span of each such key.
+	keys: Vec<Span>,
+	/// Every other top-level entry, in order, with aliases resolved.
+	others: Vec<(Node, Node)>,
 }
 
 /// Any YAML value, with aliases resolved, compared by value.
@@ -127,19 +137,19 @@ impl<'de> Visitor<'de> for NodeVisitor {
 	}
 }
 
-impl<'de> Deserialize<'de> for Whole {
+impl<'de> Deserialize<'de> for Parsed {
 	fn deserialize<D: de::Deserializer<'de>>(
 		deserializer: D,
 	) -> Result<Self, D::Error> {
-		deserializer.deserialize_any(WholeVisitor)
+		deserializer.deserialize_any(ParsedVisitor)
 	}
 }
 
 /// Splits the top-level mapping into the declaration's keys and the rest.
-struct WholeVisitor;
+struct ParsedVisitor;
 
-impl<'de> Visitor<'de> for WholeVisitor {
-	type Value = Whole;
+impl<'de> Visitor<'de> for ParsedVisitor {
+	type Value = Parsed;
 
 	fn expecting(
 		&self,
@@ -148,29 +158,40 @@ impl<'de> Visitor<'de> for WholeVisitor {
 		formatter.write_str("a mapping")
 	}
 
-	fn visit_unit<E: de::Error>(self) -> Result<Whole, E> {
-		Ok(Whole {
+	fn visit_unit<E: de::Error>(self) -> Result<Parsed, E> {
+		Ok(Parsed {
 			keys: Vec::new(),
 			others: Vec::new(),
 		})
 	}
 
-	fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Whole, A::Error> {
+	fn visit_map<A: MapAccess<'de>>(
+		self,
+		mut map: A,
+	) -> Result<Parsed, A::Error> {
 		let mut keys = Vec::new();
 		let mut others = Vec::new();
 		while let Some(key) = map.next_key::<Spanned<Node>>()? {
 			let value = map.next_value::<Node>()?;
 			if key.value == Node::Str(KEY.to_owned()) {
-				// The parsed text starts on the line after the opening `---`.
-				let line = usize::try_from(key.referenced.line())
-					.map_err(|_| de::Error::custom("line out of range"))?;
-				keys.push(line + 1);
+				keys.push(key.referenced.span());
 			} else {
 				others.push((key.value, value));
 			}
 		}
-		Ok(Whole { keys, others })
+		Ok(Parsed { keys, others })
 	}
+}
+
+/// The file line at which `span` starts in `text`, the frontmatter that
+/// follows the opening `---`, counted as line 1. Lines are counted at each
+/// `\n`, as the line scan counts them: the parser's own line numbers also
+/// count a lone `\r`, which YAML reads as a line break. `None` when the
+/// parser gave no byte offset that falls in `text`.
+fn line_of(text: &str, span: Span) -> Option<usize> {
+	let offset = usize::try_from(span.byte_offset()?).ok()?;
+	let before = text.get(..offset)?;
+	Some(2 + before.matches('\n').count())
 }
 
 /// The whole frontmatter of `bytes`, parsed, or `None` when there is no
@@ -189,7 +210,17 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Whole> {
 			others: Vec::new(),
 		});
 	}
-	serde_saphyr::from_str::<Whole>(text).ok()
+	let parsed = serde_saphyr::from_str::<Parsed>(text).ok()?;
+	let keys = parsed
+		.keys
+		.into_iter()
+		.map(|span| line_of(text, span))
+		.collect::<Option<_>>()?;
+
+	Some(Whole {
+		keys,
+		others: parsed.others,
+	})
 }
 
 /// Whether trimming the blank lines after `trimmed` changes the isolated
@@ -231,6 +262,22 @@ mod tests {
 			whole.others[3],
 			(Node::Str("other".to_owned()), Node::Int(1))
 		);
+	}
+
+	/// YAML breaks a line at a lone `\r`, and the parser counts it, but the
+	/// line scan counts lines at `\n` only. A key is found on the line the
+	/// scan gives it.
+	#[test]
+	fn keys_are_found_on_lines_counted_at_line_feeds() {
+		for (text, line) in [
+			(&b"---\ntitle: a\r  b\nsource-sentry: {}\n---\n"[..], 3),
+			(b"---\ntitle: a\r\r\nsource-sentry: {}\n---\n", 3),
+			(b"---\ntitle: a\r# c\r\nsource-sentry: {}\n---\n", 3),
+			(b"---\r\ntitle: a\r\n\r\nsource-sentry: {}\r\n---\r\n", 4),
+		] {
+			let whole = parse(text).unwrap();
+			assert_eq!(whole.keys, [line], "{}", String::from_utf8_lossy(text));
+		}
 	}
 
 	#[test]
