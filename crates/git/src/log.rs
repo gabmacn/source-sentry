@@ -15,7 +15,9 @@ pub struct PathCommit {
 	pub date: String,
 	/// Its author's name.
 	pub author: String,
-	/// The first line of its message.
+	/// Its subject, as git's `%s` gives it: the first paragraph of the
+	/// message, after any leading blank lines, with its lines joined by
+	/// single spaces and trailing whitespace removed from each.
 	pub subject: String,
 }
 
