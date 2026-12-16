@@ -93,10 +93,16 @@ pub(super) struct Expanded {
 	pub(super) chain: Vec<RepoPath>,
 }
 
+/// The name that a repository config misnamed with the `.yml` extension
+/// has. It is never read; see [`check_misnamed`].
+const MISNAMED_CONFIG_NAME: &str = "source-sentry.yml";
+
 /// The config files and lockfiles among a snapshot's paths.
 #[derive(Debug, Default)]
 struct Found {
 	repository: Option<RepoPath>,
+	/// The repository config, when it ends in `.yml`, for a correction.
+	misnamed_repository: Option<RepoPath>,
 	/// Names owned by this project; all are parsed, even when unused.
 	own_presets: BTreeSet<String>,
 	/// Presets, by import identifier.
@@ -106,6 +112,8 @@ struct Found {
 	misnamed_presets: BTreeMap<String, RepoPath>,
 	/// Paired configs, by owner.
 	remotes: BTreeMap<String, RepoPath>,
+	/// Paired configs that end in `.yml`, by owner, for a correction.
+	misnamed_remotes: BTreeMap<String, RepoPath>,
 	/// Directory configs, by the directory that holds them.
 	directories: BTreeMap<RepoPath, RepoPath>,
 	lockfile_directories: BTreeSet<RepoPath>,
@@ -145,10 +153,14 @@ fn discover(paths: Vec<RepoPath>, project: &RepoPath) -> Found {
 	found
 }
 
-/// Sorts a path inside `.source-sentry/`, given relative to it.
+/// Sorts a path inside `.source-sentry/`, given relative to it. A
+/// repository config, preset or paired config that ends in `.yml` is
+/// recorded apart, so that loading can suggest the `.yaml` name.
 fn discover_inside(found: &mut Found, path: &RepoPath, inside: &str) {
 	if inside == CONFIG_NAME {
 		found.repository = Some(path.clone());
+	} else if inside == MISNAMED_CONFIG_NAME {
+		found.misnamed_repository = Some(path.clone());
 	} else if let Some(preset) = inside
 		.strip_prefix(PRESETS_DIR_NAME)
 		.and_then(|rest| rest.strip_prefix('/'))
@@ -163,9 +175,14 @@ fn discover_inside(found: &mut Found, path: &RepoPath, inside: &str) {
 		.strip_prefix(REMOTES_DIR_NAME)
 		.and_then(|rest| rest.strip_prefix('/'))
 		&& !remote.contains('/')
-		&& let Some(owner) = remote.strip_suffix(".yaml")
 	{
-		found.remotes.insert(owner.to_owned(), path.clone());
+		if let Some(owner) = remote.strip_suffix(".yaml") {
+			found.remotes.insert(owner.to_owned(), path.clone());
+		} else if let Some(owner) = remote.strip_suffix(".yml") {
+			found
+				.misnamed_remotes
+				.insert(owner.to_owned(), path.clone());
+		}
 	}
 }
 
@@ -387,6 +404,7 @@ impl ConfigSet {
 		let mut found = discover(owned, &project);
 		sharing::find_presets(&mut found, &paths, &projects, &project);
 		let mut errors = Vec::new();
+		check_misnamed(&found, &mut errors);
 		let files =
 			Files::read(snapshot, &found, purpose != LoadFor::Citation, &mut errors)?;
 
@@ -411,8 +429,11 @@ impl ConfigSet {
 		sharing::validate(&files, &definitions, &mut errors);
 
 		// Without a valid repository config, declarations are unknown, and
-		// checking against them would only repeat its own errors.
-		if found.repository.is_none() || files.repository.is_some() {
+		// checking against them would only repeat its own errors. A
+		// repository config that ends in `.yml` counts as an invalid one.
+		let intended =
+			found.repository.is_some() || found.misnamed_repository.is_some();
+		if !intended || files.repository.is_some() {
 			let declarations = Declarations::of(&definitions);
 			for file in files.all() {
 				declarations.check(file, &mut errors);
@@ -758,6 +779,33 @@ impl<'a> OwnDeclarations<'a> {
 				.flat_map(|define| define.contexts.keys())
 				.collect(),
 		}
+	}
+}
+
+/// Reports the repository config and paired configs that end in `.yml`,
+/// which are never read, with the correction that a misnamed preset gets.
+/// One beside a `.yaml` file of the same name is left alone, as a misnamed
+/// preset is, since the `.yaml` file is read in its place.
+fn check_misnamed(found: &Found, errors: &mut Vec<ConfigError>) {
+	let repository = found
+		.misnamed_repository
+		.iter()
+		.filter(|_| found.repository.is_none());
+	let remotes = found
+		.misnamed_remotes
+		.iter()
+		.filter(|(owner, _)| !found.remotes.contains_key(*owner))
+		.map(|(_, path)| path);
+
+	for path in repository.chain(remotes) {
+		let error = ConfigError::new(
+			path,
+			ConfigErrorKind::InvalidName {
+				name: path.file_name().unwrap_or_default().to_owned(),
+				what: "config file name",
+			},
+		);
+		errors.push(error.correct(format!("Rename {path} to end in `.yaml`")));
 	}
 }
 

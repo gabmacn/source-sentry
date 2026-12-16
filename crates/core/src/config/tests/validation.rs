@@ -267,6 +267,59 @@ fn an_unknown_preset_is_an_error() {
 	);
 }
 
+/// A repository config or paired config that ends in `.yml` is never read,
+/// so it gets the correction a misnamed preset gets. A misnamed repository
+/// config does not cascade into undeclared classes either.
+#[test]
+fn a_misnamed_repository_or_paired_config_is_an_error() {
+	for (files, misnamed) in [
+		(
+			vec![
+				(".source-sentry/source-sentry.yml", BASE),
+				("docs/source-sentry.yaml", "classes: ['privacy']\n"),
+			],
+			".source-sentry/source-sentry.yml",
+		),
+		(
+			vec![
+				(REPOSITORY, BASE),
+				(".source-sentry/remotes/legal.yml", "owners: ['legal']\n"),
+			],
+			".source-sentry/remotes/legal.yml",
+		),
+	] {
+		let error = only_error(&files);
+		assert_eq!(error.file, path(misnamed));
+		assert_eq!(
+			error.kind,
+			ConfigErrorKind::InvalidName {
+				name: path(misnamed).file_name().unwrap().to_owned(),
+				what: "config file name",
+			}
+		);
+		assert_eq!(
+			error.correction,
+			Some(format!("Rename {misnamed} to end in `.yaml`"))
+		);
+	}
+}
+
+/// A `.yml` file beside the `.yaml` file of the same name is left alone, as
+/// a misnamed preset is, and a `source-sentry.yml` outside `.source-sentry/`
+/// is not a config at all, such as a CI workflow of that name.
+#[test]
+fn other_yml_files_are_not_configs() {
+	let configs = load(&[
+		(REPOSITORY, BASE),
+		(".source-sentry/source-sentry.yml", "not: [a, config\n"),
+		(".source-sentry/remotes/legal.yaml", "owners: ['legal']\n"),
+		(".source-sentry/remotes/legal.yml", "not: [a, config\n"),
+		(".forgejo/workflows/source-sentry.yml", "on: [push]\n"),
+		("docs/source-sentry.yml", "not: [a, config\n"),
+	]);
+	assert!(configs.settings(&path("docs")).defaults.owners.is_none());
+}
+
 #[test]
 fn import_names_stay_inside_the_presets_folder() {
 	let extension = directory_error("imports: ['logs.yaml']\n");
