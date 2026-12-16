@@ -1313,3 +1313,52 @@ fn an_unhashable_source_leaves_the_document_unjudged() {
 		human.stdout
 	);
 }
+
+/// A name in a wide script, whose characters each take two terminal
+/// columns, keeps the facts column in line with the other names.
+#[test]
+fn the_facts_line_up_after_names_in_wide_scripts() {
+	let repo = TestRepo::init();
+	repo.write("docs/使用指南.md", "# 使用指南\n");
+	let names = ["docs/guide.md", "docs/使用指南.md"];
+	for name in names {
+		repo
+			.run(&["track", name, "--source", "/src/a.rs", "--yes"])
+			.expect_code(0);
+	}
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let run = repo.run(&["check", "--at", AT]);
+	run.expect_code(1);
+	let starts: Vec<usize> = names
+		.iter()
+		.map(|name| {
+			let line = run
+				.stdout
+				.lines()
+				.find(|line| line.contains(name))
+				.unwrap_or_else(|| panic!("{name} is listed:\n{}", run.stdout));
+
+			let after = line.find(name).unwrap() + name.len();
+			let facts =
+				after + (line[after..].len() - line[after..].trim_start().len());
+			columns(&line[..facts])
+		})
+		.collect();
+	assert_eq!(starts[0], starts[1], "{}", run.stdout);
+}
+
+/// The terminal columns `text` takes, where the CJK ideographs these tests
+/// use take two each.
+fn columns(text: &str) -> usize {
+	text
+		.chars()
+		.map(|character| {
+			if ('\u{4E00}'..='\u{9FFF}').contains(&character) {
+				2
+			} else {
+				1
+			}
+		})
+		.sum()
+}

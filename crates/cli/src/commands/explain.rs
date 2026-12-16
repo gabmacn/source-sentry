@@ -606,7 +606,7 @@ fn explain(
 	];
 	let width = values
 		.iter()
-		.map(|(_, value, _)| value.chars().count())
+		.map(|(_, value, _)| output::columns(value))
 		.max()
 		.unwrap_or(0);
 	for (name, value, origin) in values {

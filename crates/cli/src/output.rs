@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use anstream::ColorChoice;
 use owo_colors::OwoColorize as _;
 use source_sentry_core::model::Outcome;
+use unicode_width::UnicodeWidthStr;
 
 use crate::cli::ColorWhen;
 use crate::exit::{self, Failure};
@@ -209,9 +210,15 @@ pub(crate) fn severity(name: &str, fatal: bool) -> String {
 	}
 }
 
-/// `plain` followed by spaces up to `width` characters, as `styled`.
+/// The terminal columns that unstyled `text` takes: two for a wide
+/// character, such as a CJK ideograph, and one for most others.
+pub(crate) fn columns(text: &str) -> usize {
+	UnicodeWidthStr::width(text)
+}
+
+/// `plain` followed by spaces up to `width` terminal columns, as `styled`.
 pub(crate) fn pad(styled: &str, plain: &str, width: usize) -> String {
-	let padding = width.saturating_sub(plain.chars().count());
+	let padding = width.saturating_sub(columns(plain));
 	format!("{styled}{}", " ".repeat(padding))
 }
 
@@ -219,7 +226,18 @@ pub(crate) fn pad(styled: &str, plain: &str, width: usize) -> String {
 mod tests {
 	use std::io;
 
-	use super::{finish, keep_failure};
+	use super::{columns, finish, keep_failure, pad};
+
+	/// A wide character takes two columns, so it is padded with one space
+	/// fewer than a narrow one.
+	#[test]
+	fn padding_counts_terminal_columns() {
+		assert_eq!(columns("guide.md"), 8);
+		assert_eq!(columns("指南.md"), 7);
+		assert_eq!(pad("指南.md", "指南.md", 8), "指南.md ");
+		assert_eq!(pad("guide.md", "guide.md", 10), "guide.md  ");
+		assert_eq!(pad("指南指南.md", "指南指南.md", 8), "指南指南.md");
+	}
 
 	/// A failed write ends the command with exit 4 in place of its own code,
 	/// once; a command whose output was written keeps its code.

@@ -25,6 +25,7 @@ regex.workspace = true
 inquire.workspace = true
 ratatui.workspace = true
 tempfile.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

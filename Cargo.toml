@@ -87,6 +87,9 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 # Windows consoles.
 anstream = "1.0"
 owo-colors = "4.4"
+# The terminal columns a name takes, so that tables stay aligned when a name
+# holds wide characters, such as CJK ideographs. `ratatui` already brings it.
+unicode-width = "0.2.2"
 
 # Temporary files for full review diffs, and repositories for tests.
 tempfile = "3.27"

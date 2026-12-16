@@ -142,7 +142,7 @@ impl Closing {
 			let width = self
 				.recorded
 				.iter()
-				.map(|(name, _)| name.chars().count())
+				.map(|(name, _)| output::columns(name))
 				.max()
 				.unwrap_or_default();
 			let tick = output::good(&TICK.to_string());

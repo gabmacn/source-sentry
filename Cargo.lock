@@ -1404,6 +1404,7 @@ dependencies = [
  "source-sentry-core",
  "source-sentry-git",
  "tempfile",
+ "unicode-width",
 ]
 
 [[package]]

@@ -262,7 +262,7 @@ pub(super) fn render(
 		.collect();
 	let width = names
 		.iter()
-		.map(|name| name.chars().count())
+		.map(|name| output::columns(name))
 		.max()
 		.unwrap_or(0)
 		.min(40);
