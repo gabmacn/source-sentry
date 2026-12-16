@@ -1,17 +1,19 @@
 //! Words quoted for the shell, as the commands that hints print for
 //! copying need them.
 
-/// `word` as one shell word that POSIX shells and PowerShell read alike:
+/// `word` as one shell word that POSIX shells, zsh and PowerShell read
+/// alike:
 ///
 /// - bare, when it is made only of characters that no common shell treats
-///   specially, does not begin with PowerShell's `@` expression marker, and
-///   is not a single `-` followed by anything but letters, digits and `-`,
-///   which PowerShell splits at a `.` when passing it to a program;
+///   specially, does not begin with PowerShell's `@` expression marker or
+///   with an `=`, which zsh replaces with the path of the command it names,
+///   and is not a single `-` followed by anything but letters, digits and
+///   `-`, which PowerShell splits at a `.` when passing it to a program;
 /// - single-quoted, when it holds no single quotation mark. PowerShell also
 ///   reads the typographic marks `‘ ’ ‚ ‛` as one;
-/// - double-quoted, when it holds one, but nothing that either shell expands
-///   or ends a double-quoted word with: `$`, `` ` ``, `\`, `!`, or a double
-///   quotation mark, typographic ones included;
+/// - double-quoted, when it holds one, but nothing that any of these shells
+///   expands or ends a double-quoted word with: `$`, `` ` ``, `\`, `!`, or a
+///   double quotation mark, typographic ones included;
 /// - otherwise in the POSIX form `'it'\''s'`, which PowerShell cannot read.
 pub(crate) fn shell_word(word: &str) -> String {
 	const SINGLE: [char; 5] =
@@ -25,7 +27,7 @@ pub(crate) fn shell_word(word: &str) -> String {
 				.all(|character| character.is_ascii_alphanumeric() || character == '-')
 	});
 	let bare = !word.is_empty()
-		&& !word.starts_with('@')
+		&& !word.starts_with(['@', '='])
 		&& !parameter_like
 		&& word.chars().all(|character| {
 			character.is_ascii_alphanumeric() || "-_./:@%+=".contains(character)
@@ -59,7 +61,20 @@ mod tests {
 		for word in ["#doc.md", "<doc.md", ">doc.md"] {
 			assert_eq!(shell_word(word), format!("'{word}'"));
 		}
-		for word in ["+doc.md", "=doc.md", "%doc.md", ":doc.md"] {
+		for word in ["+doc.md", "%doc.md", ":doc.md"] {
+			assert_eq!(shell_word(word), word);
+		}
+	}
+
+	/// zsh, the default shell on macOS, replaces a word that begins with `=`
+	/// with the path of the command it names, and fails when there is none.
+	/// An `=` later in a word is literal there, as in the other shells.
+	#[test]
+	fn leading_equals_signs_are_quoted() {
+		for word in ["=doc.md", "==doc.md", "=notes.md@sha1:9c1185a5"] {
+			assert_eq!(shell_word(word), format!("'{word}'"));
+		}
+		for word in ["doc=v2.md", "--expect=src/a.rs@absent"] {
 			assert_eq!(shell_word(word), word);
 		}
 	}
