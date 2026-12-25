@@ -63,7 +63,7 @@ raw file bytes (&[u8])
          cross-check:
            • whole found 1 key  ─► scan must classify that exact line as Key(true) (else Ambiguous)
            • whole found 2+     ─► DuplicateKey
-           • whole unavailable  ─► standalone scan (rejects duplicates, Unlocatable explicit/other lines, and a key InsideValue that an unclosed quote or bracket may have opened)
+           • whole unavailable  ─► standalone scan (rejects duplicates, Unlocatable explicit/other lines, a key InsideValue that an unclosed quote or bracket may have opened, and a block with an UnclearEnd, such as a merge conflict marker)
                 │
                 ▼
          isolated parse of `source-sentry` block alone (strict_options + no_schema + anchor budget count)

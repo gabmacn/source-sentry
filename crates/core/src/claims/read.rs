@@ -379,6 +379,7 @@ fn invalid_declaration(
 		FrontmatterError::DuplicateKey { second: at, .. }
 		| FrontmatterError::Unlocatable { line: at }
 		| FrontmatterError::InsideValue { line: at, .. }
+		| FrontmatterError::UnclearEnd { line: at, .. }
 		| FrontmatterError::CannotInsert { line: at, .. }
 		| FrontmatterError::NotUtf8 { line: at }
 		| FrontmatterError::NoValue { line: at }

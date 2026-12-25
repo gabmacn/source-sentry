@@ -12,9 +12,10 @@
 //! only looks like the key, inside another value, is then ignored. Without
 //! that parse, the scan alone decides, and refuses any line that names the
 //! key in a form it cannot locate, or that may be the declaration taken in
-//! by an unclosed value above it. A write must leave such frontmatter
-//! parseable, with every other key's value unchanged once aliases are
-//! resolved; otherwise it is refused. When the whole frontmatter does not
+//! by an unclosed value above it, and a declaration that may go on after the
+//! line that ends it, such as a merge conflict marker. A write must leave
+//! frontmatter that parses parseable, with every other key's value unchanged
+//! once aliases are resolved; otherwise it is refused. When the whole frontmatter does not
 //! parse, a write that changes or removes a declaration defining an anchor
 //! is refused, since nothing can show that no other key uses the anchor.
 //!
@@ -96,6 +97,23 @@ pub enum FrontmatterError {
 		opened: usize,
 		/// The line that closes the value.
 		closed: usize,
+	},
+	/// The frontmatter is not valid YAML, and the declaration ends at a merge
+	/// conflict marker, or at a line that starts no key and has indented lines
+	/// or `- ` entries after it that belong to no other key. The lines after it
+	/// may belong to the declaration.
+	#[error(
+		"line {line} ends the declaration that starts on line {key} without \
+		 starting another key, so Source Sentry cannot tell whether the lines \
+		 after it belong to the declaration; if it is a merge conflict marker, \
+		 resolve the conflict, and otherwise correct the line or move it away \
+		 from the declaration"
+	)]
+	UnclearEnd {
+		/// The line that ends the declaration.
+		line: usize,
+		/// The key's line.
+		key: usize,
 	},
 	/// Writing the declaration would make the frontmatter stop parsing as
 	/// YAML, or change another key's value, for example because another key

@@ -14,6 +14,13 @@
 //! everything after it, indented comments included. Trailing blank lines
 //! stay with the block when they contribute to a YAML scalar value.
 //!
+//! A merge conflict marker does not show where the block ends, since the
+//! lines after it may belong to the block. Neither does a line that starts no
+//! entry when indented lines or `- ` entries come after it, before any other
+//! key that they could belong to. Unless a YAML parse shows otherwise, a block
+//! that ends at such a line is therefore refused. Elsewhere in the
+//! frontmatter, such a line is another tool's business.
+//!
 //! A line that continues a quoted scalar or a flow collection opened above
 //! is part of that value, even at column 0, so it never starts an entry.
 //! Each value is judged on its own: one that is never closed is a mistake,
@@ -665,7 +672,8 @@ fn key_among_entries(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Yaml {
 	/// No parse: the scan decides alone, and refuses any line that names the
-	/// key in a form it cannot locate, or inside a value that may be a mistake.
+	/// key in a form it cannot locate, or inside a value that may be a mistake,
+	/// and a block whose end is in doubt.
 	Unavailable,
 	/// The frontmatter is a mapping without the key: lines that look like it
 	/// belong to other values.
@@ -689,7 +697,8 @@ fn line_number(index: usize) -> usize {
 /// `source-sentry` in a form this scan cannot locate, such as a flow mapping
 /// or an explicit `? source-sentry` key, or inside a value that an unclosed
 /// quote or bracket may have opened by mistake. Failing is safer than reading
-/// such a document as undeclared.
+/// such a document as undeclared. Fails too when the line that ends the block
+/// leaves open whether the declaration goes on after it.
 ///
 /// With a [`Yaml`] parse, the scan takes the key's line from it: a line that
 /// only looks like the key, inside a quoted or flow value, is ignored, and a
@@ -824,7 +833,15 @@ fn locate_block(
 			eol,
 		});
 	};
-	let end = block_end(bytes, body, key);
+	let span = block_span(body, key);
+	if !verified && end_is_unclear(bytes, &body[span..]) {
+		return Err(FrontmatterError::UnclearEnd {
+			line: line_number(span),
+			key: line_number(key),
+		});
+	}
+
+	let end = block_end(bytes, body, key, span);
 	Ok(Located::Present {
 		block: body[key].0.start..body[end - 1].0.end,
 		line: line_number(key),
@@ -832,7 +849,65 @@ fn locate_block(
 	})
 }
 
-/// The index after the last line of the block whose key is at `key`.
+/// The index of the first line after `key` that cannot continue its entry, or
+/// the length of `body` when every line can.
+fn block_span(body: &[(Line, Kind)], key: usize) -> usize {
+	let continues = |(_, kind): &(Line, Kind)| {
+		matches!(
+			kind,
+			Kind::Blank | Kind::Indented | Kind::Comment | Kind::Entry
+		)
+	};
+
+	body[key + 1..]
+		.iter()
+		.position(|line| !continues(line))
+		.map_or(body.len(), |offset| key + 1 + offset)
+}
+
+/// Whether the block may go on in `after`, the lines from the first one that
+/// cannot continue it.
+///
+/// It may when that line is a merge conflict marker, or when it starts no
+/// entry and the next content is indented or a `- ` entry, which then belongs
+/// to no other key.
+fn end_is_unclear(bytes: &[u8], after: &[(Line, Kind)]) -> bool {
+	let Some(&(line, kind)) = after.first() else {
+		return false;
+	};
+	if is_conflict_marker(line.content(bytes)) {
+		return true;
+	}
+
+	let next = after
+		.iter()
+		.find(|&&line| line.1 != Kind::Other && has_content(bytes, line));
+	kind == Kind::Other && matches!(next, Some((_, Kind::Indented | Kind::Entry)))
+}
+
+/// Whether `content` is a line git writes around the sides of a merge
+/// conflict: at least seven times the same marker character, alone or
+/// followed by a space and a label.
+fn is_conflict_marker(content: &[u8]) -> bool {
+	let Some(&marker @ (b'<' | b'|' | b'=' | b'>')) = content.first() else {
+		return false;
+	};
+	let length = content.iter().take_while(|&&byte| byte == marker).count();
+
+	length >= 7 && matches!(content.get(length), None | Some(b' '))
+}
+
+/// Whether a line is neither blank nor a comment, at any indentation.
+fn has_content(bytes: &[u8], (line, kind): (Line, Kind)) -> bool {
+	match kind {
+		Kind::Blank | Kind::Comment => false,
+		Kind::Indented => !line.content(bytes).trim_ascii_start().starts_with(b"#"),
+		_ => true,
+	}
+}
+
+/// The index after the last line of the block whose key is at `key`, given
+/// its [`block_span`].
 ///
 /// The block holds the lines after the key that cannot start another entry,
 /// up to its last line of content. Comments indented under it after that
@@ -840,27 +915,16 @@ fn locate_block(
 /// every line after it belong to what follows, whatever their indentation.
 /// Blank lines at the block's end stay only when they change a scalar value.
 /// A comment at column 0 that content of the block follows is inside it.
-fn block_end(bytes: &[u8], body: &[(Line, Kind)], key: usize) -> usize {
-	let mut span = key + 1;
-	while body.get(span).is_some_and(|(_, kind)| {
-		matches!(
-			kind,
-			Kind::Blank | Kind::Indented | Kind::Comment | Kind::Entry
-		)
-	}) {
-		span += 1;
-	}
-	let content = |index: &usize| {
-		let (line, kind) = body[*index];
-		match kind {
-			Kind::Blank | Kind::Comment => false,
-			Kind::Indented => {
-				!line.content(bytes).trim_ascii_start().starts_with(b"#")
-			}
-			_ => true,
-		}
-	};
-	let last = (key..span).rev().find(content).unwrap_or(key);
+fn block_end(
+	bytes: &[u8],
+	body: &[(Line, Kind)],
+	key: usize,
+	span: usize,
+) -> usize {
+	let last = (key..span)
+		.rev()
+		.find(|&index| has_content(bytes, body[index]))
+		.unwrap_or(key);
 	// After the last content, only blank lines and indented comments remain,
 	// up to the first comment at column 0.
 	let mut end = last + 1;

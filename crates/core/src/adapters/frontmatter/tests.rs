@@ -720,6 +720,88 @@ fn a_declaration_taken_in_by_an_unclosed_value_is_refused() {
 	);
 }
 
+/// A merge conflict marker, or a stray line at column 0 with more indented
+/// lines after it, does not show where the declaration ends: reading only the
+/// lines above it would leave out the sources below it without a word.
+#[test]
+fn a_declaration_whose_end_is_in_doubt_is_refused() {
+	let declaration = "source-sentry:\n  sources:\n    - path: /a.rs\n";
+	for after in [
+		"<<<<<<< HEAD\n    - path: /b.rs\n=======\n    - path: /c.rs\n>>>>>>> \
+		 topic\n",
+		"<<<<<<< HEAD\n=======\n    - path: /c.rs\n>>>>>>> topic\ntitle: x\n",
+		"<<<<<<< HEAD\ntitle: x\n=======\n    - path: /c.rs\n>>>>>>> topic\n",
+		"=======\n>>>>>>> topic\n",
+		"||||||| 1a2b3c4 (fix: x)\n=======\n>>>>>>> topic\ntitle: x\n",
+		"<<<<<<< fix: x\ntitle: x\n=======\n>>>>>>> topic\n",
+		"zzz\n    - path: /b.rs\n",
+		"zzz\n\n# note\nyyy\n  # note\n    - path: /b.rs\ntitle: x\n",
+		"zzz\n- path: /b.rs\n",
+	] {
+		for before in ["", "title: x\n", "tags: [a, b\n"] {
+			let text = format!("---\n{before}{declaration}{after}---\n# Guide\n");
+			let key = 2 + before.lines().count();
+			let refused = FrontmatterError::UnclearEnd { line: key + 3, key };
+			for text in [text.replace('\n', "\r\n"), text] {
+				assert_eq!(read_str(&text), Err(refused.clone()), "{text:?}");
+				assert_eq!(
+					write_str(&text, Some(&owned_by(&["docs"]))),
+					Err(refused.clone()),
+					"{text:?}"
+				);
+				assert_eq!(write_str(&text, None), Err(refused.clone()), "{text:?}");
+			}
+		}
+	}
+
+	// A marker directly under a field, and one after a comment and a blank
+	// line, which do not end the declaration themselves.
+	assert_eq!(
+		read_str(
+			"---\nsource-sentry:\n  sources:\n<<<<<<< HEAD\n    - path: \
+			 /a.rs\n=======\n    - path: /b.rs\n>>>>>>> topic\n---\n"
+		),
+		Err(FrontmatterError::UnclearEnd { line: 4, key: 2 })
+	);
+	assert_eq!(
+		read_str(
+			"---\nsource-sentry:\n  owners: [docs]\n\n# note\n<<<<<<< HEAD\n---\n"
+		),
+		Err(FrontmatterError::UnclearEnd { line: 6, key: 2 })
+	);
+}
+
+/// Lines that start no key are other tools' business when nothing after them
+/// can belong to the declaration, or when another key stands between them and
+/// the declaration.
+#[test]
+fn lines_that_start_no_key_are_tolerated_when_the_declaration_has_ended() {
+	let declaration = "source-sentry:\n  owners: [docs]\n";
+	for (before, after) in [
+		("title: x\n{% if draft %}\ndraft: true\n{% endif %}\n", ""),
+		("", "title: x\n{% if draft %}\ndraft: true\n{% endif %}\n"),
+		("", "title: x\n{{ extra }}\n  - indented\n"),
+		("", "{% if draft %}\ndraft: true\n{% endif %}\n"),
+		("", "{% if draft %}\n  # note\ntags:\n  - a\n{% endif %}\n"),
+		("", "{{ extra }}\n"),
+		(
+			"title: x\n<<<<<<< HEAD\ndraft: true\n=======\ndraft: false\n>>>>>>> \
+			 topic\n",
+			"",
+		),
+		("tags: [a, b\n", "# note\n\n? title\n: x\n"),
+	] {
+		let text = format!("---\n{before}{declaration}{after}---\n# Guide\n");
+		assert!(super::whole::parse(text.as_bytes()).is_none(), "{text:?}");
+		assert_eq!(read_str(&text), Ok(Some(owned_by(&["docs"]))), "{text:?}");
+		assert_eq!(
+			write_str(&text, Some(&owned_by(&["legal"]))).unwrap(),
+			text.replace("[docs]", "['legal']"),
+			"{text:?}"
+		);
+	}
+}
+
 /// In frontmatter that parses as YAML, the text of a multi-line value is
 /// never the declaration, whatever it looks like.
 #[test]
