@@ -200,6 +200,22 @@ pub trait History {
 		directory: &RepoPath,
 	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError>;
 
+	/// Every tree directly inside `directory` in a commit's tree, with its ID,
+	/// sorted by path. The list is empty when `directory` is absent or is not
+	/// a tree. A submodule (gitlink) is not a tree and is left out, and so is a
+	/// name that is not UTF-8, as in [`History::blobs_in`]. Two trees with the
+	/// same ID hold the same files, whatever their paths and commits.
+	///
+	/// # Errors
+	///
+	/// Fails when the commit, its tree, a tree on the way to `directory` or
+	/// `directory`'s own tree cannot be read.
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError>;
+
 	/// A blob's content, or `None` when the object database lacks it. `diff` then
 	/// reports "baseline unavailable".
 	///

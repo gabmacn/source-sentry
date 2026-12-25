@@ -98,6 +98,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
   - `first_parent_walk(start)` returns `impl Iterator<Item = Result<Commit, BackendError>> + '_`, where each `Commit` carries `id`, `committer_time`, and `first_parent: FirstParent::{Commit, Root, Shallow}`.
   - `blobs_at(commit, paths)` batches historical blob OID lookups in input order.
   - `blobs_in(commit, directory)` lists direct blob children of a directory in a single commit (skipping subdirectories, gitlinks, and non-UTF-8 filenames).
+  - `trees_in(commit, directory)` lists the direct subdirectories the same way, with their tree OIDs, so a caller can pass over a subtree it has already seen.
   - `blob(id)` reads raw historical blob bytes (`None` when absent from the ODB).
 - **`BackendError`** wraps operational failures (`Io`, `Git`, `MissingObject`, `GitExecutable`) that always force exit code `4` and can never be downgraded by policy.
 
@@ -105,7 +106,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
 
 > **Why `History::first_parent_walk` is generic (RPITIT) rather than object-safe.** Returning `impl Iterator` avoids boxing and heap allocation per history walk; core entrypoints accept generic `S: Snapshot, H: History` instead of trait objects.
 
-> **Why `blobs_in` is scoped to one commit rather than scanning whole history.** Remote owner lockfile moves are traced lazily commit-by-commit only as far back as an active clock requires, preventing ancient corrupt objects or non-UTF-8 paths in unreachable history from breaking checks.
+> **Why `blobs_in` and `trees_in` are scoped to one commit rather than scanning whole history.** Remote owner lockfile moves are traced lazily commit-by-commit only as far back as an active clock requires, preventing ancient corrupt objects or non-UTF-8 paths in unreachable history from breaking checks.
 
 ### Mutation contract (`WritePlan`)
 

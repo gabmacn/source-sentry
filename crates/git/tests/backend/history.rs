@@ -187,6 +187,7 @@ fn populated_submodules_are_not_blobs() {
 	);
 	assert_eq!(repository.blobs_in(&head, &path("vendor")).unwrap(), []);
 	assert_eq!(repository.blobs_in(&head, &path("vendor/lib")).unwrap(), []);
+	assert_eq!(repository.trees_in(&head, &path("vendor")).unwrap(), []);
 }
 
 #[test]
@@ -258,6 +259,38 @@ fn the_blobs_in_a_directory_are_listed() {
 			),
 		]
 	);
+}
+
+/// A directory lists only the trees directly inside it, without blobs,
+/// and a tree keeps its ID wherever the same files lie.
+#[test]
+fn the_trees_in_a_directory_are_listed() {
+	let repo = TestRepo::init();
+	repo.write("docs/a.md", "a\n");
+	repo.write("docs/one/deep/b.md", "b\n");
+	repo.write("docs/two/deep/b.md", "b\n");
+	repo.write("root.md", "root\n");
+	let older = repo.commit_all("add docs");
+	repo.git(&["rm", "-r", "--quiet", "docs/two"]);
+	let head = repo.commit_all("remove two");
+	let repository = repo.open();
+
+	let names = |commit, directory: &RepoPath| -> Vec<RepoPath> {
+		let trees = repository.trees_in(commit, directory).unwrap();
+		trees.into_iter().map(|(path, _)| path).collect()
+	};
+	assert_eq!(names(&older, &RepoPath::ROOT), [path("docs")]);
+	assert_eq!(names(&head, &path("docs")), [path("docs/one")]);
+	assert_eq!(names(&head, &path("docs/two")), []);
+	assert_eq!(names(&head, &path("docs/a.md")), []);
+
+	let trees = repository.trees_in(&older, &path("docs")).unwrap();
+	let [(one, one_id), (two, two_id)] = trees.as_slice() else {
+		panic!("expected two trees: {trees:?}");
+	};
+	assert_eq!((one, two), (&path("docs/one"), &path("docs/two")));
+	assert_eq!(one_id, two_id);
+	assert_eq!(one_id, &repo.blob_at("HEAD", "docs/one"));
 }
 
 /// A directory that the commit lacks is empty, not an error, and so is a

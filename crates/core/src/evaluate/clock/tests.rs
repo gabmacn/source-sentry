@@ -99,6 +99,14 @@ impl History for Recording {
 	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
 		self.inner.blobs_in(commit, directory)
 	}
+
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		self.inner.trees_in(commit, directory)
+	}
 }
 
 /// How a [`Faulty`] history breaks the backend contract.
@@ -157,6 +165,14 @@ impl History for Faulty {
 		directory: &RepoPath,
 	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
 		self.inner.blobs_in(commit, directory)
+	}
+
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		self.inner.trees_in(commit, directory)
 	}
 }
 

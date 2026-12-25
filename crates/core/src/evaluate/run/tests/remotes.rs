@@ -145,6 +145,15 @@ impl History for Damaged {
 		self.inner.blobs_in(commit, directory)
 	}
 
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		self.tree(commit)?;
+		self.inner.trees_in(commit, directory)
+	}
+
 	fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, BackendError> {
 		self.inner.blob(id)
 	}
@@ -298,6 +307,85 @@ fn an_owner_lockfile_that_disappears_and_reappears_keeps_a_remote_clock() {
 	let again = repo.commit(5, &[(&owner("legal"), Some(&video(&unattested())))]);
 	let evaluation = repo.evaluate(day(6), None);
 	assert_eq!(declaration_clock(&evaluation), (again, day(5)));
+}
+
+/// Removing the marker of the project whose owner lockfile held a remote
+/// document keeps its clock, whether the document moves to the enclosing
+/// project in the same commit or in an earlier one, and however deep the
+/// former project lay. The former project's `/` spellings start at its own
+/// root.
+#[test]
+fn a_removed_project_marker_keeps_a_remote_clock() {
+	for (project, moved_first) in
+		[("sub", false), ("sub", true), ("apps/web/sub", true)]
+	{
+		let marker = format!("{project}/.source-sentry/source-sentry.yaml");
+		let former = format!("{project}/{}", owner("team"));
+		let current = owner("team");
+		let source = format!("{project}/src/b.rs");
+		let mut repo = Repo::new(&[
+			(REPOSITORY, "version: 1\n"),
+			(&marker, "version: 1\n"),
+			(&format!("{project}/src/a.rs"), "v1"),
+			(&source, "b"),
+		]);
+		let before = json!({"sources": [
+			attested("/src/a.rs", "v1"),
+			{"path": "/src/b.rs"},
+		]});
+		let after = json!({"sources": [
+			attested(&format!("/{project}/src/a.rs"), "v1"),
+			{"path": format!("/{source}")},
+		]});
+		let declared = repo.commit(1, &[(&former, Some(&video(&before)))]);
+		repo.commit(2, &[("notes.txt", Some("unrelated"))]);
+
+		let moved = video(&after);
+		let changes: [(&str, Option<&str>); 3] =
+			[(&former, None), (&current, Some(&moved)), (&marker, None)];
+		if moved_first {
+			repo.commit(3, &changes[..2]);
+			repo.commit(4, &changes[2..]);
+		} else {
+			repo.commit(3, &changes);
+		}
+		repo.commit(5, &[("notes.txt", Some("still unrelated"))]);
+
+		let evaluation = repo.evaluate(day(6), None);
+		assert_eq!(
+			source_clock(&evaluation, &source),
+			(declared, day(1)),
+			"{project}, moved first: {moved_first}"
+		);
+	}
+}
+
+/// A directory's owner lockfile counts only at the commits that hold the
+/// directory's project marker: without it, the file declared nothing.
+#[test]
+fn an_owner_lockfile_without_a_project_marker_starts_no_remote_clock() {
+	let marker = "sub/.source-sentry/source-sentry.yaml";
+	let former = "sub/.source-sentry/remotes/team.lock";
+	let mut repo = Repo::new(&[
+		(REPOSITORY, "version: 1\n"),
+		("src/a.rs", "v1"),
+		(
+			former,
+			&video(&json!({"sources": [{"path": ":/src/a.rs"}]})),
+		),
+	]);
+	let marked = repo.commit(1, &[(marker, Some("version: 1\n"))]);
+	repo.commit(
+		2,
+		&[
+			(marker, None),
+			(former, None),
+			(&owner("team"), Some(&video(&unattested()))),
+		],
+	);
+
+	let evaluation = repo.evaluate(day(3), None);
+	assert_eq!(declaration_clock(&evaluation), (marked, day(1)));
 }
 
 /// A reviewed remote document's new source and new pattern match keep the

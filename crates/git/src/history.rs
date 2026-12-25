@@ -81,6 +81,36 @@ impl History for GitRepository {
 		commit: &CommitId,
 		directory: &RepoPath,
 	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		self.entries_in(commit, directory, git2::ObjectType::Blob)
+	}
+
+	/// Looks `directory` up in one commit's tree and lists its subdirectories,
+	/// as [`History::blobs_in`] lists its blobs.
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		self.entries_in(commit, directory, git2::ObjectType::Tree)
+	}
+
+	/// Reads a blob. `None` means the object database has no blob with this
+	/// ID: the object is missing, is another kind of object, or uses another
+	/// hash algorithm.
+	fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, BackendError> {
+		self.blob_content(id)
+	}
+}
+
+impl GitRepository {
+	/// The entries of the given kind directly inside `directory` in one
+	/// commit's tree, sorted by path. A name that is not UTF-8 is passed over.
+	fn entries_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+		kind: git2::ObjectType,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
 		let raw = self.raw();
 		let tree = self.commit_tree(commit)?;
 		let subtree_id = if directory.is_root() {
@@ -101,28 +131,19 @@ impl History for GitRepository {
 		let subtree = raw.find_tree(subtree_id).map_err(|source| {
 			error::git(format!("cannot read {directory} in {commit}"), source)
 		})?;
-		let mut blobs = Vec::new();
+		let mut entries = Vec::new();
 		for item in &subtree {
-			if item.kind() == Some(git2::ObjectType::Blob)
+			if item.kind() == Some(kind)
 				&& let Ok(name) = item.name()
 				&& let Ok(path) = directory.join(name)
 			{
-				blobs.push((path, object_id(item.id(), self.algorithm())?));
+				entries.push((path, object_id(item.id(), self.algorithm())?));
 			}
 		}
-		blobs.sort();
-		Ok(blobs)
+		entries.sort();
+		Ok(entries)
 	}
 
-	/// Reads a blob. `None` means the object database has no blob with this
-	/// ID: the object is missing, is another kind of object, or uses another
-	/// hash algorithm.
-	fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, BackendError> {
-		self.blob_content(id)
-	}
-}
-
-impl GitRepository {
 	/// The root tree of `commit`.
 	fn commit_tree(
 		&self,

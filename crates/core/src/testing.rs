@@ -228,6 +228,32 @@ impl History for FakeHistory {
 		)
 	}
 
+	fn trees_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+	) -> Result<Vec<(RepoPath, ObjectId)>, BackendError> {
+		let index = self.index_of(commit).ok_or_else(|| Self::missing(commit))?;
+		let mut trees: BTreeMap<RepoPath, String> = BTreeMap::new();
+		for (path, oid) in &self.commits[index].tree {
+			let subdirectory = std::iter::successors(path.parent(), RepoPath::parent)
+				.find(|ancestor| ancestor.parent().as_ref() == Some(directory));
+			if let Some(subdirectory) = subdirectory {
+				let name = path.strip_prefix(&subdirectory).unwrap_or_default();
+				let listing = format!("{oid} {name}\n");
+				trees.entry(subdirectory).or_default().push_str(&listing);
+			}
+		}
+		Ok(
+			trees
+				.into_iter()
+				.map(|(path, listing)| {
+					(path, fake_oid(format!("tree {listing}").as_bytes()))
+				})
+				.collect(),
+		)
+	}
+
 	fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, BackendError> {
 		Ok(self.blobs.get(id).cloned())
 	}

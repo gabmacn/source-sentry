@@ -21,11 +21,14 @@
 //! Former sites are read too, so that a move between lockfiles also keeps
 //! its history: for a local document, the lockfile of every directory above
 //! it; for a remote document, every other owner's lockfile, in its own
-//! project and in every other, since it may move between projects. A remote
-//! document's current owner lockfile is read first, and the owner lockfiles
-//! of a commit are listed, once per commit, only when that lockfile does not
-//! settle the commit, so the walk reads no history older than its clocks
-//! need.
+//! project and in every other, since it may move between projects. That
+//! includes a project that has since lost its marker, at the commits that
+//! still hold the marker. A remote document's current owner lockfile is read
+//! first, and the owner lockfiles of a commit are listed, once per commit,
+//! only when that lockfile does not settle the commit, so the walk reads no
+//! history older than its clocks need. The former projects of a commit are
+//! looked for last, when no current project settles it either, and a
+//! directory that did not change since the last search is not read again.
 //!
 //! # Renames
 //!
@@ -367,6 +370,10 @@ struct Reader<'h, H> {
 	owners: RefCell<Owners>,
 	/// The project markers of the commit the walk last looked them up for.
 	markers: RefCell<Markers>,
+	/// The project roots at and below each directory, as last searched, with
+	/// the ID of the directory's tree at that time. The same tree at another
+	/// commit holds the same project roots.
+	searched: RefCell<HashMap<RepoPath, (ObjectId, Rc<[RepoPath]>)>>,
 }
 
 /// The project markers of one commit, for the directories asked about.
@@ -388,6 +395,21 @@ struct Owners {
 	commit: Option<CommitId>,
 	/// Each project's owner lockfiles at that commit, with their blobs.
 	projects: HashMap<RepoPath, Rc<[(Site, ObjectId)]>>,
+	/// Every project below the repository root at that commit, once they
+	/// have been looked for.
+	nested: Option<Rc<[RepoPath]>>,
+}
+
+impl Owners {
+	/// Forgets the listings of any commit other than `commit`.
+	fn enter(&mut self, commit: &CommitId) {
+		if self.commit.as_ref() != Some(commit) {
+			*self = Self {
+				commit: Some(commit.clone()),
+				..Self::default()
+			};
+		}
+	}
 }
 
 /// A parse depends on the blob, adapter, document directory and project root.
@@ -401,6 +423,7 @@ impl<'h, H: History> Reader<'h, H> {
 			cache: RefCell::new(HashMap::new()),
 			owners: RefCell::new(Owners::default()),
 			markers: RefCell::new(Markers::default()),
+			searched: RefCell::new(HashMap::new()),
 		}
 	}
 
@@ -500,10 +523,7 @@ impl<'h, H: History> Reader<'h, H> {
 		project: &RepoPath,
 	) -> Result<Rc<[(Site, ObjectId)]>, BackendError> {
 		let mut owners = self.owners.borrow_mut();
-		if owners.commit.as_ref() != Some(commit) {
-			owners.commit = Some(commit.clone());
-			owners.projects.clear();
-		}
+		owners.enter(commit);
 		if let Some(listed) = owners.projects.get(project) {
 			return Ok(Rc::clone(listed));
 		}
@@ -533,6 +553,79 @@ impl<'h, H: History> Reader<'h, H> {
 			.collect();
 		owners.projects.insert(project.clone(), Rc::clone(&listed));
 		Ok(listed)
+	}
+
+	/// Every project below the repository root at `commit`, by the project
+	/// markers in that commit's tree. Each commit is searched once.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot read the commit or a tree in it.
+	fn nested_projects(
+		&self,
+		commit: &CommitId,
+	) -> Result<Rc<[RepoPath]>, BackendError> {
+		let mut owners = self.owners.borrow_mut();
+		owners.enter(commit);
+		if let Some(nested) = &owners.nested {
+			return Ok(Rc::clone(nested));
+		}
+
+		let mut roots = Vec::new();
+		for (directory, tree) in self.history.trees_in(commit, &RepoPath::ROOT)? {
+			roots.extend_from_slice(&self.projects_in(commit, &directory, &tree)?);
+		}
+
+		let nested: Rc<[RepoPath]> = roots.into();
+		owners.nested = Some(Rc::clone(&nested));
+		Ok(nested)
+	}
+
+	/// The project roots at and below `directory`, whose tree at `commit` is
+	/// `tree`. A directory that still has the tree of its last search is not
+	/// read again.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot read the commit or a tree in it.
+	fn projects_in(
+		&self,
+		commit: &CommitId,
+		directory: &RepoPath,
+		tree: &ObjectId,
+	) -> Result<Rc<[RepoPath]>, BackendError> {
+		if let Some((searched, roots)) = self.searched.borrow().get(directory)
+			&& searched == tree
+		{
+			return Ok(Rc::clone(roots));
+		}
+
+		let mut roots = Vec::new();
+		for (inner, inner_tree) in self.history.trees_in(commit, directory)? {
+			if inner.file_name() == Some(DIR_NAME) {
+				let marker = inner.join(CONFIG_NAME).map_err(|error| {
+					BackendError::new(BackendErrorKind::Io, error.to_string())
+				})?;
+				let blobs = self
+					.history
+					.blobs_at(commit, std::slice::from_ref(&marker))?;
+				if blobs.first().ok_or_else(missing_blob)?.is_some() {
+					roots.push(directory.clone());
+				}
+			}
+			roots.extend_from_slice(&self.projects_in(
+				commit,
+				&inner,
+				&inner_tree,
+			)?);
+		}
+
+		let roots: Rc<[RepoPath]> = roots.into();
+		self
+			.searched
+			.borrow_mut()
+			.insert(directory.clone(), (tree.clone(), Rc::clone(&roots)));
+		Ok(roots)
 	}
 
 	/// The blob `oid` of `site`, parsed.
@@ -895,9 +988,11 @@ impl<H: History> Predicate<'_, '_, H> {
 	}
 
 	/// Adds to `evidence` the owner lockfiles at `commit` that are not the
-	/// active identity's sites, in this project and then in every other,
-	/// until the condition holds. Another owner may have declared the
-	/// document at this commit, before a move to its current one.
+	/// active identity's sites, in this project, then in every other current
+	/// one, and then in every former one, until the condition holds. Another
+	/// owner may have declared the document at this commit, before a move to
+	/// its current one. A former project counts only at a commit that holds
+	/// its marker.
 	fn read_other_owners(
 		&self,
 		commit: &Commit,
@@ -918,7 +1013,7 @@ impl<H: History> Predicate<'_, '_, H> {
 				.iter()
 				.filter(|project| **project != self.query.project),
 		);
-		for project in projects {
+		let mut holds_in = |project: &RepoPath| -> Result<bool, BackendError> {
 			let lockfiles = self.reader.owner_lockfiles(&commit.id, project)?;
 			for (site, oid) in lockfiles.iter() {
 				if self.query.sites.iter().any(|known| known.path == site.path) {
@@ -934,8 +1029,25 @@ impl<H: History> Predicate<'_, '_, H> {
 					evidence,
 				)?;
 				if self.settled(evidence, required, own_path_exists) == Some(true) {
-					return Ok(());
+					return Ok(true);
 				}
+			}
+			Ok(false)
+		};
+
+		for project in projects {
+			if holds_in(project)? {
+				return Ok(());
+			}
+		}
+
+		let nested = self.reader.nested_projects(&commit.id)?;
+		let former = nested.iter().filter(|project| {
+			**project != self.query.project && !self.query.projects.contains(*project)
+		});
+		for project in former {
+			if holds_in(project)? {
+				return Ok(());
 			}
 		}
 		Ok(())
