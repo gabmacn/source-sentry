@@ -34,6 +34,16 @@
 //! a renamed document that another document cites as a source, so its
 //! drift is read at the path it had at each commit.
 //!
+//! # Projects
+//!
+//! A `/` spelling starts at the root of its declaration's project, so adding
+//! or removing a project marker changes what the same text names. A local
+//! declaration that holds such a spelling is therefore resolved against the
+//! project markers of the commit it is read from, not those of the evaluated
+//! snapshot. The markers are looked up only for such a declaration, or for a
+//! file that does not parse, and only below the repository root, which is
+//! always a project.
+//!
 //! # Files that cannot be read
 //!
 //! A declaring file that fails to parse at a commit never helps the document:
@@ -60,7 +70,7 @@ use crate::ports::{
 	BackendError, BackendErrorKind, Commit, CommitId, History, ObjectId,
 	RepoPath, Revision,
 };
-use crate::{DIR_NAME, REMOTES_DIR_NAME};
+use crate::{CONFIG_NAME, DIR_NAME, REMOTES_DIR_NAME};
 
 mod provenance;
 
@@ -69,7 +79,8 @@ use provenance::{Evidence, Provenance};
 /// A file that may hold a document's declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Site {
-	/// The project that owns the declaring file.
+	/// The project that owns the declaring file in the evaluated snapshot.
+	/// A commit whose project markers differ is read with its own.
 	pub(super) project: RepoPath,
 	/// The file.
 	pub(super) path: RepoPath,
@@ -290,6 +301,33 @@ enum Entry<'p> {
 	},
 }
 
+impl Entry<'_> {
+	/// Whether what the file says can depend on its project: it holds a `/`
+	/// spelling, or it does not parse, which a source that is invalid only in
+	/// another project can cause.
+	fn depends_on_project(&self) -> bool {
+		let Self::Found {
+			declaration,
+			retired,
+		} = self
+		else {
+			return true;
+		};
+		let rooted = |spelling: &str| spelling.starts_with('/');
+
+		let mut sources = declaration.iter().flat_map(|found| &found.sources);
+		let live = declaration.iter().flat_map(|found| &found.renamed);
+		let earlier = retired.iter().flat_map(|found| &found.renamed).flatten();
+		sources.any(|source| match source {
+			SourceDecl::Path(source) => rooted(&source.path),
+			SourceDecl::Pattern(source) => {
+				rooted(&source.pattern)
+					|| source.members.iter().any(|member| rooted(&member.path))
+			}
+		}) || live.chain(earlier).any(|rename| rooted(&rename.from))
+	}
+}
+
 impl Parsed {
 	/// What the file says about `document`.
 	fn entry(&self, document: &DocumentId) -> Entry<'_> {
@@ -327,6 +365,20 @@ struct Reader<'h, H> {
 	/// listed them for. Every predicate is asked about one commit before the
 	/// walk moves to its parent, so one commit's listings are all it keeps.
 	owners: RefCell<Owners>,
+	/// The project markers of the commit the walk last looked them up for.
+	markers: RefCell<Markers>,
+}
+
+/// The project markers of one commit, for the directories asked about.
+#[derive(Default)]
+struct Markers {
+	/// The commit read.
+	commit: Option<CommitId>,
+	/// Every directory asked about during the walk. A new commit is asked
+	/// about all of them at once, because the walk asks again about most.
+	directories: BTreeSet<RepoPath>,
+	/// Those of them that are project roots at the commit.
+	roots: BTreeSet<RepoPath>,
 }
 
 /// The owner lockfiles of one commit, by project.
@@ -348,7 +400,90 @@ impl<'h, H: History> Reader<'h, H> {
 			history,
 			cache: RefCell::new(HashMap::new()),
 			owners: RefCell::new(Owners::default()),
+			markers: RefCell::new(Markers::default()),
 		}
+	}
+
+	/// The project that `path` belongs to at `commit`, by the project markers
+	/// in that commit's tree. The repository root, a project with or without
+	/// a marker, is never looked up.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot read the commit or its tree.
+	fn project_at(
+		&self,
+		commit: &CommitId,
+		path: &RepoPath,
+	) -> Result<RepoPath, BackendError> {
+		let mut markers = self.markers.borrow_mut();
+		let mut unread = BTreeSet::new();
+		if markers.commit.as_ref() != Some(commit) {
+			markers.commit = Some(commit.clone());
+			markers.roots.clear();
+			unread = std::mem::take(&mut markers.directories);
+		}
+		let mut directory = path.parent();
+		while let Some(current) = directory.filter(|current| !current.is_root()) {
+			directory = current.parent();
+			if !markers.directories.contains(&current) {
+				unread.insert(current);
+			}
+		}
+
+		if !unread.is_empty() {
+			let paths = unread
+				.iter()
+				.map(|directory| directory.join(&format!("{DIR_NAME}/{CONFIG_NAME}")))
+				.collect::<Result<Vec<_>, _>>()
+				.map_err(|error| {
+					BackendError::new(BackendErrorKind::Io, error.to_string())
+				})?;
+			let blobs = self.history.blobs_at(commit, &paths)?;
+			if blobs.len() != paths.len() {
+				return Err(missing_blob());
+			}
+			for (directory, blob) in unread.into_iter().zip(blobs) {
+				if blob.is_some() {
+					markers.roots.insert(directory.clone());
+				}
+				markers.directories.insert(directory);
+			}
+		}
+		Ok(crate::config::project_of(&markers.roots, path))
+	}
+
+	/// The blob `oid` of `site` at `commit`, parsed, with the project its `/`
+	/// spellings start at, which for a local declaration of `document` is the
+	/// one that commit's markers give. An owner lockfile lies in its project's
+	/// own directory, so its project is the site's.
+	///
+	/// # Errors
+	///
+	/// Fails as [`Reader::parse`] and [`Reader::project_at`] do.
+	fn parse_at(
+		&self,
+		commit: &CommitId,
+		oid: &ObjectId,
+		site: &Site,
+		document: &DocumentId,
+	) -> Result<(Rc<Parsed>, RepoPath), BackendError> {
+		let parsed = self.parse(oid, site)?;
+		if site.kind == SiteKind::RemoteLockfile
+			|| !parsed.entry(document).depends_on_project()
+		{
+			return Ok((parsed, site.project.clone()));
+		}
+
+		let project = self.project_at(commit, &site.path)?;
+		if project == site.project {
+			return Ok((parsed, project));
+		}
+		let then = Site {
+			project,
+			..site.clone()
+		};
+		Ok((self.parse(oid, &then)?, then.project))
 	}
 
 	/// Every owner lockfile of `project` in `commit`'s tree, as a former
@@ -733,8 +868,13 @@ impl<H: History> Predicate<'_, '_, H> {
 				retired,
 			)
 		};
-		let mut evidence =
-			identity_evidence(self.reader, &self.provenance, view, &mut count)?;
+		let mut evidence = identity_evidence(
+			self.reader,
+			&self.provenance,
+			commit,
+			view,
+			&mut count,
+		)?;
 
 		let remote = matches!(self.query.document, DocumentId::Remote(_));
 		if !remote || !original {
@@ -787,8 +927,8 @@ impl<H: History> Predicate<'_, '_, H> {
 				read_site(
 					self.reader,
 					&self.provenance,
-					site,
-					oid,
+					commit,
+					(site, oid),
 					false,
 					count,
 					evidence,
@@ -955,15 +1095,17 @@ fn follow_source<H: History>(
 			historical.iter().map(Option::as_ref).collect()
 		};
 		let evidence =
-			identity_evidence(reader, source, &view, &mut |_, _, _, _| (0, 0))?;
+			identity_evidence(reader, source, commit, &view, &mut |_, _, _, _| {
+				(0, 0)
+			})?;
 		if !source.follow(&evidence, 1, true)? {
 			return Ok(evidence.unreadable);
 		}
 	}
 }
 
-/// What the declaring files of `provenance`'s active identity say at one
-/// commit, given their blobs in the order of its sites: the rename markers of
+/// What the declaring files of `provenance`'s active identity say at
+/// `commit`, given their blobs in the order of its sites: the rename markers of
 /// the readable declarations, whether an authoritative file cannot be read,
 /// and, from `count`, how many markers match a condition.
 ///
@@ -978,6 +1120,7 @@ fn follow_source<H: History>(
 fn identity_evidence<H: History>(
 	reader: &Reader<'_, H>,
 	provenance: &Provenance,
+	commit: &Commit,
 	view: &[Option<&ObjectId>],
 	count: &mut impl FnMut(
 		&RepoPath,
@@ -995,15 +1138,23 @@ fn identity_evidence<H: History>(
 		let primary = !provenance.original()
 			&& matches!(site.kind, SiteKind::LocalLockfile { .. })
 			&& !std::mem::replace(&mut nearest, true);
-		read_site(reader, provenance, site, oid, primary, count, &mut evidence)?;
+		read_site(
+			reader,
+			provenance,
+			commit,
+			(site, oid),
+			primary,
+			count,
+			&mut evidence,
+		)?;
 	}
 	Ok(evidence)
 }
 
-/// Adds to `evidence` what the blob `oid` of `site` says about the active
-/// identity of `provenance`, as [`identity_evidence`] reads each site, with
-/// `count` as it describes. A former site counts as unreadable, when it does
-/// not parse, only if it is `primary`.
+/// Adds to `evidence` what the blob `oid` of `site` at `commit` says about the
+/// active identity of `provenance`, as [`identity_evidence`] reads each site,
+/// with `count` as it describes. A former site counts as unreadable, when it
+/// does not parse, only if it is `primary`.
 ///
 /// # Errors
 ///
@@ -1012,8 +1163,8 @@ fn identity_evidence<H: History>(
 fn read_site<H: History>(
 	reader: &Reader<'_, H>,
 	provenance: &Provenance,
-	site: &Site,
-	oid: &ObjectId,
+	commit: &Commit,
+	(site, oid): (&Site, &ObjectId),
 	primary: bool,
 	count: &mut impl FnMut(
 		&RepoPath,
@@ -1023,7 +1174,8 @@ fn read_site<H: History>(
 	) -> (usize, usize),
 	evidence: &mut Evidence,
 ) -> Result<(), BackendError> {
-	let parsed = reader.parse(oid, site)?;
+	let (parsed, project) =
+		reader.parse_at(&commit.id, oid, site, provenance.document())?;
 	match parsed.entry(provenance.document()) {
 		Entry::Unreadable => evidence.unreadable |= !site.former || primary,
 		Entry::Found {
@@ -1031,14 +1183,14 @@ fn read_site<H: History>(
 			retired,
 		} => {
 			let (live, all) =
-				count(&site.project, provenance.document(), declaration, retired);
+				count(&project, provenance.document(), declaration, retired);
 			evidence.live_occurrences += live;
 			evidence.occurrences += all;
 			if let Some(declaration) = declaration {
-				evidence.record(&site.project, declaration)?;
+				evidence.record(&project, declaration)?;
 			}
 			evidence.tombstone_keeps_chain = evidence.tombstone_keeps_chain
-				|| provenance.tombstones_keep_chain(&site.project, retired)?;
+				|| provenance.tombstones_keep_chain(&project, retired)?;
 		}
 	}
 	Ok(())
@@ -1228,6 +1380,7 @@ impl<H: History> RunPredicate for Followed<'_, '_, H> {
 			let evidence = identity_evidence(
 				self.reader,
 				&self.provenance,
+				commit,
 				&view,
 				&mut |_, _, _, _| (0, 0),
 			)?;

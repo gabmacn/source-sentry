@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
 	CONFIG, DOCS_LOCK, REPOSITORY, Repo, assert_clean, attested, day, document,
-	evaluate, facts, gates, kinds, lockfile, outcome, review,
+	evaluate, facts, gates, kinds, lockfile, outcome, review, started, timing,
 };
 use crate::claims::{DiagnosticKind, discover};
 use crate::config::ConfigSet;
@@ -631,4 +631,150 @@ fn a_cited_documents_future_reread_reaches_the_citing_project() {
 			.iter()
 			.all(|subject| subject.deadline.is_none())
 	);
+}
+
+/// The marker of the project `docs`.
+const DOCS_CONFIG: &str = "docs/.source-sentry/source-sentry.yaml";
+
+/// The lockfile of `docs/`, whose `guide.md` declares `sources`.
+fn guide_lock(sources: &Value) -> String {
+	lockfile(&json!({"guide.md": {"reviewed": review(), "sources": sources}}))
+}
+
+/// Making a directory a project, and respelling its declarations so that they
+/// still name the same files, keeps every running clock, whether the source is
+/// a path, reviewed or not, or a pattern.
+#[test]
+fn a_new_project_marker_keeps_clocks() {
+	let sources = |root: &str| {
+		guide_lock(&json!([
+			attested(&format!("{root}src/a.rs"), "v1"),
+			{"path": format!("{root}src/new.rs")},
+			{
+				"pattern": format!("{root}lib/*.rs"),
+				"reviewed": review(),
+				"members": [attested(&format!("{root}lib/b.rs"), "v1")],
+			},
+		]))
+	};
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		(DOCS_LOCK, &sources("/")),
+		("docs/guide.md", "# Guide\n"),
+		("src/a.rs", "v1"),
+		("src/new.rs", "v1"),
+		("lib/b.rs", "v1"),
+	]);
+	let first = repo.history.head().unwrap();
+	let change =
+		repo.commit(2, &[("src/a.rs", Some("v2")), ("lib/b.rs", Some("v2"))]);
+
+	let respelled = sources(":/");
+	let pending = repo
+		.checkout()
+		.with_file(DOCS_CONFIG, CONFIG.as_bytes())
+		.with_file(DOCS_LOCK, respelled.as_bytes());
+	let uncommitted =
+		check_project(&repo.history, &pending, "docs", day(8)).unwrap();
+	repo.commit(
+		7,
+		&[(DOCS_CONFIG, Some(CONFIG)), (DOCS_LOCK, Some(&respelled))],
+	);
+	let committed =
+		check_project(&repo.history, &repo.checkout(), "docs", day(8)).unwrap();
+
+	for evaluation in [&uncommitted, &committed] {
+		assert_clean(evaluation);
+		let clock = |source| started(timing(evaluation, "docs/guide.md", source));
+		assert_eq!(clock("src/a.rs"), (&change, day(2)));
+		assert_eq!(clock("lib/b.rs"), (&change, day(2)));
+		assert_eq!(clock("src/new.rs"), (&first, day(0)));
+	}
+}
+
+/// Removing a project marker keeps the clocks of the declarations it covered.
+#[test]
+fn a_removed_project_marker_keeps_clocks() {
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		(DOCS_CONFIG, CONFIG),
+		(DOCS_LOCK, &guide_lock(&json!([attested("/a.rs", "v1")]))),
+		("docs/guide.md", "# Guide\n"),
+		("docs/a.rs", "v1"),
+	]);
+	let change = repo.commit(2, &[("docs/a.rs", Some("v2"))]);
+	let respelled = guide_lock(&json!([attested("/docs/a.rs", "v1")]));
+	repo.commit(7, &[(DOCS_CONFIG, None), (DOCS_LOCK, Some(&respelled))]);
+
+	let evaluation = repo.evaluate(day(8), None);
+	assert_clean(&evaluation);
+	let clock = timing(&evaluation, "docs/guide.md", "docs/a.rs");
+	assert_eq!(started(clock), (&change, day(2)));
+}
+
+/// A new project marker changes which file an unchanged `/` spelling names.
+/// The file it names now has been a source only since the marker.
+#[test]
+fn a_new_project_marker_dates_the_source_a_kept_spelling_now_names() {
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		(DOCS_LOCK, &guide_lock(&json!([{"path": "/a.rs"}]))),
+		("docs/guide.md", "# Guide\n"),
+		("a.rs", "outer"),
+		("docs/a.rs", "inner"),
+	]);
+	let marker = repo.commit(3, &[(DOCS_CONFIG, Some(CONFIG))]);
+
+	let evaluation =
+		check_project(&repo.history, &repo.checkout(), "docs", day(8)).unwrap();
+	assert_clean(&evaluation);
+	let clock = timing(&evaluation, "docs/guide.md", "docs/a.rs");
+	assert_eq!(started(clock), (&marker, day(3)));
+}
+
+/// A rename recorded before a project marker appeared is still followed when
+/// the record's former path is respelled for the new project.
+#[test]
+fn a_new_project_marker_keeps_the_clocks_of_a_renamed_document() {
+	let lock = |document: &str, root: &str, renamed: bool| {
+		let mut entry = json!({"sources": [{"path": format!("{root}src/a.rs")}]});
+		if renamed {
+			entry["renamed"] = json!([{
+				"from": format!("{root}docs/old.md"),
+				"at": "2026-01-03T00:00:00Z",
+				"by": null,
+			}]);
+		}
+		entry["reviewed"] = review();
+		lockfile(&json!({document: entry}))
+	};
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		(DOCS_LOCK, &lock("old.md", "/", false)),
+		("docs/old.md", "# Guide\n"),
+		("src/a.rs", "v1"),
+	]);
+	let first = repo.history.head().unwrap();
+	repo.commit(
+		2,
+		&[
+			("docs/old.md", None),
+			("docs/guide.md", Some("# Guide\n")),
+			(DOCS_LOCK, Some(&lock("guide.md", "/", true))),
+		],
+	);
+	repo.commit(4, &[("other.txt", Some("other"))]);
+	repo.commit(
+		7,
+		&[
+			(DOCS_CONFIG, Some(CONFIG)),
+			(DOCS_LOCK, Some(&lock("guide.md", ":/", true))),
+		],
+	);
+
+	let evaluation =
+		check_project(&repo.history, &repo.checkout(), "docs", day(8)).unwrap();
+	assert_clean(&evaluation);
+	let clock = timing(&evaluation, "docs/guide.md", "src/a.rs");
+	assert_eq!(started(clock), (&first, day(0)));
 }
