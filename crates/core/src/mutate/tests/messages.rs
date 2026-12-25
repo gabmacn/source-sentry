@@ -340,6 +340,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::UrlNotRemote {
 			document: local("a.md"),
 		},
+		MutateError::EmptyUrl,
 		MutateError::NotAnAncestor {
 			document: outside(),
 			directory: directory(),
@@ -481,7 +482,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 63);
+	assert_eq!(kinds.len(), 64);
 }
 
 /// Refusals about files at the repository root.
@@ -576,6 +577,7 @@ the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
   source: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 `a.md` is a local document; only remote documents carry a `url`
+the url is blank; omit it if the document has none
 `/` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
 sub/source-sentry.lock is nearer to `sub/a.md` than `/`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 the lockfile with authority below `sub` changes, and source-sentry.lock would keep entries there: `sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
@@ -679,6 +681,7 @@ the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
   source: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 `docs/a.md` is a local document; only remote documents carry a `url`
+the url is blank; omit it if the document has none
 `docs` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
 docs/sub/source-sentry.lock is nearer to `docs/sub/a.md` than `/`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 the lockfile with authority below `docs/sub` changes, and docs/source-sentry.lock would keep entries there: `docs/sub/a.md`, `google-drive:abc`. Move them in the same `track --from`

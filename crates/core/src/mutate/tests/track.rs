@@ -313,6 +313,37 @@ fn a_remote_document_goes_to_its_owner_lockfile() {
 	);
 }
 
+/// A blank `url` is refused for a new document and for a tracked one, whose
+/// declaration it would otherwise replace.
+#[test]
+fn a_blank_url_is_refused() {
+	let tree = fixture(&[]);
+	let mut request = request(
+		remote("abstract:video"),
+		Target::Remote {
+			project: crate::model::RepoPath::ROOT,
+			owner: "legal".to_owned(),
+		},
+		vec![source("/src/a.rs")],
+	);
+	let planned =
+		track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
+	let tracked = tree.apply(&planned.plan);
+
+	for blank in ["", " \t"] {
+		request.url = Some(blank.to_owned());
+		for (tree, sources) in
+			[(&tree, vec![source("/src/a.rs")]), (&tracked, Vec::new())]
+		{
+			request.sources = sources;
+			let error =
+				track(&tree.snapshot, &tree.configs, &tree.inventory, &request)
+					.unwrap_err();
+			assert!(matches!(error, MutateError::EmptyUrl), "{error:?}");
+		}
+	}
+}
+
 /// A second claim would be a double claim.
 #[test]
 fn an_already_claimed_document_is_refused() {

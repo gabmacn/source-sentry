@@ -355,6 +355,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::UrlNotRemote {
 			document: local("a.md"),
 		},
+		MutateError::EmptyUrl,
 		MutateError::NotAnAncestor {
 			document: outside(),
 			directory: directory(),
@@ -629,7 +630,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", std::mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 63);
+	assert_eq!(kinds.len(), 64);
 	assert!(fixtures("").iter().any(|error| error.source().is_some()));
 }
 
@@ -843,6 +844,7 @@ Run `diff` again, and have the changes reviewed
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `a.md` is a local document; only remote documents carry a `url`
+[2] the url is blank; omit it if the document has none
 [2] `.` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
 [2] sub/source-sentry.lock is nearer to `sub/a.md` than `.`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 [2] the lockfile with authority below `sub` changes, and source-sentry.lock would keep entries there: `sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
@@ -946,6 +948,7 @@ Run `diff` again, and have the changes reviewed
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `docs/a.md` is a local document; only remote documents carry a `url`
+[2] the url is blank; omit it if the document has none
 [2] `docs` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
 [2] docs/sub/source-sentry.lock is nearer to `docs/sub/a.md` than `.`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 [2] the lockfile with authority below `docs/sub` changes, and docs/source-sentry.lock would keep entries there: `docs/sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
@@ -1049,6 +1052,7 @@ Run `diff` again, and have the changes reviewed
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `a.md` is a local document; only remote documents carry a `url`
+[2] the url is blank; omit it if the document has none
 [2] `.` does not contain `../src/lib.rs`, and a lockfile lists only documents inside its directory
 [2] sub/source-sentry.lock is nearer to `sub/a.md` than `..`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 [2] the lockfile with authority below `sub` changes, and source-sentry.lock would keep entries there: `sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
@@ -1152,6 +1156,7 @@ Run `diff` again, and have the changes reviewed
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `../a.md` is a local document; only remote documents carry a `url`
+[2] the url is blank; omit it if the document has none
 [2] `..` does not contain `../../src/lib.rs`, and a lockfile lists only documents inside its directory
 [2] source-sentry.lock is nearer to `a.md` than `../..`, and only the nearest lockfile may list a document. Use that lockfile, or a directory below it
 [2] the lockfile with authority below `.` changes, and ../source-sentry.lock would keep entries there: `a.md`, `google-drive:abc`. Move them in the same `track --from`

@@ -372,6 +372,8 @@ pub enum MutateError {
 		/// The document.
 		document: DocumentId,
 	},
+	/// A blank `url`.
+	EmptyUrl,
 	/// A lockfile directory that does not contain the document.
 	NotAnAncestor {
 		/// The document.
@@ -940,6 +942,8 @@ impl MutateError {
 				 a `url`",
 				document = context.document(document),
 			),
+			Self::EmptyUrl => formatter
+				.write_str("the url is blank; omit it if the document has none"),
 			Self::NotAnAncestor {
 				document,
 				directory,

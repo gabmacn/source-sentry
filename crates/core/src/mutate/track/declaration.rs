@@ -14,8 +14,8 @@ use crate::ports::Snapshot;
 /// # Errors
 ///
 /// Fails with [`MutateError::UndeclaredClass`], [`MutateError::EmptyOwner`],
-/// [`MutateError::InvalidSchedule`], [`MutateError::UrlNotRemote`], and as
-/// [`sources`] does.
+/// [`MutateError::InvalidSchedule`], [`MutateError::UrlNotRemote`],
+/// [`MutateError::EmptyUrl`], and as [`sources`] does.
 pub(super) fn declaration<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	configs: &ConfigSet,
@@ -43,6 +43,13 @@ pub(super) fn declaration<S: Snapshot>(
 		return Err(MutateError::UrlNotRemote {
 			document: request.document.clone(),
 		});
+	}
+	if request
+		.url
+		.as_ref()
+		.is_some_and(|url| url.trim().is_empty())
+	{
+		return Err(MutateError::EmptyUrl);
 	}
 	Ok(Declaration {
 		classes: request.classes.clone(),
