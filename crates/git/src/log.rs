@@ -123,6 +123,11 @@ impl GitRepository {
 			// Keep the merge that brought the change and the branch's commits.
 			"--full-history",
 			"--show-pulls",
+			// The user's settings must not add text to the records, recode them,
+			// or list the commits of an earlier path.
+			"--no-show-signature",
+			"--encoding=UTF-8",
+			"--no-follow",
 			"-z",
 			"--date=short",
 			// Fields are separated, and with `-z` records ended, by NUL, the one

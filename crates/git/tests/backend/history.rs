@@ -443,6 +443,53 @@ fn an_author_name_with_control_characters_keeps_its_fields() {
 	assert_eq!(listed.commits[0].id, repo.head().0.hex());
 }
 
+/// The user's settings for `git log` do not change the commits listed or
+/// their fields: `log.showSignature` prints before the record of a signed
+/// commit, `i18n.logOutputEncoding` recodes its text, and `log.follow`
+/// lists the commits of an earlier path.
+#[test]
+fn log_settings_do_not_change_the_commit_list() {
+	let repo = TestRepo::init();
+	repo.write("old.txt", "one\ntwo\nthree\n");
+	repo.commit_all("add the old name");
+	repo.git(&["mv", "old.txt", "new.txt"]);
+	let renamed = repo.commit_all("rename");
+	repo.write("new.txt", "one\ntwo\nthree\nfour\n");
+	repo.git(&["add", "--all"]);
+	let tree = repo.git(&["write-tree"]);
+	// Git reports on a signature it cannot verify too, so no key is needed.
+	let commit = format!(
+		"tree {tree}\nparent {}\n\
+		 author Zoë <zoe@example.com> 1790848800 +0000\n\
+		 committer Zoë <zoe@example.com> 1790848800 +0000\n\
+		 gpgsig -----BEGIN SSH SIGNATURE-----\n AAAA\n \
+		 -----END SSH SIGNATURE-----\n\nRésumé\n",
+		renamed.0.hex()
+	);
+	let signed = repo.git_with_input(
+		&["hash-object", "-t", "commit", "-w", "--stdin"],
+		commit.as_bytes(),
+	);
+	repo.git(&["reset", "--quiet", "--hard", &signed]);
+	for (key, value) in [
+		("log.showSignature", "true"),
+		("i18n.logOutputEncoding", "ISO-8859-1"),
+		("log.follow", "true"),
+	] {
+		repo.git(&["config", key, value]);
+	}
+
+	let listed = repo
+		.open()
+		.path_commits(&path("new.txt"), None, 10)
+		.unwrap()
+		.commits;
+	let ids: Vec<_> = listed.iter().map(|commit| commit.id.as_str()).collect();
+	assert_eq!(ids, [signed.as_str(), renamed.0.hex()]);
+	assert_eq!(listed[0].author, "Zoë");
+	assert_eq!(listed[0].subject, "Résumé");
+}
+
 /// A path is taken literally: a name with pattern characters lists its own
 /// commits, not those of the files a pattern would match.
 #[test]
