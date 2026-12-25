@@ -317,13 +317,13 @@ fn check_report() -> CheckReport {
 fn diff_report(document: &str) -> DiffReport {
 	DiffReport {
 		project: ".".to_owned(),
-		attest: strings(&[
+		attest: Some(strings(&[
 			"source-sentry",
 			"attest",
 			"app/docs/a.md",
 			"--expect",
 			"app/src/a.rs@absent",
-		]),
+		])),
 		document: document.to_owned(),
 		expectations: strings(&["app/src/a.rs@sha1:8", "lib/b.rs@absent"]),
 		revision: RevisionReport::Commit {

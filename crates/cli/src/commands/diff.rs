@@ -1,5 +1,6 @@
 //! `diff`: each source's changes since its attestation, and the `attest`
-//! command that binds exactly what was shown.
+//! command that binds exactly what was shown, unless a selected pattern
+//! matches nothing and was never attested, which `attest` refuses.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -7,7 +8,8 @@ use std::fmt::Write as _;
 use similar::{ChangeTag, TextDiff};
 use source_sentry_core::claims::Inventory;
 use source_sentry_core::mutate::{
-	Baseline, Current, DocumentDiff, EntryDiff, Selection, SourceSpec, diff,
+	Baseline, Current, DocumentDiff, EntryDiff, Selection, SourceDiff,
+	SourceSpec, diff,
 };
 use source_sentry_core::ports::Snapshot as _;
 use source_sentry_core::report::{DiffReport, to_project_json};
@@ -49,7 +51,16 @@ pub(super) fn run(
 		&selection,
 	)
 	.map_err(|error| Failure::mutate(workspace, &error))?;
-	let attest = attest_command(workspace, args, &inventory, &compared)?;
+	let refused = compared
+		.sources
+		.iter()
+		.any(SourceDiff::is_unrecorded_empty_pattern);
+	let attest = if refused {
+		None
+	} else {
+		Some(attest_command(workspace, args, &inventory, &compared)?)
+	};
+
 	match args.format {
 		Format::Json => {
 			let report =
@@ -64,7 +75,9 @@ pub(super) fn run(
 					})?;
 			output::data(&json);
 		}
-		Format::Human => printer.print(&render(workspace, &compared, &attest)),
+		Format::Human => {
+			printer.print(&render(workspace, &compared, attest.as_deref()));
+		}
 	}
 	Ok(exit::SUCCESS)
 }
@@ -240,11 +253,12 @@ fn option(command: &mut Vec<String>, flag: &str, value: String) {
 }
 
 /// The human output: each source with its files and their diffs, then the
-/// `attest` command on its own line, last.
+/// `attest` command on its own line, last. Without a command, because a
+/// selected pattern cannot be attested, it ends by saying so.
 fn render(
 	workspace: &Workspace,
 	compared: &DocumentDiff,
-	attest: &[String],
+	attest: Option<&[String]>,
 ) -> String {
 	let changed = compared
 		.sources
@@ -267,18 +281,36 @@ fn render(
 			"\n{}{kind}\n",
 			output::bold(&format!("`{}`", source.declared))
 		);
-		if source.entries.is_empty() && source.reviewed.is_some() {
-			text.push_str("  matches no file; its previous review is retained\n");
-		} else if source.entries.is_empty() {
+		if source.is_unrecorded_empty_pattern() {
 			text.push_str(
 				"  matches no file and was never attested, so `attest` refuses it: \
 				 correct the pattern, or `untrack` it\n",
 			);
+		} else if source.entries.is_empty() {
+			text.push_str("  matches no file; its previous review is retained\n");
 		}
 		for entry in &source.entries {
 			entry_text(workspace, &mut text, entry);
 		}
 	}
+
+	let Some(attest) = attest else {
+		text.push_str(
+			"\nNo `attest` command is given, because `attest` refuses this \
+			 selection as it stands.",
+		);
+		if !compared
+			.sources
+			.iter()
+			.all(SourceDiff::is_unrecorded_empty_pattern)
+		{
+			text.push_str(
+				" To review the other sources alone, run `diff` again and name \
+				 each of them with `--source`.",
+			);
+		}
+		return text;
+	};
 	let line = attest
 		.iter()
 		.map(|word| shell_word(word))
@@ -289,12 +321,7 @@ fn render(
 			"\nThis document declares no sources, so reviewing it means rereading \
 			 it.\n",
 		);
-	} else if changed == 0
-		&& compared
-			.sources
-			.iter()
-			.all(|source| !source.entries.is_empty() || source.reviewed.is_some())
-	{
+	} else if changed == 0 {
 		let _ = write!(
 			text,
 			"\nNo source reviews need updating. Append `--reread` if you reread \

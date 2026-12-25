@@ -44,8 +44,10 @@ pub struct DiffReport {
 	/// The document project; `.` is the repository root.
 	pub project: String,
 	/// The arguments of the `attest` command that binds exactly what was
-	/// shown, expectations included, starting with the program's name.
-	pub attest: Vec<String>,
+	/// shown, expectations included, starting with the program's name, or
+	/// `null` when a selected pattern matches nothing and was never
+	/// attested, which `attest` refuses.
+	pub attest: Option<Vec<String>>,
 	/// The document.
 	pub document: String,
 	/// The expectations to pass to `attest`, written `path@oid` or
@@ -65,7 +67,8 @@ impl DiffReport {
 	/// # Parameters
 	///
 	/// - `attest`: the arguments of the `attest` command that the caller
-	///   prints, starting with the program's name.
+	///   prints, starting with the program's name, or `None` when it prints
+	///   none.
 	/// - `unified`: renders the hunks of a unified diff from an old text to a
 	///   new one, without file headers. It is called only for a file that
 	///   changed and whose two sides are text; a side that does not exist
@@ -74,7 +77,7 @@ impl DiffReport {
 	pub fn new(
 		diff: &DocumentDiff,
 		revision: &Revision,
-		attest: Vec<String>,
+		attest: Option<Vec<String>>,
 		unified: impl Fn(&str, &str) -> String,
 	) -> Self {
 		Self {

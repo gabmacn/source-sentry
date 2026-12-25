@@ -40,6 +40,16 @@ pub struct SourceDiff {
 	pub reviewed: Option<Review>,
 }
 
+impl SourceDiff {
+	/// Whether `attest` refuses every selection that includes this source: a
+	/// pattern that matches nothing, has no attested members and was never
+	/// reviewed ([`MutateError::EmptyPattern`]).
+	#[must_use]
+	pub fn is_unrecorded_empty_pattern(&self) -> bool {
+		self.pattern && self.entries.is_empty() && self.reviewed.is_none()
+	}
+}
+
 /// One file, as attested and as it is now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryDiff {
@@ -115,7 +125,9 @@ const TOLERATED: &[DiagnosticKind] = &[DiagnosticKind::MissingSource];
 ///
 /// The returned expectations are exactly those `attest` compares for the
 /// same selection, so passing them to `attest` binds the attestation to
-/// what was reviewed.
+/// what was reviewed. `attest` still refuses a selection with a source that
+/// [`SourceDiff::is_unrecorded_empty_pattern`] describes, which `diff`
+/// shows so that it can be corrected.
 ///
 /// # Errors
 ///

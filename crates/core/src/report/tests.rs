@@ -102,7 +102,7 @@ fn a_document_without_a_mode_is_read_by_its_spelling() {
 	let documents = ["abstract:guide", "app/a.md"].map(|document| {
 		let report = DiffReport {
 			project: ".".to_owned(),
-			attest: Vec::new(),
+			attest: None,
 			document: document.to_owned(),
 			expectations: Vec::new(),
 			revision: RevisionReport::WorkingTree { head: None },
@@ -553,7 +553,7 @@ fn the_diff_report_describes_each_entry() {
 		&crate::ports::Revision::WorkingTree {
 			head: history.head(),
 		},
-		vec!["source-sentry".to_owned(), "attest".to_owned()],
+		Some(vec!["source-sentry".to_owned(), "attest".to_owned()]),
 		|old, new| format!("-{old}+{new}"),
 	);
 	let value: Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();

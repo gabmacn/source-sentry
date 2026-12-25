@@ -275,3 +275,72 @@ fn the_json_attest_array_keeps_a_rooted_path_in_a_nested_project() {
 	assert!(!changed(&after, "/code.rs", false), "{after:#}");
 	assert!(changed(&after, "/code.rs", true), "{after:#}");
 }
+
+/// `attest` refuses a selection with a pattern that matches nothing and was
+/// never attested, so `diff` gives no command for it, and gives one again
+/// for the other sources alone.
+#[test]
+fn a_selection_that_attest_refuses_gets_no_command() {
+	let repo = TestRepo::init();
+	repo.write("src/gone.py", "pass\n");
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"/src/a.rs",
+			"--pattern",
+			"/src/*.py",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.git(&["rm", "--quiet", "--cached", "src/gone.py"]);
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(2);
+
+	let selections: [(&[&str], bool); 2] =
+		[(&[], true), (&["--source", "/src/*.py"], false)];
+	for (selection, others) in selections {
+		let diff = [&["diff", "docs/guide.md"], selection].concat();
+		let run = repo.run(&diff);
+		run.expect_code(0);
+		assert!(
+			!run.stdout.contains("source-sentry attest"),
+			"{}",
+			run.stdout
+		);
+		assert!(
+			run.stdout.contains("No `attest` command is given"),
+			"{}",
+			run.stdout
+		);
+		assert_eq!(
+			run.stdout.contains("To review the other sources alone"),
+			others,
+			"{}",
+			run.stdout
+		);
+
+		let report = repo
+			.run(&[diff.as_slice(), &["--format", "json"]].concat())
+			.expect_code(0)
+			.json();
+		let command = report.as_object().unwrap().get("attest");
+		assert_eq!(command, Some(&serde_json::Value::Null), "{report:#}");
+	}
+
+	let report = repo
+		.run(&[
+			"diff",
+			"docs/guide.md",
+			"--source",
+			"/src/a.rs",
+			"--format",
+			"json",
+		])
+		.expect_code(0)
+		.json();
+	replay(&repo, &report).expect_code(0);
+}

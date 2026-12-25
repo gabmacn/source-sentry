@@ -547,7 +547,9 @@ whether or not anything changed.
   canonical text cannot be rebuilt is shown once it is staged.
 - **A document without sources** is reviewed by rereading it, so its command
   carries `--reread`. A pattern that never matched a file and was never
-  attested cannot be attested: correct it, or `untrack` it.
+  attested cannot be attested: correct it, or `untrack` it. While such a
+  pattern is selected, `diff` gives no `attest` command, which would be
+  refused. To review the other sources alone, name them with `--source`.
   Acknowledging the removal of a previously reviewed pattern's last member
   records a new review on the pattern. It then has only the `empty-pattern`
   warning, without becoming `unattested` or regaining its declaration
@@ -565,7 +567,8 @@ whether or not anything changed.
   `revision`, each of the `sources` with every file's `baseline`,
   `current`, `changed` and `diff`, the `expectations`, and the `attest`
   command as a list of arguments to run from the document's project root,
-  named by `project`. The document uses
+  named by `project`, or `null` when `diff` gives no command.
+  The document uses
   its project-relative path; source and expectation arguments use rooted
   spellings, with `:/` for repository paths outside a nested project.
   A pattern selector keeps its spelling when it selects the same source

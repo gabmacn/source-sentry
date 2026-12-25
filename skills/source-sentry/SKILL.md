@@ -122,7 +122,9 @@ document stale and it is not due yet:
 ### Reviewing a stale document
 
 1. Run `source-sentry diff <document>`. It shows each source's changes since
-   its last review and ends with an `attest` command.
+   its last review and ends with an `attest` command. If a selected pattern
+   matches no file and was never attested, it gives no command: correct the
+   pattern or `untrack` it, then run `diff` again.
 2. Read the changes and the document. Edit the document until it is accurate
    again, or confirm that it already is.
 3. Run the printed `attest` command, adding `--reviewer "<your name>" --yes`.
