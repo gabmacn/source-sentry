@@ -129,7 +129,7 @@ pub(super) fn overlay_box(
 	area: Rect,
 ) {
 	match overlay {
-		Overlay::Keys => keys_box(pen, area, app.session.by_source),
+		Overlay::Keys => keys_box(app, pen, area),
 		Overlay::Path(path) => whole_box(app, pen, area, "Source", path),
 		Overlay::Name(name) => whole_box(app, pen, area, "Document", name),
 		Overlay::Sources(at) => sources_box(app, *at, pen, area),
@@ -679,8 +679,9 @@ fn count(rows: usize) -> u16 {
 	u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
-/// The list of keys.
-fn keys_box(pen: &mut Pen, area: Rect, by_source: bool) {
+/// The list of keys. On a screen too short for it, the list scrolls above
+/// the keys that scroll and close it.
+fn keys_box(app: &App, pen: &mut Pen, area: Rect) {
 	// Each key says what it acts on, because it acts only on that.
 	let keys = [
 		(
@@ -722,20 +723,38 @@ fn keys_box(pen: &mut Pen, area: Rect, by_source: bool) {
 		("[ ]", "Previous or next distinct change in the queue"),
 		("n", "Next document comparing the same versions (•)"),
 	];
-	let extra = if by_source { &source_keys[..] } else { &[] };
-	let inside =
-		frame(pen, area, 78, count(keys.len() + extra.len()) + 4, "Keys");
-	// On a short screen the box holds what fits; nothing is drawn below it.
-	for (y, (key, action)) in
-		(inside.y..inside.bottom()).zip(extra.iter().copied().chain(keys))
-	{
-		pen.text(inside.x, y, key, strong(), 10);
+	let extra = if app.session.by_source {
+		&source_keys[..]
+	} else {
+		&[]
+	};
+	let rows: Vec<_> = extra.iter().copied().chain(keys).collect();
+	let inside = frame(pen, area, 78, count(rows.len()) + 4, "Keys");
+
+	let fits = rows.len() <= usize::from(inside.height);
+	let below = if fits { 0 } else { 2 };
+	let list = Rect::new(
+		inside.x,
+		inside.y,
+		inside.width,
+		inside.height.saturating_sub(below),
+	);
+	scrolled(app, pen, list, &rows, |pen, (key, action), row| {
+		pen.text(row.x, row.y, key, strong(), 10);
 		pen.text(
-			inside.x + 11,
-			y,
+			row.x + 11,
+			row.y,
 			action,
 			text(),
-			inside.width.saturating_sub(11),
+			row.width.saturating_sub(11),
+		);
+	});
+
+	if !fits {
+		pen.keys(
+			inside.x,
+			inside.bottom() - 1,
+			&[("↑ ↓", "scroll"), ("Esc", "close")],
 		);
 	}
 }

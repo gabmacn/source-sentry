@@ -1,7 +1,7 @@
 //! The boxes that can hold more than they show: the confirmation before
-//! several documents are recorded, a whole path or name, the projects, and
-//! the answers of the session. Each scrolls inside itself, so that
-//! everything it covers can be read.
+//! several documents are recorded, a whole path or name, the projects, the
+//! answers of the session, and the list of keys. Each scrolls inside itself,
+//! so that everything it covers can be read.
 
 use std::rc::Rc;
 
@@ -616,6 +616,79 @@ fn a_context_name_too_long_for_its_row_ends_in_an_ellipsis() {
 		};
 		assert_eq!(row("ff"), Some(fits.clone()));
 		assert_eq!(row("ll"), Some(format!("{}…", "l".repeat(52))));
+	}
+}
+
+/// On a terminal too short for the list of keys, its box scrolls through
+/// every row that a tall one shows, down to the key that quits, and says so
+/// with a scrollbar and its keys. Any other key still closes it.
+#[test]
+fn the_list_of_keys_scrolls_where_it_does_not_fit() {
+	let repo = fixture();
+	let workspace = repo.workspace();
+	for by_source in [false, true] {
+		let mut args = repo.args(&[]);
+		args.by_source = by_source;
+		let mut app = App::new(&workspace, &args).unwrap();
+		press(&mut app, &[Key::Char('?')]);
+		let listed = |drawn: &Drawn| {
+			let mut rows = drawn.inside();
+			// The borders and the box's own keys are not of the list.
+			rows.retain(|row| !row.starts_with('─') && !row.contains(" Esc  close"));
+			rows
+				.iter()
+				.map(|row| row.replace('▐', " ").trim().to_owned())
+				.filter(|row| !row.is_empty())
+				.collect::<Vec<_>>()
+		};
+		let tall = boxed(&mut app, 120, 40);
+		assert!(!tall.scrollbar());
+		let whole = listed(&tall);
+		assert_eq!(whole.len(), if by_source { 21 } else { 19 }, "{whole:?}");
+		assert!(whole.last().unwrap().starts_with("q "), "{whole:?}");
+
+		// The box takes the keys that scroll once it is drawn too short.
+		boxed(&mut app, 80, 20);
+		let mut read: Vec<String> = Vec::new();
+		for drawn in scroll_through(&mut app, 80, 20) {
+			assert!(drawn.scrollbar(), "{:#?}", drawn.rows);
+			assert!(drawn.lower_border().starts_with("└──"));
+			assert!(drawn.lower_border().ends_with("──┘"));
+			let inside = drawn.inside();
+			let hint = &inside[inside.len() - 2];
+			assert!(hint.contains("↑ ↓  scroll"), "{hint}");
+			assert!(hint.contains("Esc  close"), "{hint}");
+			for row in listed(&drawn) {
+				if !read.contains(&row) {
+					read.push(row);
+				}
+			}
+		}
+		assert_eq!(read, whole);
+
+		press(&mut app, &[Key::Escape]);
+		assert_eq!(app.overlay(), None);
+	}
+}
+
+/// Where the list of keys fits, it shows every key at once, without a
+/// scrollbar or keys of its own, and the arrow keys close it like any other.
+#[test]
+fn the_list_of_keys_closes_on_the_arrow_keys_where_it_fits() {
+	let repo = fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	for rows in [24, 30] {
+		for key in [Key::Up, Key::Down, Key::PageUp, Key::PageDown] {
+			press(&mut app, &[Key::Char('?')]);
+			let drawn = boxed(&mut app, 80, rows);
+			assert!(!drawn.scrollbar(), "{:#?}", drawn.rows);
+			let inside = drawn.inside().join("\n");
+			assert!(inside.contains("Quit; reviews already"), "{inside}");
+			assert!(!inside.contains("Esc  close"), "{inside}");
+			press(&mut app, &[key]);
+			assert_eq!(app.overlay(), None, "{key:?} at {rows} rows");
+		}
 	}
 }
 

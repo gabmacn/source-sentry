@@ -189,9 +189,10 @@ pub(in super::super) enum Overlay {
 }
 
 impl Overlay {
-	/// Whether the box scrolls inside itself when its content does not fit:
-	/// the confirmations before several documents are recorded, a whole path
-	/// or name, the projects, and the answers of the session.
+	/// Whether the box scrolls inside itself when its content does not fit,
+	/// and keeps the keys that scroll also when it fits: the confirmations
+	/// before several documents are recorded, a whole path or name, the
+	/// projects, and the answers of the session.
 	pub(in super::super) fn scrolls(&self) -> bool {
 		matches!(
 			self,
@@ -240,6 +241,16 @@ impl Open {
 			overlay,
 			scroll: 0,
 			extent: (0, 0),
+		}
+	}
+
+	/// Whether the keys that scroll act on the box. The list of keys takes
+	/// them only while it does not fit, as last drawn, since it closes on any
+	/// key where it fits.
+	pub(super) fn scrolls(&self) -> bool {
+		match self.overlay {
+			Overlay::Keys => self.extent.0 > 0,
+			_ => self.overlay.scrolls(),
 		}
 	}
 
@@ -618,7 +629,7 @@ impl App<'_> {
 				matches!(key, Key::Char('y' | 'Y')),
 			);
 		}
-		let scrolls = open.overlay.scrolls();
+		let scrolls = open.scrolls();
 		let page = open.page();
 
 		match (&mut open.overlay, key) {

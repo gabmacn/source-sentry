@@ -143,22 +143,23 @@ fn row(index: usize) -> Vec<String> {
 		.collect()
 }
 
-/// The list of keys closes on any key but those that only look.
+/// The list of keys, too long for the smallest screen, scrolls there, and
+/// closes on any key but those that scroll it or only look.
 #[test]
-fn the_list_of_keys_stays_only_for_the_keys_that_only_look() {
+fn the_list_of_keys_scrolls_and_closes_on_every_other_key() {
 	assert_eq!(
 		row(0),
 		[
-			"Up>closed",
-			"Down>closed",
+			"Up>keys",
+			"Down>keys scroll 1",
 			"Left>closed",
 			"Right>closed",
 			"Enter>closed",
 			"Escape>closed",
 			"Tab>closed",
 			"BackTab>closed",
-			"PageUp>closed",
-			"PageDown>closed",
+			"PageUp>keys",
+			"PageDown>keys scroll 6",
 			"Backspace>closed",
 			"Char('x')>closed",
 			"Char('n')>closed",
@@ -167,8 +168,8 @@ fn the_list_of_keys_stays_only_for_the_keys_that_only_look() {
 			"Char('?')>closed",
 			"Other>keys",
 			"Extend(true)>closed",
-			"Wheel(true, Pane)>keys",
-			"Wheel(true, Sidebar)>keys",
+			"Wheel(true, Pane)>keys scroll 3",
+			"Wheel(true, Sidebar)>keys scroll 3",
 			"Interrupt>closed Quit",
 		]
 	);

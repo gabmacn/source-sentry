@@ -377,6 +377,7 @@ impl App<'_> {
 	/// inside itself scrolls.
 	fn wheel(&mut self, down: bool, area: Area) {
 		if let Some(mut open) = self.take_box() {
+			let scrolls = open.scrolls();
 			let turned = |at: usize, last: usize| {
 				if down {
 					(at + WHEEL).min(last)
@@ -391,7 +392,7 @@ impl App<'_> {
 				Overlay::History(past, at) => {
 					*at = turned(*at, past.rows().saturating_sub(1));
 				}
-				other if other.scrolls() => open.scroll_by(down, WHEEL),
+				_ if scrolls => open.scroll_by(down, WHEEL),
 				_ => {}
 			}
 			self.mode = Mode::Boxed(open);

@@ -892,7 +892,9 @@ without seeing them, and a document read ahead is not seen either.
 The confirmations of `a` and of picked rows, batch refusal details, a path
 or a name shown whole, the list of projects and the answers that `u` lists
 scroll inside their box when they do not fit. In these boxes the arrow keys,
-`PgUp`, `PgDn` and the wheel scroll, and never close the box.
+`PgUp`, `PgDn` and the wheel scroll, and never close the box. The list of
+keys that `?` shows scrolls in the same way on a terminal too short for it;
+where it fits, the arrow keys, `PgUp` and `PgDn` close it.
 
 In the header, `←` and `→` select a field and Enter changes it. The
 reviewer's name applies to the reviews recorded from then on, and is
