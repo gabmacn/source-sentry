@@ -16,7 +16,7 @@ use crate::evaluate::schedule::{
 use crate::evaluate::settings::{
 	DefaultsOf, Effective, EffectiveSettings, SettingOrigin,
 };
-use crate::model::{ClassName, Context, RepoPath, Rule};
+use crate::model::{ClassName, Context, Position, RepoPath, Rule};
 use crate::policy::{PolicyError, select_context, validate_context};
 use crate::{CONFIG_NAME, DIR_NAME};
 
@@ -306,37 +306,41 @@ impl<'c> Scopes<'c> {
 	}
 
 	/// A series' defaults and rules with its own schedule applied field by
-	/// field. The final value says whether the series sets its own cadence.
+	/// field, and where its grace period and its cadence are written.
 	pub(super) fn of_series(
 		&mut self,
 		series: &Series,
-	) -> (EffectiveSettings, Vec<Resolved<Rule>>, bool) {
+	) -> (EffectiveSettings, Vec<Resolved<Rule>>, DeadlineFields) {
 		let (defaults, rules) = self.of_directory(&series.anchor);
 		let mut settings = EffectiveSettings::new(&defaults, None);
+		let mut fields = DeadlineFields::default();
 		let Some(schedule) = &series.schedule else {
-			return (settings, rules, false);
+			return (settings, rules, fields);
 		};
+		let origin_at = |position: Option<Position>| {
+			let mut origin = series.origin.clone();
+			if let Origin::Config(config) = &mut origin {
+				config.position = position.or(config.position);
+			}
+			SettingOrigin::Config(origin)
+		};
+
 		if let Some(grace) = schedule.grace {
 			settings.grace = Effective {
 				value: grace,
-				origin: SettingOrigin::Config(series.origin.clone()),
+				origin: origin_at(self.configs.series_grace_position(series)),
 			};
+			fields.grace = format!("series.{}.{}", series.name, fields.grace);
 		}
-		let own = !schedule.cadence.is_inherit();
-		if own {
-			let mut origin = series.origin.clone();
-			if let Origin::Config(config) = &mut origin {
-				config.position = self
-					.configs
-					.series_cadence_position(series)
-					.or(config.position);
-			}
+		if !schedule.cadence.is_inherit() {
 			settings.cadence = Effective {
 				value: schedule.cadence.as_set().cloned(),
-				origin: SettingOrigin::Config(origin),
+				origin: origin_at(self.configs.series_cadence_position(series)),
 			};
+			fields.cadence = format!("series.{}.{}", series.name, fields.cadence);
 		}
-		(settings, rules, own)
+
+		(settings, rules, fields)
 	}
 
 	/// The effective settings and scoped rules of `claim`'s document: its
@@ -439,28 +443,69 @@ pub(super) fn deadline_errors<'d>(
 		.collect()
 }
 
-/// The diagnostic for a schedule error, at the origin of the cadence that
-/// caused it. A config's cadence is written under `cadence_field`, such as
+/// Where a config writes the settings that a change deadline or a cadence
+/// window is computed from.
+pub(super) struct DeadlineFields {
+	grace: String,
+	cadence: String,
+}
+
+impl Default for DeadlineFields {
+	/// The fields of a config's own `schedule`.
+	fn default() -> Self {
+		Self {
+			grace: "schedule.grace".to_owned(),
+			cadence: "schedule.cadence".to_owned(),
+		}
+	}
+}
+
+/// The diagnostic for an error that kept a change deadline or a cadence
+/// window of `settings` from being computed, at the setting that caused it.
+///
+/// `without_grace` repeats the calculation with a grace period of zero days.
+/// The grace period caused a date outside the calendar when that calculation
+/// stays inside it. The cadence caused every other error.
+pub(super) fn deadline_diagnostic<T>(
+	error: &ScheduleError,
+	settings: &EffectiveSettings,
+	fields: &DeadlineFields,
+	claim: Option<&Claim>,
+	without_grace: impl FnOnce() -> Result<T, ScheduleError>,
+) -> Diagnostic {
+	let from_grace = matches!(error, ScheduleError::OutOfRange)
+		&& !matches!(without_grace(), Err(ScheduleError::OutOfRange));
+
+	if from_grace {
+		schedule_diagnostic(error, &settings.grace.origin, &fields.grace, claim)
+	} else {
+		schedule_diagnostic(error, &settings.cadence.origin, &fields.cadence, claim)
+	}
+}
+
+/// The diagnostic for a schedule error, at the origin of the setting that
+/// caused it. A config writes that setting under `field`, such as
 /// `schedule.cadence`. A declaration's claim supplies its written line.
 pub(super) fn schedule_diagnostic(
 	error: &ScheduleError,
 	origin: &SettingOrigin,
-	cadence_field: &str,
+	field: &str,
 	claim: Option<&Claim>,
 ) -> Diagnostic {
 	let (location, about) = match origin {
-		SettingOrigin::Declaration { file, field } => {
+		SettingOrigin::Declaration {
+			file,
+			field: declared,
+		} => {
 			let location = claim.map_or_else(
-				|| Location::field(file.clone(), field.clone()),
-				|claim| claim.location_of(field.clone()),
+				|| Location::field(file.clone(), declared.clone()),
+				|claim| claim.location_of(declared.clone()),
 			);
 			(location, claim.map(|claim| &claim.document))
 		}
-		SettingOrigin::Config(origin) => {
-			(config_location(origin, cadence_field), None)
-		}
+		SettingOrigin::Config(origin) => (config_location(origin, field), None),
 		SettingOrigin::BuiltIn => {
-			(Location::field(repository_config(), cadence_field), None)
+			(Location::field(repository_config(), field), None)
 		}
 	};
 	let diagnostic = Diagnostic::schedule(error, location);

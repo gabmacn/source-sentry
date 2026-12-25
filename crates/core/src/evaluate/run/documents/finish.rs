@@ -12,7 +12,7 @@ use super::super::model::{
 	earliest,
 };
 use super::super::scopes::{deadline_errors, schedule_diagnostic};
-use super::{Body, CADENCE_FIELD, DeclaredClock, DocumentPlan, REREAD_FIELD};
+use super::{Body, DeclaredClock, DocumentPlan, REREAD_FIELD};
 use crate::claims::{Claim, Diagnostic, DiagnosticKind};
 use crate::evaluate::schedule::{
 	Deadline, Recurrence, TimeZone, reread_deadline,
@@ -63,7 +63,6 @@ impl Finisher<'_> {
 					schedule: schedule.as_ref(),
 					zone: self.zone,
 					settings: &settings,
-					cadence_field: CADENCE_FIELD,
 					claim,
 					at: self.at,
 				};

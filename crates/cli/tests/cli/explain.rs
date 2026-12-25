@@ -323,6 +323,15 @@ fn explain_shows_a_deadline_outside_the_calendar() {
 	repo.commit_at("2026-10-01T10:00:00Z");
 
 	assert_deadline_error(&repo, "docs/guide.md", "date-out-of-range", 4);
+	for args in [&["check"][..], &["explain", "docs/guide.md"]] {
+		let run = repo.run(&[args, &["--at", AT]].concat());
+		assert!(run.stdout.contains("docs/guide.md:4"), "{}", run.stdout);
+		assert!(
+			run.stdout.contains("Shorten the grace period"),
+			"{}",
+			run.stdout
+		);
+	}
 	assert_no_deadline_error(&repo, "docs/other.md");
 }
 

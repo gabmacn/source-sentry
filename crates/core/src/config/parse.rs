@@ -204,7 +204,9 @@ pub(super) struct SeriesDefinition {
 	pub(super) version_kind: VersionKind,
 	pub(super) lifecycle: Lifecycle,
 	pub(super) schedule: Option<Schedule>,
-	/// Where the series writes its cadence, for errors after resolution.
+	/// Where the series writes its grace period and its cadence, for errors
+	/// after resolution.
+	pub(super) grace_position: Option<Position>,
 	pub(super) cadence_position: Option<Position>,
 }
 
@@ -1178,6 +1180,8 @@ impl Converter<'_> {
 							pattern,
 							version_kind: version_kind.value.0,
 							lifecycle: lifecycle.value.0,
+							grace_position: self
+								.position_of(&format!("{setting}.schedule.grace")),
 							cadence_position: self
 								.position_of(&format!("{setting}.schedule.cadence")),
 							schedule,

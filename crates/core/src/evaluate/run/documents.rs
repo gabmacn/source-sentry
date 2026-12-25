@@ -21,9 +21,6 @@ use crate::evaluate::schedule::{EffectiveSchedule, Recurrence};
 use crate::evaluate::settings::EffectiveSettings;
 use crate::model::Rule;
 
-/// Where a config writes a document's cadence.
-const CADENCE_FIELD: &str = "schedule.cadence";
-
 /// Where a config writes a document's reread schedule.
 const REREAD_FIELD: &str = "schedule.reread";
 

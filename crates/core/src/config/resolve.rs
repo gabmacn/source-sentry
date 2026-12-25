@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::load::{ConfigSet, Node};
-use super::parse::{AdapterMapping, Parsed};
+use super::parse::{AdapterMapping, Parsed, SeriesDefinition};
 use super::pattern::{PathPattern, SeriesPattern};
 use super::{BUILT_IN_DOCUMENT_TYPES, DEFAULT_CONTEXT};
 use crate::adapters::Adapter;
@@ -716,12 +716,25 @@ impl ConfigSet {
 		self.directories.keys()
 	}
 
-	/// The written cadence position of an effective series, including one
-	/// imported from a preset. Its scope identifies the importing config.
+	/// The written position of an effective series' grace period.
+	pub(crate) fn series_grace_position(
+		&self,
+		series: &Series,
+	) -> Option<Position> {
+		self.series_definition(series)?.grace_position
+	}
+
+	/// The written position of an effective series' cadence.
 	pub(crate) fn series_cadence_position(
 		&self,
 		series: &Series,
 	) -> Option<Position> {
+		self.series_definition(series)?.cadence_position
+	}
+
+	/// The definition of an effective series as its file writes it, including
+	/// one imported from a preset. Its scope identifies the importing config.
+	fn series_definition(&self, series: &Series) -> Option<&SeriesDefinition> {
 		let node = match &series.scope {
 			Scope::Repository => self.repository.as_ref(),
 			Scope::Directory(directory) => self.directories.get(directory),
@@ -731,13 +744,9 @@ impl ConfigSet {
 		let parsed = std::iter::once(&node.file)
 			.chain(node.imports.iter().map(|import| &import.preset))
 			.find(|parsed| parsed.path == *file)?;
-		parsed
-			.series
-			.as_ref()?
-			.value
-			.get(&series.name)?
-			.value
-			.cadence_position
+		let definition = parsed.series.as_ref()?.value.get(&series.name)?;
+
+		Some(&definition.value)
 	}
 
 	/// Every directory that holds a lockfile, `source-sentry.lock`.

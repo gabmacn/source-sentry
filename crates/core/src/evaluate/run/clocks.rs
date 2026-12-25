@@ -11,7 +11,7 @@ use jiff::Timestamp;
 
 use super::history::{Query, SourceDrift, drifts, starts};
 use super::model::{StartedClock, Timing};
-use super::scopes::schedule_diagnostic;
+use super::scopes::{DeadlineFields, deadline_diagnostic};
 use crate::claims::{Claim, Diagnostic, DiagnosticKind, Location};
 use crate::evaluate::clock::{
 	ClockError, ClockStart, Drift, ObligationStart, SourceQuery,
@@ -236,11 +236,9 @@ pub(super) struct ClockContext<'a> {
 	pub(super) schedule: Option<&'a EffectiveSchedule>,
 	/// The time zone, or `None` when it is invalid.
 	pub(super) zone: Option<&'a TimeZone>,
-	/// The subject's settings, whose cadence origin a deadline error names.
+	/// The subject's settings, whose grace or cadence origin a deadline error
+	/// names.
 	pub(super) settings: &'a EffectiveSettings,
-	/// Where a config writes the subject's cadence, such as
-	/// `schedule.cadence`.
-	pub(super) cadence_field: &'a str,
 	/// The declaration the clocks belong to, with its written field lines.
 	pub(super) claim: &'a Claim,
 	/// The instant of evaluation.
@@ -319,11 +317,16 @@ impl ClockContext<'_> {
 		match schedule.deadline(start, zone) {
 			Ok(deadline) => Some(deadline),
 			Err(error) => {
-				diagnostics.push(schedule_diagnostic(
+				let without_grace = || {
+					let cadence = schedule.cadence.clone();
+					EffectiveSchedule { grace: 0, cadence }.deadline(start, zone)
+				};
+				diagnostics.push(deadline_diagnostic(
 					&error,
-					&self.settings.cadence.origin,
-					self.cadence_field,
+					self.settings,
+					&DeadlineFields::default(),
 					Some(self.claim),
+					without_grace,
 				));
 				None
 			}

@@ -397,15 +397,19 @@ impl Diagnostic {
 		)
 	}
 
-	/// A schedule error at its written cadence or reread schedule, or at its
-	/// resolved setting. A location whose field ends in `reread` names a
-	/// reread schedule. Calendar overflow remains operational; other schedule
-	/// errors are configuration errors.
+	/// A schedule error at the setting that caused it, as written or as
+	/// resolved. A location whose field ends in `reread` names a reread
+	/// schedule, one whose field ends in `grace` a grace period, and any other
+	/// a cadence. Calendar overflow remains operational; other schedule errors
+	/// are configuration errors, which a grace period never causes.
 	pub(crate) fn schedule(error: &ScheduleError, location: Location) -> Self {
-		let reread = location
-			.field
-			.as_deref()
-			.is_some_and(|field| field.ends_with("reread"));
+		let names = |setting: &str| {
+			location
+				.field
+				.as_deref()
+				.is_some_and(|field| field.ends_with(setting))
+		};
+		let reread = names("reread");
 		let consequence = if reread {
 			"Until the reread schedule is corrected, the documents that use it have \
 			 no reread deadline"
@@ -422,14 +426,20 @@ impl Diagnostic {
 					 evaluation is incomplete. Check the reread schedule's dates"
 				),
 			),
-			ScheduleError::OutOfRange => (
-				DiagnosticKind::DateOutOfRange,
-				format!(
-					"{error}, so a deadline or cadence window could not be computed and \
-					 the evaluation is incomplete. Check the grace period and the \
-					 cadence's dates"
-				),
-			),
+			ScheduleError::OutOfRange => {
+				let remedy = if names("grace") {
+					"Shorten the grace period"
+				} else {
+					"Check the cadence's dates"
+				};
+				(
+					DiagnosticKind::DateOutOfRange,
+					format!(
+						"{error}, so a deadline or cadence window could not be computed \
+						 and the evaluation is incomplete. {remedy}"
+					),
+				)
+			}
 			ScheduleError::UnknownTimeZone(_)
 			| ScheduleError::InvalidRule { .. }
 			| ScheduleError::TimeOfDay { .. }

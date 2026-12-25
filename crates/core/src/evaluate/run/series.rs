@@ -15,7 +15,7 @@ use super::model::{
 	Subject, SubjectKind,
 };
 use super::scopes::{
-	Scopes, config_location, deadline_errors, schedule_diagnostic,
+	DeadlineFields, Scopes, config_location, deadline_diagnostic, deadline_errors,
 };
 use crate::claims::{
 	Diagnostic, DiagnosticKind, Inventory, Location, MemberState, SeriesMembers,
@@ -34,8 +34,8 @@ pub(super) struct SeriesPlan<'a> {
 	members: &'a SeriesMembers,
 	settings: EffectiveSettings,
 	scoped: Vec<Resolved<Rule>>,
-	/// Where the cadence is written, for diagnostics.
-	cadence_field: String,
+	/// Where the grace period and the cadence are written, for diagnostics.
+	fields: DeadlineFields,
 	/// The series' cadence, with its pending completions.
 	cadence: PlannedCadence,
 	head: Option<RepoPath>,
@@ -71,12 +71,7 @@ pub(super) fn plan<'a>(
 	diagnostics: &mut Vec<Diagnostic>,
 ) -> SeriesPlan<'a> {
 	let series = &members.series;
-	let (settings, rules, own) = scopes.of_series(series);
-	let cadence_field = if own {
-		format!("series.{}.schedule.cadence", series.name)
-	} else {
-		"schedule.cadence".to_owned()
-	};
+	let (settings, rules, fields) = scopes.of_series(series);
 	// `None` without a cadence, and `Some(None)` for an invalid one.
 	let schedule = settings
 		.cadence
@@ -120,7 +115,7 @@ pub(super) fn plan<'a>(
 		members,
 		settings,
 		scoped: rules,
-		cadence_field,
+		fields,
 		cadence,
 		head,
 		awaiting,
@@ -364,7 +359,7 @@ pub(super) fn finish(
 		members,
 		settings,
 		scoped: rules,
-		cadence_field,
+		fields,
 		cadence,
 		head,
 		..
@@ -392,11 +387,12 @@ pub(super) fn finish(
 						Some(status)
 					}
 					Err(error) => {
-						diagnostics.push(schedule_diagnostic(
+						diagnostics.push(deadline_diagnostic(
 							&error,
-							&settings.cadence.origin,
-							&cadence_field,
+							&settings,
+							&fields,
 							None,
+							|| windows(&recurrence, 0, zone, &completions, at),
 						));
 						None
 					}
