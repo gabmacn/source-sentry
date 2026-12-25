@@ -407,7 +407,8 @@ fn declaration_fields(
 		let _ = writeln!(text, "  classes  {}", classes.join(", "));
 	}
 	if !declaration.owners.is_empty() {
-		let _ = writeln!(text, "  owners   {}", declaration.owners.join(", "));
+		let _ =
+			writeln!(text, "  owners   {}", describe::names(&declaration.owners));
 	}
 	if let Some(schedule) = &declaration.schedule {
 		if let Some(grace) = schedule.grace {

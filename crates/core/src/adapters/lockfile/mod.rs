@@ -41,7 +41,7 @@ use crate::model::{
 	Declaration, IdentityError, Lockfile, PathError, Position, RemoteIdentity,
 	RepoPath, Retired, SourceDecl,
 };
-use crate::model::{PathDisplay, RecordedPaths};
+use crate::model::{PathDisplay, RecordedPaths, escape_controls};
 
 /// The lockfile format version that this version of Source Sentry reads and
 /// writes.
@@ -742,7 +742,8 @@ fn to_u64(coordinate: usize) -> u64 {
 }
 
 /// A `serde_json` error's position, and its message without the
-/// ` at line N column M` that `serde_json` appends.
+/// ` at line N column M` that `serde_json` appends. The message may quote the
+/// lockfile, so its control characters are escaped.
 fn position_of(error: &serde_json::Error) -> (Position, String) {
 	let position = Position {
 		line: to_u64(error.line()),
@@ -750,7 +751,7 @@ fn position_of(error: &serde_json::Error) -> (Position, String) {
 	};
 	let full = error.to_string();
 	let suffix = format!(" at line {} column {}", error.line(), error.column());
-	let message = full.strip_suffix(&suffix).unwrap_or(&full).to_owned();
+	let message = escape_controls(full.strip_suffix(&suffix).unwrap_or(&full));
 	(position, message)
 }
 

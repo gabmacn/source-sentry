@@ -1,6 +1,6 @@
 //! Policy errors, and the kinds of error that no context can downgrade.
 
-use crate::model::ClassName;
+use crate::model::{ClassName, escape_controls};
 
 use super::DEFAULTS_VERSIONS;
 
@@ -42,8 +42,9 @@ pub enum PolicyError {
 	/// The requested context is not declared. It never
 	/// falls back to the default context, so a typo cannot loosen the rules.
 	#[error(
-		"context `{name}` is not declared in the project's config; choose one \
+		"context `{}` is not declared in the project's config; choose one \
 		 of {}",
+		escape_controls(.name),
 		backticked(.available)
 	)]
 	UnknownContext {

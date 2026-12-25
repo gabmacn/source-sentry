@@ -3,6 +3,9 @@
 //! An error that names a [`RepoPath`] writes it through a [`PathDisplay`],
 //! so that a caller can show paths from where the reader stands instead of
 //! from the repository root. `Display` uses [`RecordedPaths`].
+//!
+//! A path never holds a control character, but other text that a message
+//! quotes from a file can, and passes through [`escape_controls`].
 
 use super::{DocumentId, RepoPath};
 
@@ -30,4 +33,19 @@ impl PathDisplay for RecordedPaths {
 	fn path(&self, path: &RepoPath) -> String {
 		path.to_string()
 	}
+}
+
+/// `text` with its control characters escaped, such as `\n` for a line
+/// break. A message that quotes a file then keeps to its line, and sends no
+/// escape sequence to the terminal.
+pub(crate) fn escape_controls(text: &str) -> String {
+	let mut clean = String::with_capacity(text.len());
+	for character in text.chars() {
+		if character.is_control() {
+			clean.extend(character.escape_debug());
+		} else {
+			clean.push(character);
+		}
+	}
+	clean
 }

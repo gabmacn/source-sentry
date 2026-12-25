@@ -23,6 +23,7 @@ pub use declaration::{
 	PathSource, PatternSource, Rename, Retired, Review, Schedule, Seal,
 	SourceDecl, UnpairedAttestation, parse_date, whole_second,
 };
+pub(crate) use display::escape_controls;
 pub use display::{PathDisplay, RecordedPaths};
 pub use glob::{PatternProblem, SourceGlob, project_pattern};
 pub(crate) use glob::{Unit, compile_path_glob, literal_glob};

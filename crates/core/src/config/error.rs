@@ -3,7 +3,9 @@
 use std::fmt;
 
 use super::ConfigKind;
-use crate::model::{PathDisplay, Position, RecordedPaths, RepoPath};
+use crate::model::{
+	PathDisplay, Position, RecordedPaths, RepoPath, escape_controls,
+};
 use crate::ports::BackendError;
 
 /// Why [`ConfigSet::load`](super::ConfigSet::load) failed.
@@ -116,8 +118,25 @@ impl ConfigError {
 		})
 	}
 
+	/// What is wrong, with the control characters of quoted text escaped. An
+	/// invalid series pattern keeps the line breaks of the regex parser's
+	/// explanation, which points at the mistake on a line of its own.
+	fn problem(&self) -> String {
+		let problem = self.kind.to_string();
+		if matches!(self.kind, ConfigErrorKind::InvalidSeriesPattern { .. }) {
+			problem
+				.split('\n')
+				.map(escape_controls)
+				.collect::<Vec<_>>()
+				.join("\n")
+		} else {
+			escape_controls(&problem)
+		}
+	}
+
 	/// Writes the setting, when `setting` asks for it, the problem, the
-	/// import chain shown by `paths`, and the correction.
+	/// import chain shown by `paths`, and the correction. All but the paths
+	/// may quote the config, so their control characters are escaped.
 	fn write_problem<P: PathDisplay + ?Sized>(
 		&self,
 		out: &mut impl fmt::Write,
@@ -125,9 +144,9 @@ impl ConfigError {
 		setting: bool,
 	) -> fmt::Result {
 		if setting && let Some(setting) = &self.setting {
-			write!(out, "`{setting}`: ")?;
+			write!(out, "`{}`: ", escape_controls(setting))?;
 		}
-		write!(out, "{}", self.kind)?;
+		out.write_str(&self.problem())?;
 		if !self.import_chain.is_empty() {
 			let chain = self
 				.import_chain
@@ -138,7 +157,7 @@ impl ConfigError {
 			write!(out, " (imported through {chain})")?;
 		}
 		if let Some(correction) = &self.correction {
-			write!(out, ". {correction}")?;
+			write!(out, ". {}", escape_controls(correction))?;
 		}
 		Ok(())
 	}
@@ -348,7 +367,10 @@ pub enum ConfigErrorKind {
 		reason: String,
 	},
 	/// A series pattern that cannot be compiled, or has no `version` group.
-	#[error("`{pattern}` is not a valid series pattern: {reason}")]
+	#[error(
+		"`{}` is not a valid series pattern: {reason}",
+		escape_controls(.pattern)
+	)]
 	InvalidSeriesPattern {
 		/// The pattern as written.
 		pattern: String,

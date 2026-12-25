@@ -590,10 +590,14 @@ fn explain(
 	let cadence = rule(settings.cadence.value.as_ref());
 	let reread = rule(settings.reread.value.as_ref());
 	let values = [
-		("classes", list(&classes), &settings.classes.origin),
+		(
+			"classes",
+			describe::names(&classes),
+			&settings.classes.origin,
+		),
 		(
 			"owners",
-			list(&settings.owners.value),
+			describe::names(&settings.owners.value),
 			&settings.owners.origin,
 		),
 		(
@@ -723,7 +727,7 @@ fn reread_state(reread: &RereadClock, zone: &str) -> String {
 			let by = review
 				.by
 				.as_ref()
-				.map_or_else(String::new, |by| format!(" by {by}"));
+				.map_or_else(String::new, |by| format!(" by {}", describe::name(by)));
 			let deadline = reread
 				.deadline
 				.as_ref()
@@ -1046,18 +1050,5 @@ fn table(text: &mut String, rows: &[(&str, String)]) {
 	let width = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
 	for (name, value) in rows {
 		let _ = writeln!(text, "{name:<width$}  {value}");
-	}
-}
-
-/// Items separated by commas, or `none`.
-fn list<T: AsRef<str>>(items: &[T]) -> String {
-	if items.is_empty() {
-		"none".to_owned()
-	} else {
-		items
-			.iter()
-			.map(AsRef::as_ref)
-			.collect::<Vec<_>>()
-			.join(", ")
 	}
 }

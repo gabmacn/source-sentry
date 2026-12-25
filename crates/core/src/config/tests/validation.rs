@@ -673,3 +673,42 @@ fn a_paired_config_cannot_import_rules_through_a_nested_preset() {
 		 .source-sentry/presets/legal.yaml)"
 	));
 }
+
+/// A refused name is quoted from the config, where it can hold a line break
+/// or an escape sequence. The message escapes both, in the setting as well.
+#[test]
+fn messages_escape_control_characters_in_the_names_they_quote() {
+	let config = r#"version: 1
+define:
+  classes: {"api\n\e[31m": {}}
+  contexts: {"ci\n\e[31m": {fallback: warn}}
+series:
+  "notes\n\e[31m": {pattern: "(?<version>\\d+)\\.md", version-kind: integer, lifecycle: living}
+  broken: {pattern: "(\n\e[31m", version-kind: integer, lifecycle: living}
+classes: ["docs\n\e[31m"]
+"#;
+	let errors = errors(&[(REPOSITORY, config)]);
+
+	for name in ["api", "ci", "notes", "docs"] {
+		let escaped = format!(r"`{name}\n\u{{1b}}[31m` is not a valid");
+		assert!(
+			errors
+				.iter()
+				.any(|error| error.to_string().contains(&escaped)),
+			"{name}: {errors:?}"
+		);
+	}
+	for error in &errors {
+		let text = error.to_string();
+
+		// The regex parser explains a broken pattern on several lines.
+		if matches!(error.kind, ConfigErrorKind::InvalidSeriesPattern { .. }) {
+			assert!(text.contains(r"`(\n\u{1b}[31m` is not"), "{text}");
+			assert!(text.contains("regex parse error:\n"), "{text}");
+			assert!(!text.contains('\u{1b}'), "{text:?}");
+		} else {
+			assert!(!text.contains(char::is_control), "{text:?}");
+		}
+	}
+	assert_eq!(errors.len(), 5, "{errors:?}");
+}

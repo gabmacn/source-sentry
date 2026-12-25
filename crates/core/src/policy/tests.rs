@@ -673,3 +673,18 @@ fn thresholds_parse_exactly_and_default_to_warn() {
 		"`error` is not a threshold; use `warn` or `fail`"
 	);
 }
+
+/// A requested context can be any text, so its control characters are
+/// escaped where the message quotes it.
+#[test]
+fn an_unknown_context_is_quoted_with_its_control_characters_escaped() {
+	let error = PolicyError::UnknownContext {
+		name: "ci\n\u{1b}[31m".to_owned(),
+		available: vec!["default".to_owned()],
+	};
+
+	assert_eq!(
+		error.to_string(),
+		r"context `ci\n\u{1b}[31m` is not declared in the project's config; choose one of `default`"
+	);
+}

@@ -43,7 +43,7 @@ use super::{
 	DeclarationError,
 	declaration::{FieldPath, RawDeclaration, Scope, validate},
 };
-use crate::model::{Declaration, Position, RepoPath};
+use crate::model::{Declaration, Position, RepoPath, escape_controls};
 use scan::Located;
 
 /// Why a document's frontmatter could not be read or written. Line numbers
@@ -525,7 +525,8 @@ fn yaml_error(
 				line: location.line(),
 				column: location.column(),
 			});
-	let mut message = sanitize(&UserMessageFormatter.format_message(error));
+	let mut message =
+		escape_controls(&UserMessageFormatter.format_message(error));
 	let hint = match error {
 		serde_saphyr::Error::UnknownAnchor { .. } => Some(
 			"a value that starts with `*` is read as a YAML alias, and the \
@@ -569,20 +570,6 @@ fn yaml_error(
 		at: at.into_string(),
 		message,
 	}
-}
-
-/// Escapes control characters in a parser message, which may quote the
-/// document.
-fn sanitize(message: &str) -> String {
-	let mut clean = String::with_capacity(message.len());
-	for character in message.chars() {
-		if character.is_control() {
-			clean.extend(character.escape_debug());
-		} else {
-			clean.push(character);
-		}
-	}
-	clean
 }
 
 #[cfg(test)]

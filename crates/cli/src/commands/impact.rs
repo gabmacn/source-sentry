@@ -757,7 +757,10 @@ pub(super) fn settings_parts(settings: &EffectiveSettings) -> Vec<String> {
 		parts.push(format!("classes {}", classes.join(", ")));
 	}
 	if !settings.owners.value.is_empty() {
-		parts.push(format!("owners {}", settings.owners.value.join(", ")));
+		parts.push(format!(
+			"owners {}",
+			describe::names(&settings.owners.value)
+		));
 	}
 	if settings.grace.value > 0 {
 		parts.push(format!(

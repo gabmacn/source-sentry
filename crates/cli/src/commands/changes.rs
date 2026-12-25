@@ -194,7 +194,7 @@ fn render_field(
 						if name == "none" || name.contains([',', '"']) {
 							format!("{name:?}")
 						} else {
-							name.clone()
+							describe::name(name).into_owned()
 						}
 					})
 					.collect::<Vec<_>>()

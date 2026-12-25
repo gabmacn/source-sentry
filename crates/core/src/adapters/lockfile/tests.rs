@@ -1155,3 +1155,18 @@ fn later_remote_tombstones_cannot_hold_completions() {
 			if at == "retired[\"abstract:video\"][1].completed"
 	));
 }
+
+/// A message that quotes a refused class name escapes its control
+/// characters, as the frontmatter's messages do.
+#[test]
+fn messages_escape_control_characters_in_the_values_they_quote() {
+	let (_, _, message) = invalid(parse_local(&one_document(
+		"a.md",
+		r#"{"classes": ["api\n\u001b[31m"]}"#,
+	)));
+
+	assert!(
+		message.starts_with(r"`api\n\u{1b}[31m` is not a valid class name"),
+		"{message}"
+	);
+}

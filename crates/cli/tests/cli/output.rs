@@ -1,7 +1,10 @@
-//! Output that cannot be written: a command whose standard output has no
-//! reader exits 4 and says so on standard error, whatever its result.
+//! Output as a reader receives it. Free text is escaped where it is shown,
+//! and a command whose standard output has no reader exits 4 and says so on
+//! standard error, whatever its result.
 
 use crate::support::{AT, TestRepo};
+
+const GUIDE: &str = "docs/guide.md";
 
 /// What standard error says when standard output cannot be written.
 const WRITE_ERROR: &str =
@@ -96,4 +99,84 @@ fn a_write_requires_its_plan_to_be_printed() {
 		std::fs::read(repo.path().join(".git/index")).unwrap(),
 		index
 	);
+}
+
+/// An owner is free text, so it can hold a line break or an escape sequence.
+/// Every report shows it on its own line, quoted with escapes, instead of
+/// letting it pass for another line or reach the terminal as a command.
+#[test]
+fn owners_with_control_characters_are_shown_escaped() {
+	const SHOWN: &str =
+		r#""\u{1b}[31mred", "ops\n\nremoved  other.md", security"#;
+	let repo = TestRepo::init();
+	repo
+		.run(&["track", GUIDE, "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo.commit_at(AT);
+	repo.write(
+		"docs/source-sentry.yaml",
+		r#"owners: ["\e[31mred", "ops\n\nremoved  other.md", security]
+"#,
+	);
+
+	let commands: [&[&str]; 3] = [
+		&["changes", "--base", "main"],
+		&["explain", GUIDE],
+		&["impact", "src/a.rs"],
+	];
+	for command in commands {
+		let run = repo.run(&[command, &["--color", "always"]].concat());
+		let text = &run.stdout;
+
+		assert!(text.contains(SHOWN), "{command:?}: {text}");
+		assert!(!text.contains("\u{1b}[31mred"), "{command:?}: {text}");
+		assert!(
+			!text.lines().any(|line| line.starts_with("removed")),
+			"{command:?}: {text}"
+		);
+	}
+}
+
+/// The summary that `track` asks to confirm escapes owners as reports do.
+#[test]
+fn track_shows_an_owner_with_control_characters_escaped() {
+	let repo = TestRepo::init();
+
+	let run = repo.run(&[
+		"track",
+		GUIDE,
+		"--source",
+		"/src/a.rs",
+		"--owner",
+		"ops\nforged",
+		"--yes",
+	]);
+
+	let text = &run.expect_code(0).stdout;
+	assert!(text.contains(r#"  owners   "ops\nforged""#), "{text}");
+}
+
+/// A lockfile edited by hand can name a reviewer that `attest` refuses.
+#[test]
+fn explain_shows_a_reviewer_with_control_characters_escaped() {
+	const LOCK: &str = "docs/source-sentry.lock";
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/source-sentry.yaml",
+		"schedule: {reread: {rrule: FREQ=YEARLY, dtstart: 2026-01-01}}\n",
+	);
+	repo
+		.run(&["track", GUIDE, "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["attest", GUIDE, "--reread", "--reviewer", "Ada", "--yes"])
+		.expect_code(0);
+	let lock = repo.read(LOCK);
+	assert!(lock.contains("\"Ada\""), "{lock}");
+	repo.write(LOCK, &lock.replace("\"Ada\"", r#""Ada\nforged""#));
+
+	let run = repo.run(&["explain", GUIDE]);
+
+	let text = &run.stdout;
+	assert!(text.contains(r#" by "Ada\nforged""#), "{text}");
 }

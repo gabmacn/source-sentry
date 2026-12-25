@@ -11,20 +11,7 @@ use crate::workspace::Workspace;
 
 /// Class names separated by commas, or `none`.
 fn class_names(classes: &[ClassName]) -> String {
-	names(&classes.iter().map(ClassName::as_str).collect::<Vec<_>>())
-}
-
-/// Names separated by commas, or `none`.
-fn names<T: AsRef<str>>(names: &[T]) -> String {
-	if names.is_empty() {
-		"none".to_owned()
-	} else {
-		names
-			.iter()
-			.map(AsRef::as_ref)
-			.collect::<Vec<_>>()
-			.join(", ")
-	}
+	describe::names(&classes.iter().map(ClassName::as_str).collect::<Vec<_>>())
 }
 
 /// A cadence or a reread schedule, or `none`.
@@ -49,8 +36,8 @@ pub(super) fn settings_preview(text: &mut String, preview: &SettingsPreview) {
 			),
 			Setting::Owners => (
 				"owners",
-				names(&preview.before.owners.value),
-				names(&preview.after.owners.value),
+				describe::names(&preview.before.owners.value),
+				describe::names(&preview.after.owners.value),
 			),
 			Setting::Grace => (
 				"grace",
@@ -162,7 +149,7 @@ mod tests {
 	};
 	use source_sentry_core::model::{DocumentId, RepoPath};
 	use source_sentry_core::mutate::{
-		RenameSourceKind, RenamedSource, SettingsPreview,
+		RenameSourceKind, RenamedSource, Setting, SettingsPreview,
 	};
 
 	use super::{settings_preview, source_changes};
@@ -201,6 +188,25 @@ mod tests {
 		settings_preview(&mut text, &preview);
 
 		assert_eq!(text, "  its effective settings stay the same\n");
+	}
+
+	/// An owner's line break is escaped, so that it cannot pass for another
+	/// line of the preview.
+	#[test]
+	fn owners_with_control_characters_are_shown_escaped() {
+		let mut text = String::new();
+		let mut after = settings();
+		after.owners = built_in(vec!["ops\nforged".to_owned(), "qa".to_owned()]);
+		let preview = SettingsPreview {
+			configuration: Vec::new(),
+			before: settings(),
+			after,
+			changed: vec![Setting::Owners],
+		};
+
+		settings_preview(&mut text, &preview);
+
+		assert_eq!(text, "  owners changes: none → \"ops\\nforged\", qa\n");
 	}
 
 	/// Each rewritten source is named by its kind, and a pattern that no

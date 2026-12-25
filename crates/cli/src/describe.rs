@@ -1,6 +1,7 @@
 //! Phrases for people: subjects, facts, clocks, rules and origins.
 //! `check` and `explain` share them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -761,6 +762,30 @@ pub(crate) fn count(count: usize, singular: &str, plural: &str) -> String {
 		format!("1 {singular}")
 	} else {
 		format!("{count} {plural}")
+	}
+}
+
+/// A free-form name, such as an owner's, as written, or quoted with escapes
+/// when it holds a control character: a line break would end the line it is
+/// shown on, and an escape sequence would reach the terminal.
+pub(crate) fn name(name: &str) -> Cow<'_, str> {
+	if name.chars().any(char::is_control) {
+		Cow::Owned(format!("{name:?}"))
+	} else {
+		Cow::Borrowed(name)
+	}
+}
+
+/// Names separated by commas, or `none`; see [`name`].
+pub(crate) fn names<T: AsRef<str>>(names: &[T]) -> String {
+	if names.is_empty() {
+		"none".to_owned()
+	} else {
+		names
+			.iter()
+			.map(|each| name(each.as_ref()))
+			.collect::<Vec<_>>()
+			.join(", ")
 	}
 }
 
