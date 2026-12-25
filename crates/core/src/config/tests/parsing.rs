@@ -242,6 +242,50 @@ fn an_unquoted_glob_is_an_alias() {
 	assert_eq!(block.correction.as_deref(), Some("Quote it: use '*.log'"));
 }
 
+/// Outside a flow collection, `,`, `]` and `}` belong to the value; inside one,
+/// they end it unless they close a bracket that the value opened.
+#[test]
+fn the_advice_quotes_the_whole_value() {
+	for (written, value) in [
+		("ignore:\n    - *a,b.md", "*a,b.md"),
+		("ignore:\n    - *a[0-9].md", "*a[0-9].md"),
+		("ignore:\n    - *.{md,txt}", "*.{md,txt}"),
+		("ignore:\n    - *it's, a.md   # note", "*it's, a.md"),
+		("ignore:\n    - *a.md\t# note", "*a.md"),
+		("ignore:\n    - *a#b, c.md  ", "*a#b, c.md"),
+		("ignore:\n    - 'x[y]'\n    - *a,b.md", "*a,b.md"),
+		("include: ['x']\n  ignore:\n    - *a,b.md", "*a,b.md"),
+		("ignore: [*a, 'b']", "*a"),
+		("ignore: ['b', *it's]", "*it's"),
+		("ignore: [*a[0-9].md, 'b']", "*a[0-9].md"),
+		("ignore: [*.{md,txt}, 'b']", "*.{md,txt}"),
+		("ignore: [\n    *a, 'b'\n  ]", "*a"),
+		("ignore: [\n    'b',\n    *a ] # note", "*a"),
+	] {
+		let quoted = format!("'{}'", value.replace('\'', "''"));
+		let error = directory_error(&format!("documents:\n  {written}\n"));
+		assert_eq!(
+			error.kind,
+			ConfigErrorKind::UnquotedAlias {
+				token: value.to_owned()
+			},
+			"{written}"
+		);
+		assert_eq!(
+			error.correction,
+			Some(format!("Quote it: use {quoted}")),
+			"{written}"
+		);
+
+		let corrected =
+			format!("documents:\n  {}\n", written.replacen(value, &quoted, 1));
+		load(&[
+			(REPOSITORY, BASE),
+			("docs/source-sentry.yaml", corrected.as_str()),
+		]);
+	}
+}
+
 #[test]
 fn an_unquoted_exception_is_a_tag() {
 	let error =
@@ -261,6 +305,19 @@ fn an_unquoted_exception_is_a_tag() {
 		bare.correction.as_deref(),
 		Some("If the `!` belongs to the value, quote it: use '!scratch/keep.md'")
 	);
+	for (written, value) in [
+		("\n    - !a b, c.md", "!a b, c.md"),
+		(" [\n    !a, 'b'\n  ]", "!a"),
+	] {
+		let error = directory_error(&format!("documents:\n  ignore:{written}\n"));
+		assert_eq!(
+			error.correction,
+			Some(format!(
+				"If the `!` belongs to the value, quote it: use '{value}'"
+			)),
+			"{written}"
+		);
+	}
 }
 
 #[test]

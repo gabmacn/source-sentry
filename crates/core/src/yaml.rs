@@ -7,7 +7,7 @@ use std::fmt::{self, Write as _};
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_saphyr::granit_parser::{Event, Parser, options};
+use serde_saphyr::granit_parser::{Event, Parser, StructureStyle, options};
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, Spanned};
 
 use crate::model::{CadenceSetting, Position, Schedule};
@@ -492,7 +492,7 @@ pub(crate) fn scalar_at(text: &str, position: Position) -> Option<String> {
 		}
 		_ => rest,
 	};
-	let scalar = plain_scalar(&rest, true);
+	let scalar = plain_scalar(&rest, in_flow(text, position));
 	(!scalar.is_empty()).then_some(scalar)
 }
 
@@ -505,20 +505,67 @@ pub(crate) fn tagged_scalar(
 ) -> Option<String> {
 	let (line, _) = rest_of_line(text, position)?;
 	let start = line.find(tag)?;
-	let in_flow = line[..start].contains(['[', '{']);
-	let scalar = plain_scalar(&line[start..], in_flow);
+	let scalar = plain_scalar(&line[start..], in_flow(text, position));
 	(!scalar.is_empty()).then_some(scalar)
 }
 
+/// Whether `position` is inside a flow collection, such as `[a, b]`, which may
+/// have started on an earlier line. Text that cannot be parsed up to
+/// `position` is judged by what comes before the error.
+fn in_flow(text: &str, position: Position) -> bool {
+	let mut depth = 0_usize;
+	let parser =
+		Parser::new_from_str_with_options(text, options! { emit_comments: false });
+	for event in parser {
+		let Ok((event, span)) = event else {
+			break;
+		};
+		let start = (span.start.line() as u64, span.start.col() as u64 + 1);
+		if start >= (position.line, position.column) {
+			break;
+		}
+
+		match event {
+			Event::SequenceStart(style, ..) | Event::MappingStart(style, ..)
+				if depth > 0 || style == StructureStyle::Flow =>
+			{
+				depth += 1;
+			}
+			Event::SequenceEnd | Event::MappingEnd => {
+				depth = depth.saturating_sub(1);
+			}
+			_ => {}
+		}
+	}
+	depth > 0
+}
+
 /// A plain scalar at the start of `text`: up to a comment, or, inside a flow
-/// collection, up to the next `,`, `]` or `}`.
+/// collection, up to the next `,`, `]` or `}`. Brackets that open and close
+/// within the scalar, as in the glob `*.{md,txt}`, belong to it.
 fn plain_scalar(text: &str, in_flow: bool) -> String {
 	let mut end = text.len();
-	if let Some(comment) = text.find(" #") {
-		end = end.min(comment);
+	for comment in [" #", "\t#"] {
+		if let Some(comment) = text.find(comment) {
+			end = end.min(comment);
+		}
 	}
-	if in_flow && let Some(flow) = text.find([',', ']', '}']) {
-		end = end.min(flow);
+	if in_flow {
+		let mut depth = 0_usize;
+		let flow = text.find(|character| match character {
+			'[' | '{' => {
+				depth += 1;
+				false
+			}
+			']' | '}' if depth > 0 => {
+				depth -= 1;
+				false
+			}
+			',' => depth == 0,
+			']' | '}' => true,
+			_ => false,
+		});
+		end = end.min(flow.unwrap_or(end));
 	}
 	text[..end].trim().to_owned()
 }
