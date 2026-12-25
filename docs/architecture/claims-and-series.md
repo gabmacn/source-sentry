@@ -12,7 +12,7 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 |---|---|
 | `crates/core/src/claims/mod.rs` | Public entrypoints `discover<S: Snapshot>`, `outside_the_index` and `outside_the_index_with_declarations`, `Outside`, per-directory `DirectorySettings` memoization cache, and own-file guards. |
 | `crates/core/src/claims/inventory.rs` | Discovery output data model (`Inventory`, `LockfileInfo`, `Claim`, `ResolvedSource`, `Tombstone`, `Dependency`, `Unclaimed`, `SeriesMembers`, `SeriesMember`, `MemberState`, `Presence`, `Mode`) plus `Inventory::extend` and `nearest_lockfile`. |
-| `crates/core/src/claims/read.rs` | Reads owned local lockfiles, project remote owner lockfiles (direct `.source-sentry/remotes/<owner>.lock` children, refusing with `InvalidLockfile` any owner name that `model::is_owner_name` rejects), and on-file declarations from all tracked files with a declaration-capable adapter. |
+| `crates/core/src/claims/read.rs` | Reads owned local lockfiles, project remote owner lockfiles (direct `.source-sentry/remotes/<owner>.lock` children, refusing with `InvalidLockfile` any owner name that `model::is_owner_name` rejects), and on-file declarations from all tracked files with a declaration-capable adapter. Warns about a declaration in UTF-16 or UTF-32 text, which is not read, unless another claim holds the document (`UnreadDeclaration`). |
 | `crates/core/src/claims/stranded.rs` | Reads enclosing outer projects' local lockfiles to detect declarations and tombstones left behind after introducing a nested project. |
 | `crates/core/src/claims/elsewhere.rs` | Reads remote owner lockfiles of all *other* projects to enforce repository-wide remote identity uniqueness. |
 | `crates/core/src/claims/validate.rs` | Checks double claims (intra-project and cross-project remotes), shared remote tombstones, nearest-ancestor lockfile authority, missing documents/records, undeclared classes, and eager schedule validation. |
@@ -105,7 +105,7 @@ For each non-sealed claim's current source paths (explicit paths plus current pa
 
 | `Severity` | `ErrorKind` | Effect on `check` exit code | Examples |
 |---|---|---|---|
-| `Warning` | `None` | Never changes exit code on its own | `EmptyPattern`, `CaseCollision` |
+| `Warning` | `None` | Never changes exit code on its own | `UnreadDeclaration`, `EmptyPattern`, `CaseCollision` |
 | `Configuration` | `Configuration` | Exit `3` (non-downgradeable) | `InvalidLockfile`, `MissingDocument`, `MissingSource`, `OnFileSource`, `DependencyCycle`, `OutsideAuthority`, `InvalidSchedule` |
 | `Integrity` | `Integrity` | Exit `3` (non-downgradeable) | `DoubleClaim`, `MissingRecord`, `BrokenSeal` |
 | `Operational` | `Operational` | Exit `4` (non-downgradeable) | `UnsupportedFilter`, `UnsupportedLfsExtension`, `CrlfInIndex`, `ShallowHistory`, `FutureDated`, `DateOutOfRange` |

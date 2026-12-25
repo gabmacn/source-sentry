@@ -238,6 +238,22 @@ pub fn read_in_project(
 	}
 }
 
+/// Whether `bytes` are UTF-16 or UTF-32 text that holds a declaration, valid
+/// or not. [`read_in_project`] finds none in them, because it reads UTF-8.
+#[must_use]
+pub fn holds_wide_declaration(
+	project: &RepoPath,
+	document: &RepoPath,
+	bytes: &[u8],
+) -> bool {
+	scan::decoded_wide_text(bytes).is_some_and(|text| {
+		!matches!(
+			read_in_project(project, document, text.as_bytes()),
+			Ok(None)
+		)
+	})
+}
+
 /// Where each field of `bytes`' declaration starts, by its path, such as
 /// `source-sentry.classes[1]`, counting the opening `---` as line 1. Empty
 /// when there is no declaration, or it cannot be read.

@@ -1618,6 +1618,61 @@ fn utf_16_and_utf_32_documents_cannot_take_a_declaration() {
 	}
 }
 
+/// A declaration in UTF-16 or UTF-32 text is found with or without a byte
+/// order mark, even when the text is damaged after it. Such text without a
+/// declaration, binary content and UTF-8 text hold none.
+#[test]
+fn a_declaration_in_wide_text_is_recognized() {
+	let utf_16 = |unit: fn(u16) -> [u8; 2], text: &str| -> Vec<u8> {
+		text.encode_utf16().flat_map(unit).collect()
+	};
+	let utf_32 = |unit: fn(u32) -> [u8; 4], text: &str| -> Vec<u8> {
+		text
+			.chars()
+			.flat_map(|character| unit(character.into()))
+			.collect()
+	};
+	let holds =
+		|bytes: &[u8]| holds_wide_declaration(&RepoPath::ROOT, &document(), bytes);
+	let declared = "---\r\nsource-sentry: {}\r\n---\r\n# Título\r\n";
+
+	for mark in ["\u{FEFF}", ""] {
+		for (text, expected) in [
+			(declared, true),
+			("---\nsource-sentry:\n  owner: 1\n---\n", true),
+			("---\ntitle: Guide\n---\n# Guide\n", false),
+			("# Guide\nsource-sentry: {}\n", false),
+		] {
+			let text = format!("{mark}{text}");
+			for wide in [
+				utf_16(u16::to_le_bytes, &text),
+				utf_16(u16::to_be_bytes, &text),
+				utf_32(u32::to_le_bytes, &text),
+				utf_32(u32::to_be_bytes, &text),
+			] {
+				assert_eq!(holds(&wide), expected, "{text:?}: {wide:?}");
+
+				// An unpaired surrogate or an impossible character, and half a
+				// unit after it.
+				let damaged = [&wide[..], b"\xD8\xD8\xD8\xD8\xD8"].concat();
+				assert_eq!(holds(&damaged), expected, "{text:?}: {damaged:?}");
+			}
+		}
+	}
+	for other in [
+		&b""[..],
+		b"\0",
+		b"\0\0\0\0\0\0\0\0",
+		b"\xFF\xFE",
+		b"\xFF\xFE\0\0",
+		b"\0\0\x01\0source-sentry:",
+		b"\x7FELF\x02\x01\x01\0source-sentry: {}\n",
+		declared.as_bytes(),
+	] {
+		assert!(!holds(other), "{other:?}");
+	}
+}
+
 /// Text in an encoding that extends ASCII, such as Windows-1252, takes a
 /// declaration although it is not valid UTF-8, and so does text with a NUL
 /// byte further in. Their own bytes stay as they were.

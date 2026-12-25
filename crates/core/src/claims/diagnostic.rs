@@ -88,6 +88,9 @@ pub enum DiagnosticKind {
 	InvalidLockfile,
 	/// An on-file declaration that cannot be read.
 	InvalidDeclaration,
+	/// An on-file declaration in UTF-16 or UTF-32 text, which is not read, of
+	/// a document that nothing else declares. A warning.
+	UnreadDeclaration,
 	/// A document claimed more than once: on-file and in a lockfile, in two
 	/// lockfiles, or one remote identity in two owner lockfiles. An
 	/// integrity error.
@@ -204,6 +207,7 @@ impl DiagnosticKind {
 		match self {
 			Self::InvalidLockfile => "invalid-lockfile",
 			Self::InvalidDeclaration => "invalid-declaration",
+			Self::UnreadDeclaration => "unread-declaration",
 			Self::DoubleClaim => "double-claim",
 			Self::RetiredInAnotherLockfile => "retired-in-another-lockfile",
 			Self::OutsideAuthority => "outside-authority",
@@ -247,7 +251,9 @@ impl DiagnosticKind {
 	#[must_use]
 	pub fn severity(self) -> Severity {
 		match self {
-			Self::EmptyPattern | Self::CaseCollision => Severity::Warning,
+			Self::UnreadDeclaration | Self::EmptyPattern | Self::CaseCollision => {
+				Severity::Warning
+			}
 			Self::DoubleClaim | Self::MissingRecord | Self::BrokenSeal => {
 				Severity::Integrity
 			}

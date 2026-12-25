@@ -28,6 +28,9 @@ pub(super) struct Found {
 	pub(super) lockfiles: Vec<LockfileInfo>,
 	pub(super) claims: Vec<Claim>,
 	pub(super) tombstones: Vec<Tombstone>,
+	/// Documents whose own declaration is in UTF-16 or UTF-32 text, which is
+	/// not read.
+	pub(super) unread: Vec<RepoPath>,
 }
 
 /// The kind of lockfile at `path`, relative to the project being discovered,
@@ -305,11 +308,43 @@ pub(super) fn on_file<S: Snapshot>(
 				presence: Presence::Present,
 				lines: frontmatter::field_lines(&bytes),
 			}),
-			Ok(None) => {}
+			Ok(None) => {
+				if frontmatter::holds_wide_declaration(project, path, &bytes) {
+					found.unread.push(path.clone());
+				}
+			}
 			Err(error) => diagnostics.push(invalid_declaration(path, &error)),
 		}
 	}
 	Ok(())
+}
+
+/// Reports each document in `unread` that nothing else declares, so that a
+/// declaration which does not count is not taken for a missing one. A
+/// document that a lockfile lists is tracked, whatever its own text holds.
+pub(super) fn unread_declarations(
+	unread: Vec<RepoPath>,
+	claims: &[Claim],
+	diagnostics: &mut Vec<Diagnostic>,
+) {
+	for path in unread {
+		let document = DocumentId::Local(path.clone());
+		if claims.iter().any(|claim| claim.document == document) {
+			continue;
+		}
+
+		diagnostics.push(
+			Diagnostic::new(
+				DiagnosticKind::UnreadDeclaration,
+				Location::field(path, FRONTMATTER_FIELD),
+				"the document holds a declaration, but it is UTF-16 or UTF-32 text, \
+				 and Source Sentry reads declarations only in UTF-8, so this one \
+				 does not count. Save the document as UTF-8, or track it in a \
+				 lockfile",
+			)
+			.about(document),
+		);
+	}
 }
 
 /// The declaration-capable adapter of a path discovery can read on-file.

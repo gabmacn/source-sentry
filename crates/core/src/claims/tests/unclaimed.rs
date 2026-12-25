@@ -1,9 +1,11 @@
 //! Unclaimed files: roots, nested roots, ignores and claims anywhere.
 
 use super::{
-	BASE, REPOSITORY, assert_clean, inventory, lockfile, markdown, paths,
+	BASE, REPOSITORY, assert_clean, inventory, local, lockfile, markdown, only,
+	paths, snapshot,
 };
-use crate::claims::Inventory;
+use crate::claims::{DiagnosticKind, Inventory, discover};
+use crate::config::ConfigSet;
 use crate::testing::path;
 
 /// Every unclaimed file with its root, as strings.
@@ -46,6 +48,39 @@ fn a_scan_stops_where_a_nested_root_begins() {
 			("docs/policy.pdf".to_owned(), "docs".to_owned()),
 		]
 	);
+}
+
+/// A UTF-16 document with a declaration is unclaimed with a warning that says
+/// why. A lockfile entry settles it, and one without a declaration is only
+/// unclaimed.
+#[test]
+fn a_utf_16_declaration_is_reported_as_unread() {
+	let discovered = |listed: &str, contents: &str| {
+		let utf_16: Vec<u8> = format!("\u{FEFF}{contents}")
+			.encode_utf16()
+			.flat_map(u16::to_le_bytes)
+			.collect();
+		let snapshot = snapshot(&[("docs/source-sentry.lock", listed)])
+			.with_file("docs/guide.md", &utf_16);
+		let configs = ConfigSet::load(&snapshot).unwrap();
+		discover(&snapshot, &configs).unwrap()
+	};
+	let declared = markdown("  owners: [legal]\n");
+	let guide = [("docs/guide.md".to_owned(), "docs".to_owned())];
+
+	let unread = discovered(&empty(), &declared);
+	let diagnostic = only(&unread, DiagnosticKind::UnreadDeclaration);
+	assert_eq!(diagnostic.document, Some(local("docs/guide.md")));
+	assert!(!unread.has_errors());
+	assert_eq!(unclaimed(&unread), guide);
+
+	let listed = discovered(&lockfile(&[("guide.md", "{}")], &[]), &declared);
+	assert_clean(&listed);
+	assert_eq!(unclaimed(&listed), []);
+
+	let plain = discovered(&empty(), "---\ntitle: Guide\n---\n# Guide\n");
+	assert_clean(&plain);
+	assert_eq!(unclaimed(&plain), guide);
 }
 
 #[test]

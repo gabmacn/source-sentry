@@ -799,6 +799,10 @@ whose config says `root: true`. In a root, an eligible file that nothing
 tracks is `unclaimed`. By default the eligible files are `.md`, `.txt` and
 `.pdf`.
 
+**A declaration in a document counts only in UTF-8 text.** One in UTF-16 or
+UTF-32 text is not read, and the document gets an `unread-declaration`
+warning unless a lockfile tracks it.
+
 > **Why.** It catches the new page nobody declared, the new version of a
 > series, and the declaration deleted by accident.
 

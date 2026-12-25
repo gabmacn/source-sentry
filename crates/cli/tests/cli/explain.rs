@@ -33,6 +33,71 @@ fn explain_distinguishes_an_empty_pattern_from_no_source_declaration() {
 	);
 }
 
+/// A declaration in UTF-16 text is not read. `check` and `explain` say so,
+/// whether or not the document lies in a documentation root, and both
+/// remedies that they name track the document.
+#[test]
+fn an_unread_utf_16_declaration_is_named_with_its_remedies() {
+	let repo = TestRepo::init();
+	let declared =
+		"---\nsource-sentry:\n  sources:\n    - path: /src/a.rs\n---\n# Guide\n";
+	let utf_16: Vec<u8> = format!("\u{FEFF}{declared}")
+		.encode_utf16()
+		.flat_map(u16::to_le_bytes)
+		.collect();
+	let reset = |lockfile: bool| {
+		std::fs::write(repo.path().join("docs/guide.md"), &utf_16).unwrap();
+		repo.git(&["add", "docs/guide.md"]);
+		if lockfile {
+			repo.write(
+				"docs/source-sentry.lock",
+				r#"{"schema":1,"documents":{},"retired":{}}"#,
+			);
+		}
+	};
+	let warning = "warning  unread-declaration  docs/guide.md";
+
+	// Outside a documentation root, the document is no subject.
+	reset(false);
+	let check = repo.run(&["check", "--at", AT]);
+	check.expect_code(0);
+	assert!(check.stdout.contains(warning), "{}", check.stdout);
+	let explain = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+	explain.expect_code(2);
+	assert!(explain.stderr.contains(warning), "{}", explain.stderr);
+
+	reset(true);
+	let check = repo.run(&["check", "--at", AT]);
+	check.expect_code(1);
+	for text in ["unclaimed", warning, "only in UTF-8"] {
+		assert!(check.stdout.contains(text), "{text}:\n{}", check.stdout);
+	}
+	let explain = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+	explain.expect_code(0);
+	assert!(explain.stdout.contains(warning), "{}", explain.stdout);
+
+	repo
+		.run(&["track", "docs/guide.md", "--source", "src/a.rs", "--yes"])
+		.expect_code(0);
+	let check = repo.run(&["check", "--at", AT]);
+	assert!(check.stdout.contains("unattested"), "{}", check.stdout);
+	assert!(
+		!check.stdout.contains("unread-declaration"),
+		"{}",
+		check.stdout
+	);
+
+	reset(true);
+	repo.write("docs/guide.md", declared);
+	let check = repo.run(&["check", "--at", AT]);
+	assert!(check.stdout.contains("unattested"), "{}", check.stdout);
+	assert!(
+		!check.stdout.contains("unread-declaration"),
+		"{}",
+		check.stdout
+	);
+}
+
 #[test]
 fn explain_shows_a_cycle_for_each_document_in_it() {
 	let repo = TestRepo::init();

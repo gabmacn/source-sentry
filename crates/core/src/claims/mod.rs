@@ -138,6 +138,7 @@ pub fn discover<S: Snapshot>(
 		lockfiles,
 		mut claims,
 		mut tombstones,
+		unread,
 	} = found;
 	claims.sort_by(inventory::claim_order);
 	tombstones.sort_by(inventory::tombstone_order);
@@ -163,6 +164,7 @@ pub fn discover<S: Snapshot>(
 		&mut diagnostics,
 	);
 	case::collisions(&owned, &mut diagnostics);
+	read::unread_declarations(unread, &claims, &mut diagnostics);
 
 	diagnostics.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 	diagnostics.dedup();

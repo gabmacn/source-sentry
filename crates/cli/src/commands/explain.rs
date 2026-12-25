@@ -238,7 +238,20 @@ fn explain_source<S: Snapshot>(
 	};
 	let (answer, search) =
 		super::impact::citations_in(workspace, snapshot, origin, &path)?;
+	// A warning about a file that is no subject is why it is none.
+	let document = DocumentId::Local(path.clone());
+	let warnings = super::check::diagnostic_lines(
+		workspace,
+		evaluation.diagnostics.iter().filter(|diagnostic| {
+			diagnostic.severity() == Severity::Warning
+				&& diagnostic.concerns(&document)
+		}),
+	);
 	if answer.documents.is_empty() {
+		let mut failure = failure;
+		for warning in &warnings {
+			let _ = write!(failure.message, "\n  {warning}");
+		}
 		return Err(refusing(unanswered(workspace, failure, &search)));
 	}
 
@@ -254,7 +267,10 @@ fn explain_source<S: Snapshot>(
 		);
 	} else {
 		let mut text = source(workspace, evaluation, &path, rev, &answer, &search);
-		append_diagnostics(&mut text, context_errors);
+		append_diagnostics(
+			&mut text,
+			context_errors.into_iter().chain(warnings).collect(),
+		);
 		printer.print(&text);
 	}
 	Ok(code)

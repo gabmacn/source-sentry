@@ -762,6 +762,54 @@ pub(super) fn starts_as_wide_text(bytes: &[u8]) -> bool {
 		|| bytes.iter().take(2).any(|&byte| byte == 0)
 }
 
+/// `bytes` as UTF-8, when they are UTF-16 or UTF-32 text that opens with
+/// frontmatter, or with a byte order mark of either. Text without a mark is
+/// recognized by how each encoding stores the first characters of `---`.
+/// A unit that encodes no character is replaced, so damaged text further down
+/// does not hide the frontmatter.
+pub(super) fn decoded_wide_text(bytes: &[u8]) -> Option<String> {
+	// The UTF-32 mark comes first: as UTF-16, it is a mark and a NUL.
+	let forms: [(&[u8], usize, Wide); 8] = [
+		(b"\xFF\xFE\0\0", 4, Wide::Utf32(u32::from_le_bytes)),
+		(b"\0\0\xFE\xFF", 4, Wide::Utf32(u32::from_be_bytes)),
+		(b"\xFF\xFE", 2, Wide::Utf16(u16::from_le_bytes)),
+		(b"\xFE\xFF", 2, Wide::Utf16(u16::from_be_bytes)),
+		(b"-\0\0\0", 0, Wide::Utf32(u32::from_le_bytes)),
+		(b"\0\0\0-", 0, Wide::Utf32(u32::from_be_bytes)),
+		(b"-\0-\0", 0, Wide::Utf16(u16::from_le_bytes)),
+		(b"\0-\0-", 0, Wide::Utf16(u16::from_be_bytes)),
+	];
+	let (_, mark, wide) = forms
+		.into_iter()
+		.find(|(start, _, _)| bytes.starts_with(start))?;
+	let text = &bytes[mark..];
+
+	Some(match wide {
+		Wide::Utf16(unit) => {
+			char::decode_utf16(text.as_chunks::<2>().0.iter().map(|&pair| unit(pair)))
+				.map(|character| character.unwrap_or(char::REPLACEMENT_CHARACTER))
+				.collect()
+		}
+		Wide::Utf32(unit) => text
+			.as_chunks::<4>()
+			.0
+			.iter()
+			.map(|&unit_bytes| {
+				char::from_u32(unit(unit_bytes)).unwrap_or(char::REPLACEMENT_CHARACTER)
+			})
+			.collect(),
+	})
+}
+
+/// How an encoding reads one unit from its bytes.
+#[derive(Clone, Copy)]
+enum Wide {
+	/// UTF-16, whose units are two bytes long.
+	Utf16(fn([u8; 2]) -> u16),
+	/// UTF-32, whose units are four bytes long.
+	Utf32(fn([u8; 4]) -> u32),
+}
+
 /// The [`Located::NoFrontmatter`] value for a file whose first line, after
 /// the byte order mark at `start`, is `first`.
 fn no_frontmatter(bytes: &[u8], start: usize, first: Option<Line>) -> Located {

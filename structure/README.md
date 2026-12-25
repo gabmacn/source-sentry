@@ -293,6 +293,7 @@ Context rules cannot downgrade errors.
 |---|---|---|
 | `invalid-lockfile` | configuration-error | Lockfile cannot be read. |
 | `invalid-declaration` | configuration-error | On-file declaration cannot be read. |
+| `unread-declaration` | warning | An on-file declaration is in UTF-16 or UTF-32 text, which is not read, and nothing else declares the document. |
 | `double-claim` | integrity-error | A document has multiple declarations. |
 | `retired-in-another-lockfile` | configuration-error | Remote retirement conflicts across owners. |
 | `outside-authority` | configuration-error | A nearer lockfile owns the path. |
