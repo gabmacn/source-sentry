@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use source_sentry_core::claims::discover;
 use source_sentry_core::config::ConfigSet;
 use source_sentry_core::evaluate::changes::{
-	Change, Difference, Kind, Policy, Subject, Value,
+	Change, Difference, Kind, NotCompared, Policy, Subject, Value,
 };
 use source_sentry_core::model::{RepoPath, directory, project_pattern};
 use source_sentry_core::ports::Snapshot;
@@ -17,6 +17,25 @@ use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
 use crate::workspace::Workspace;
 
+/// Which snapshot a policy is resolved from.
+#[derive(Clone, Copy)]
+enum Side {
+	/// Its errors are reported, but do not stop the comparison that repairs
+	/// them.
+	Base,
+	/// Its errors stop the comparison.
+	Target,
+}
+
+impl Side {
+	fn name(self) -> &'static str {
+		match self {
+			Self::Base => "base",
+			Self::Target => "target",
+		}
+	}
+}
+
 /// Refuse a comparison across project boundaries. Otherwise adding a nested
 /// project marker could make unrelated siblings appear to lose all tracking.
 pub(super) fn run(
@@ -24,10 +43,9 @@ pub(super) fn run(
 	args: &ChangesArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let base = read(workspace, Some(&args.base), &args.context)
-		.map_err(|error| side("base", error))?;
-	let target = read(workspace, args.rev.as_deref(), &args.context)
-		.map_err(|error| side("target", error))?;
+	let base = read(workspace, Side::Base, Some(&args.base), &args.context)?;
+	let target =
+		read(workspace, Side::Target, args.rev.as_deref(), &args.context)?;
 	if base.project != target.project {
 		return Err(Failure::new(
 			exit::CONFIGURATION,
@@ -55,40 +73,45 @@ pub(super) fn run(
 			let changes = target.changes_from(&base);
 			printer.print(&render(workspace, &base, &target, &changes));
 		}
-		Format::Human => {}
+		Format::Human => {
+			for line in super::diagnostic_lines(workspace, &base.errors) {
+				output::write_err(&format!("base snapshot: {line}"));
+			}
+		}
 	}
 	Ok(exit::SUCCESS)
 }
 
-fn side(name: &str, mut error: Failure) -> Failure {
-	error.message.insert_str(0, &format!("{name} snapshot: "));
-	error
-}
-
 fn read(
 	workspace: &Workspace,
+	side: Side,
 	rev: Option<&str>,
 	context: &str,
 ) -> Result<Policy, Failure> {
 	let backend = |error| Failure::backend_in(workspace, &error);
 	let repo = &workspace.repository;
-	if let Some(rev) = rev {
-		resolve(
-			workspace,
-			&repo.commit_snapshot(rev).map_err(backend)?,
-			context,
-		)
-	} else {
-		resolve(
-			workspace,
-			&repo.working_tree_snapshot().map_err(backend)?,
-			context,
-		)
-	}
+	let policy = match rev {
+		Some(rev) => repo
+			.commit_snapshot(rev)
+			.map_err(backend)
+			.and_then(|snapshot| resolve(workspace, side, &snapshot, context)),
+		None => repo
+			.working_tree_snapshot()
+			.map_err(backend)
+			.and_then(|snapshot| resolve(workspace, side, &snapshot, context)),
+	};
+
+	policy.map_err(|mut error| {
+		error
+			.message
+			.insert_str(0, &format!("{} snapshot: ", side.name()));
+		error
+	})
 }
 
 fn resolve(
 	workspace: &Workspace,
+	side: Side,
 	snapshot: &impl Snapshot,
 	context: &str,
 ) -> Result<Policy, Failure> {
@@ -96,7 +119,11 @@ fn resolve(
 		.map_err(|error| Failure::load(workspace, &error))?;
 	let inventory = discover(snapshot, &configs)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
-	Policy::resolve(&configs, &inventory, context).map_err(|errors| {
+	let policy = match side {
+		Side::Base => Policy::resolve_base(&configs, &inventory, context),
+		Side::Target => Policy::resolve(&configs, &inventory, context),
+	};
+	policy.map_err(|errors| {
 		let lines = super::diagnostic_lines(workspace, &errors);
 		Failure::new(exit::CONFIGURATION, lines.join("\n  "))
 	})
@@ -114,8 +141,16 @@ fn render(
 		describe::revision(&base.revision),
 		describe::revision(&target.revision),
 	);
+	let not_compared = target.not_compared_with(base);
 	if changes.is_empty() {
-		text.push_str("No documentation policy changes.");
+		text.push_str(if not_compared.is_empty() {
+			"No documentation policy changes."
+		} else {
+			"No documentation policy changes in what could be compared."
+		});
+		for section in base_problems(workspace, base, &not_compared) {
+			let _ = write!(text, "\n\n{section}");
+		}
 		return text;
 	}
 	for change in changes {
@@ -140,6 +175,9 @@ fn render(
 			);
 		}
 	}
+	for section in base_problems(workspace, base, &not_compared) {
+		let _ = writeln!(text, "\n{section}");
+	}
 	let count =
 		|kind| changes.iter().filter(|change| change.kind == kind).count();
 	let _ = write!(
@@ -149,7 +187,48 @@ fn render(
 		count(Kind::Changed),
 		count(Kind::Removed)
 	);
+	if !not_compared.is_empty() {
+		let _ = write!(text, " · {} not compared", not_compared.len());
+	}
 	text
+}
+
+/// The sections that say what the comparison leaves out and list the errors
+/// of the base that explain it, each when there is something to say.
+fn base_problems(
+	workspace: &Workspace,
+	base: &Policy,
+	not_compared: &[NotCompared<'_>],
+) -> Vec<String> {
+	let mut sections = Vec::new();
+	if !not_compared.is_empty() {
+		let mut text = String::from(
+			"Not compared, because errors hide what the base asked for. Review \
+			 these changes yourself:",
+		);
+		for part in not_compared {
+			let _ = match part {
+				NotCompared::Lockfile(path) => write!(
+					text,
+					"\n  {} and the documents that only it declared",
+					workspace.display_path(path)
+				),
+				NotCompared::Document(document) => {
+					write!(text, "\n  {}", workspace.display_document(document))
+				}
+			};
+		}
+		sections.push(text);
+	}
+	if !base.errors.is_empty() {
+		let mut text =
+			String::from("Errors in the base, which do not affect the exit code:");
+		for line in super::diagnostic_lines(workspace, &base.errors) {
+			let _ = write!(text, "\n  {line}");
+		}
+		sections.push(text);
+	}
+	sections
 }
 
 fn render_field(

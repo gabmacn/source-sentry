@@ -75,6 +75,7 @@ mod version;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use diagnostic::{Diagnostic, DiagnosticKind, Location, Severity};
+pub(crate) use inventory::nearest_lockfile;
 pub use inventory::{
 	Attestation, Claim, Dependency, Inventory, LockfileInfo, LockfileKind,
 	MemberState, Mode, Presence, ResolvedPath, ResolvedPattern, ResolvedSource,

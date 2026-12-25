@@ -137,6 +137,17 @@ pub(super) fn context(
 	}
 }
 
+/// Whether the context named `name` is valid, so that the outcomes it gives
+/// are defined. The built-in one, which no config declares, always is.
+pub(super) fn is_valid_context(configs: &ConfigSet, name: &str) -> bool {
+	let declared: BTreeSet<ClassName> =
+		configs.classes().keys().cloned().collect();
+
+	configs.contexts().get(name).is_none_or(|definition| {
+		validate_context(name, &definition.context, &declared).is_ok()
+	})
+}
+
 /// Validates every context that `configs` declares, and every one that a
 /// preset defines without being imported. Every problem is a configuration
 /// error.

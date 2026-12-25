@@ -353,8 +353,9 @@ It does not compute a merge base.
 
 The effective starting directory must select the same project in both
 snapshots. Run with `-C` to select another project. The context defaults
-to `default` and must exist on both sides. Each side resolves its own
-presets, directory and remote defaults, declarations and scoped rules.
+to `default` and must exist and be valid on both sides. Each side resolves
+its own presets, directory and remote defaults, declarations and scoped
+rules.
 
 - A document is identified by its path or remote identity. An unclaimed
   file that becomes tracked is one changed subject. A rename appears as
@@ -379,21 +380,41 @@ the comparison unchanged. It compares the resolved patterns themselves,
 so changes to the files matched by an unchanged pattern do not appear.
 Use `diff` to inspect changes since a document's last review.
 
+The base may have errors, so that a branch that repairs them can be
+compared. The report lists them as errors of the base:
+
+- An error that leaves a declaration readable, such as `missing-source` or
+  `missing-document`, hides nothing. The document is compared as its
+  declaration reads, and the missing source counts as one of its sources.
+- Otherwise the report names what it could not compare, so that a weakened
+  policy does not pass unnoticed. This is a lockfile that cannot be read,
+  each document of either side that it may have declared, and each document
+  whose own declaration cannot be read, names a source that cannot be
+  resolved, or is one of several. No change is reported for these documents.
+  An unreadable lockfile may also have declared documents that no longer
+  appear at all, so compare the lockfile itself.
+
 `--format json` prints one object with `schema`, `project`, `base`,
-`revision`, `context` and `changes`. Each change gives its `kind`
+`base-errors`, `revision`, `context`, `changes` and `not-compared`. Each
+change gives its `kind`
 (`added`, `changed` or `removed`), `subject` (`project`, `document` or
 `series`) and the differing `fields`. A document has `document` and
 `remote`. A series has `scope` and `name`. Each field has `before` and
 `after` values with complete lists and `null` for absence. Paths are
-relative to the project. An empty `changes` array means the effective
-policy is unchanged for the subjects in this context.
+relative to the project. `base-errors` lists the errors of the base as
+`diagnostics` does in the report of `check`. Each part of `not-compared`
+has a `subject`: a `lockfile`, with its path in `lockfile`, or a `document`,
+with `document` and `remote`. When `changes` and `not-compared` are both
+empty, the effective policy is unchanged for the subjects in this context.
 
-A completed comparison exits 0 regardless of differences. Invalid
-configuration, an unavailable context, conflicting declarations or
-different projects exit 3. The command identifies the affected snapshot
-on standard error and omits the comparison if either side is invalid.
-An unreadable revision, repository or output failure exits 4. Invalid
-usage exits 64.
+A completed comparison exits 0 regardless of differences and of the errors
+of the base. Under `--quiet`, those errors are printed on standard error.
+An error in the configuration or the declarations of the target exits 3.
+So do a base whose configuration cannot be loaded, a context that is
+unavailable or invalid on either side, and different projects, since
+nothing can then be compared. The command identifies the affected snapshot
+on standard error and omits the comparison. An unreadable revision,
+repository or output failure exits 4. Invalid usage exits 64.
 
 ## Impact
 

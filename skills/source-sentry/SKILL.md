@@ -259,6 +259,8 @@ exits 3.
   for a committed target and `--context` for the intended deployment.
   `changes` lists subjects with differing `before` and `after` values under
   `fields`. An outcome such as `stale` describes what that fact would mean.
+  `base-errors` lists the errors of the base, which do not fail the command.
+  `not-compared` names what they hide, so review those parts yourself.
   Run `check` separately to find out whether the fact holds.
 - `source-sentry check --format json` prints one object. `subjects` lists
   what was judged, each with its `facts`, its `outcome` and, for documents,

@@ -344,8 +344,95 @@ fn broken_inputs_never_look_like_an_empty_policy() {
 	assert!(invalid.expect_code(3).stderr.contains("target snapshot"));
 	assert!(invalid.stderr.contains("invalid-lockfile"));
 	assert_eq!(invalid.stdout, "");
+	repo.git(&["checkout", "--", "docs"]);
+	repo.write(CONFIG, "invalid: true\n");
 	repo.commit_at(AT);
 	let invalid = repo.run(&["changes", "--base", "main", "--rev", "HEAD~1"]);
 	assert!(invalid.expect_code(3).stderr.contains("base snapshot"));
 	assert_eq!(invalid.stdout, "");
+}
+
+/// A branch that repairs `main` is compared with it. The errors belong to the
+/// base, whose policy is still known, so the exit code stays 0.
+#[test]
+fn a_repair_of_a_broken_base_is_compared() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	fs::remove_file(repo.path().join("src/a.rs")).unwrap();
+	repo.commit_at(AT);
+	let same = repo.run(&["changes", "--base", "main"]);
+	assert!(
+		same.expect_code(3).stderr.contains("target snapshot"),
+		"{same:?}"
+	);
+
+	repo.write("src/b.rs", "fn b() {}\n");
+	repo
+		.run(&["untrack", GUIDE, "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", GUIDE, "--source", "/src/b.rs", "--yes"])
+		.expect_code(0);
+	let run = repo.run(&["changes", "--base", "main"]);
+	let text = &run.expect_code(0).stdout;
+	assert!(text.contains("- source  src/a.rs"), "{text}");
+	assert!(text.contains("+ source  src/b.rs"), "{text}");
+	assert!(
+		text.contains("  + source  src/b.rs\n\nErrors in the base"),
+		"{text}"
+	);
+	assert!(
+		text.contains("missing-source  docs/source-sentry.lock"),
+		"{text}"
+	);
+	assert!(
+		text.ends_with("0 added · 1 changed · 0 removed\n"),
+		"{text}"
+	);
+	let report = report(&repo);
+	assert_eq!(report["base-errors"][0]["code"], "missing-source");
+	assert_eq!(report["not-compared"], json!([]));
+
+	let quiet = repo.run(&["changes", "--base", "main", "--quiet"]);
+	assert_eq!(quiet.expect_code(0).stdout, "");
+	assert!(
+		quiet
+			.stderr
+			.contains("base snapshot: configuration-error  missing-source"),
+		"{quiet:?}"
+	);
+}
+
+/// What an unreadable lockfile of the base asked for is unknown, so the
+/// report never reads as if nothing had changed.
+#[test]
+fn an_unreadable_part_of_the_base_is_named() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	let lockfile = repo.read("docs/source-sentry.lock");
+	repo.write("docs/source-sentry.lock", "not a lockfile\n");
+	repo.commit_at(AT);
+	repo.write("docs/source-sentry.lock", &lockfile);
+
+	let run = repo.run(&["changes", "--base", "main"]);
+	let text = &run.expect_code(0).stdout;
+	assert!(
+		text.contains("No documentation policy changes in what could be compared."),
+		"{text}"
+	);
+	assert!(
+		text.contains(
+			"docs/source-sentry.lock and the documents that only it declared"
+		),
+		"{text}"
+	);
+	assert!(text.contains("\n  docs/guide.md\n"), "{text}");
+	assert!(text.contains("invalid-lockfile"), "{text}");
+	assert_eq!(
+		report(&repo)["not-compared"],
+		json!([
+			{"subject":"lockfile","lockfile":"docs/source-sentry.lock"},
+			{"subject":"document","document":GUIDE,"remote":false}
+		])
+	);
 }

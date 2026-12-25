@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::{RevisionReport, SCHEMA, scope};
-use crate::evaluate::changes::{Change, Policy, Subject, Value};
+use super::{DiagnosticReport, RevisionReport, SCHEMA, scope};
+use crate::evaluate::changes::{Change, NotCompared, Policy, Subject, Value};
 use crate::model::{Cadence, DocumentId, Outcome, directory};
 
 /// A comparison of two snapshots of the same project and context. Use
 /// [`super::to_project_json`] with the target project's root and projects.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct ChangesReport {
 	/// The format's version.
 	pub schema: u32,
@@ -19,12 +20,36 @@ pub struct ChangesReport {
 	pub project: String,
 	/// The base commit.
 	pub base: RevisionReport,
+	/// The errors of the base, which do not prevent the comparison.
+	pub base_errors: Vec<DiagnosticReport>,
 	/// The target commit or working tree.
 	pub revision: RevisionReport,
 	/// The context used on both sides.
 	pub context: String,
 	/// One entry per changed subject, in subject order.
 	pub changes: Vec<ChangeReport>,
+	/// The parts of the base whose policy its errors leave unknown. No entry
+	/// of `changes` covers them.
+	pub not_compared: Vec<NotComparedReport>,
+}
+
+/// A part of the base whose policy is unknown.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "subject", rename_all = "kebab-case")]
+pub enum NotComparedReport {
+	/// A lockfile that could not be read, with every document that only it
+	/// declared.
+	Lockfile {
+		/// The lockfile.
+		lockfile: String,
+	},
+	/// A document whose declaration is unknown.
+	Document {
+		/// The local path or remote identity.
+		document: String,
+		/// Distinguishes local files spelled like remote identities.
+		remote: bool,
+	},
 }
 
 /// A change to a project, document or series.
@@ -98,6 +123,7 @@ impl ChangesReport {
 			schema: SCHEMA,
 			project: ".".to_owned(),
 			base: RevisionReport::from(&base.revision),
+			base_errors: base.errors.iter().map(DiagnosticReport::from).collect(),
 			revision: RevisionReport::from(&target.revision),
 			context: target.context.clone(),
 			changes: target
@@ -105,6 +131,25 @@ impl ChangesReport {
 				.into_iter()
 				.map(ChangeReport::from)
 				.collect(),
+			not_compared: target
+				.not_compared_with(base)
+				.into_iter()
+				.map(NotComparedReport::from)
+				.collect(),
+		}
+	}
+}
+
+impl From<NotCompared<'_>> for NotComparedReport {
+	fn from(part: NotCompared<'_>) -> Self {
+		match part {
+			NotCompared::Lockfile(path) => Self::Lockfile {
+				lockfile: path.to_string(),
+			},
+			NotCompared::Document(id) => Self::Document {
+				document: id.to_string(),
+				remote: matches!(id, DocumentId::Remote(_)),
+			},
 		}
 	}
 }

@@ -268,7 +268,7 @@ fn series_order(left: &SeriesMembers, right: &SeriesMembers) -> Ordering {
 
 /// The local lockfile among `lockfiles` whose directory is the nearest that
 /// strictly contains `path`, parsed or not.
-pub(super) fn nearest_lockfile<'a>(
+pub(crate) fn nearest_lockfile<'a>(
 	lockfiles: impl IntoIterator<Item = &'a LockfileInfo>,
 	path: &RepoPath,
 ) -> Option<&'a LockfileInfo> {

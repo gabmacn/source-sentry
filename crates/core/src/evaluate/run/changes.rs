@@ -4,12 +4,20 @@
 //! relevant fact would be judged. No history, source hashes, review metadata
 //! or evaluation instant enter the comparison. A change of origin alone is
 //! immaterial, as is the order of owners, classes or source selectors.
+//!
+//! The target must be free of errors. A base may have them, so that a change
+//! that repairs it can be compared: [`Policy::resolve_base`] keeps its errors,
+//! and [`Policy::not_compared_with`] names what they leave unknown.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::scopes::{self, Scopes};
 use super::series;
-use crate::claims::{Claim, Diagnostic, Inventory, Mode, ResolvedSource};
+use crate::LOCKFILE_NAME;
+use crate::claims::{
+	Claim, Diagnostic, DiagnosticKind, Inventory, LockfileInfo, LockfileKind,
+	Mode, ResolvedSource, nearest_lockfile,
+};
 use crate::config::{ConfigSet, Resolved, Scope};
 use crate::evaluate::settings::EffectiveSettings;
 use crate::model::{
@@ -66,7 +74,32 @@ pub struct Policy {
 	pub revision: Revision,
 	/// The selected context.
 	pub context: String,
+	/// The errors of a base, sorted by location. A target has none.
+	pub errors: Vec<Diagnostic>,
+	unread: Unread,
 	subjects: BTreeMap<Subject, Fields>,
+}
+
+/// What the errors of a snapshot leave unknown about its policy.
+#[derive(Debug, Default)]
+struct Unread {
+	/// Every lockfile that may govern a document of the project, including
+	/// those that could not be read.
+	lockfiles: Vec<LockfileInfo>,
+	/// The documents whose declaration could not be read, was read only in
+	/// part, or is one of several.
+	documents: BTreeSet<DocumentId>,
+}
+
+/// A part of the base whose policy is unknown, so that nothing can be said
+/// about how the target changes it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NotCompared<'a> {
+	/// A lockfile that could not be read. A document that only it declared
+	/// is not known by name.
+	Lockfile(&'a RepoPath),
+	/// A document whose declaration is unknown.
+	Document(&'a DocumentId),
 }
 
 /// A difference for one subject.
@@ -114,13 +147,36 @@ pub struct Difference<'a> {
 }
 
 impl Policy {
-	/// Resolve `inventory` with the project configs of the same snapshot.
+	/// Resolve the target's `inventory` with the project configs of the same
+	/// snapshot.
 	///
 	/// # Errors
 	///
 	/// Returns fatal diagnostics from discovery, context validation or series
 	/// resolution. Comparing a partial inventory could invent removals.
 	pub fn resolve(
+		configs: &ConfigSet,
+		inventory: &Inventory,
+		context: &str,
+	) -> Result<Self, Vec<Diagnostic>> {
+		let policy = Self::resolve_base(configs, inventory, context)?;
+		if policy.errors.is_empty() {
+			Ok(policy)
+		} else {
+			Err(policy.errors)
+		}
+	}
+
+	/// Resolve the base's `inventory` as [`Self::resolve`] does, keeping its
+	/// errors in [`Self::errors`] instead of failing for them. The policy then
+	/// holds what the errors leave certain, and [`Self::not_compared_with`]
+	/// names the rest.
+	///
+	/// # Errors
+	///
+	/// Returns every fatal diagnostic when the context cannot be selected or
+	/// is itself invalid, since no outcome of the base is then defined.
+	pub fn resolve_base(
 		configs: &ConfigSet,
 		inventory: &Inventory,
 		context: &str,
@@ -132,10 +188,12 @@ impl Policy {
 			.cloned()
 			.collect();
 		let Some(applied) = scopes::context(configs, Some(context), &mut errors)
+			.filter(|_| scopes::is_valid_context(configs, context))
 		else {
 			return Err(errors);
 		};
 		let selected = &applied.selected.context;
+		let mut unread = Unread::new(configs, inventory);
 		let mut scopes = Scopes::new(configs, Some(context.to_owned()));
 		let mut subjects = BTreeMap::new();
 		let mut project = Fields::from([(
@@ -157,14 +215,15 @@ impl Policy {
 				fields,
 			);
 		}
-		if !errors.is_empty() {
-			return Err(errors);
-		}
+		errors.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
+		// An entry that an enclosing project's lockfile still holds is an error
+		// too, but it says what the base asked of this project's document.
 		for claim in inventory
 			.claims
 			.iter()
-			.filter(|claim| super::is_owned(configs, claim))
+			.filter(|claim| is_own_document(configs, &claim.document))
+			.filter(|claim| !unread.documents.contains(&claim.document))
 		{
 			let awaiting = matches!(&claim.document, DocumentId::Local(path) if records.contains(path));
 			let (settings, rules) = scopes.of_claim(claim);
@@ -172,34 +231,77 @@ impl Policy {
 			subjects.insert(Subject::Document(claim.document.clone()), fields);
 		}
 		for file in &inventory.unclaimed {
+			let document = DocumentId::Local(file.path.clone());
+			if unread.may_hide(&document) {
+				unread.documents.insert(document);
+				continue;
+			}
 			let (defaults, rules) = scopes.of_file(&file.path);
 			let settings = EffectiveSettings::new(&defaults, None);
 			let mut fields =
 				Fields::from([("tracking", Value::Text("unclaimed".into()))]);
 			outcomes(&mut fields, selected, rules, &settings, [Fact::Unclaimed]);
 			names(&mut fields, settings);
-			subjects.insert(
-				Subject::Document(DocumentId::Local(file.path.clone())),
-				fields,
-			);
+			subjects.insert(Subject::Document(document), fields);
 		}
 		Ok(Self {
 			project: configs.project().clone(),
 			projects: configs.projects().clone(),
 			revision: inventory.revision.clone(),
 			context: context.to_owned(),
+			errors,
+			unread,
 			subjects,
 		})
 	}
 
+	/// The parts of `base` that its errors leave unknown: its unreadable
+	/// lockfiles, then each document of either side whose declaration in the
+	/// base is unknown. [`Self::changes_from`] leaves these documents out.
+	#[must_use]
+	pub fn not_compared_with<'a>(
+		&'a self,
+		base: &'a Self,
+	) -> Vec<NotCompared<'a>> {
+		let lockfiles = base
+			.unread
+			.lockfiles
+			.iter()
+			.filter(|lockfile| !lockfile.parsed)
+			.map(|lockfile| NotCompared::Lockfile(&lockfile.path));
+		let hidden = self.subjects.keys().filter_map(|subject| match subject {
+			Subject::Document(document) if base.is_unread(subject) => Some(document),
+			_ => None,
+		});
+		let documents: BTreeSet<_> =
+			base.unread.documents.iter().chain(hidden).collect();
+
+		lockfiles
+			.chain(documents.into_iter().map(NotCompared::Document))
+			.collect()
+	}
+
+	/// Whether this snapshot's errors leave its policy for `subject` unknown.
+	fn is_unread(&self, subject: &Subject) -> bool {
+		let Subject::Document(document) = subject else {
+			return false;
+		};
+		self.unread.documents.contains(document)
+			|| (!self.subjects.contains_key(subject)
+				&& self.unread.may_hide(document))
+	}
+
 	/// Changes from `base` to this snapshot, sorted by subject. The caller
-	/// selects the same project and context for each side.
+	/// selects the same project and context for each side. A subject whose
+	/// policy in the base is unknown is left out, since either a change or its
+	/// absence would be a guess.
 	#[must_use]
 	pub fn changes_from<'a>(&'a self, base: &'a Self) -> Vec<Change<'a>> {
 		let subjects: BTreeSet<_> =
 			base.subjects.keys().chain(self.subjects.keys()).collect();
 		subjects
 			.into_iter()
+			.filter(|subject| !base.is_unread(subject))
 			.filter_map(|subject| {
 				let before = base.subjects.get(subject);
 				let after = self.subjects.get(subject);
@@ -219,6 +321,99 @@ impl Policy {
 				})
 			})
 			.collect()
+	}
+}
+
+impl Unread {
+	/// What the errors of `inventory` leave unknown about the documents of
+	/// `configs`' project.
+	fn new(configs: &ConfigSet, inventory: &Inventory) -> Self {
+		let hides_declarations = |diagnostic: &&Diagnostic| {
+			matches!(
+				diagnostic.kind,
+				DiagnosticKind::InvalidLockfile
+					| DiagnosticKind::InvalidDeclaration
+					| DiagnosticKind::InvalidSchedule
+			)
+		};
+		let mut lockfiles = inventory.lockfiles.clone();
+		let mut documents = BTreeSet::new();
+		for diagnostic in inventory.diagnostics.iter().filter(hides_declarations) {
+			let file = &diagnostic.location.file;
+			match &diagnostic.document {
+				// The inventory leaves out an enclosing project's lockfile that
+				// could not be read, although it may hold a declaration of this
+				// project's documents.
+				None
+					if file.file_name() == Some(LOCKFILE_NAME)
+						&& !lockfiles.iter().any(|lockfile| &lockfile.path == file) =>
+				{
+					lockfiles.push(LockfileInfo {
+						path: file.clone(),
+						kind: LockfileKind::Local {
+							directory: file.parent().unwrap_or(RepoPath::ROOT),
+						},
+						parsed: false,
+					});
+				}
+				// An invalid schedule in a declaration that was read belongs to
+				// its claim.
+				Some(document @ DocumentId::Local(path))
+					if path == file
+						&& !inventory
+							.claims_of(document)
+							.any(|claim| &claim.declared_in == path) =>
+				{
+					documents.insert(document.clone());
+				}
+				_ => {}
+			}
+		}
+
+		// Of several declarations none is known to count. One with a source
+		// that does not resolve does not say all that it asks for.
+		for claims in inventory
+			.claims
+			.chunk_by(|left, right| left.document == right.document)
+		{
+			let [claim, rest @ ..] = claims else {
+				continue;
+			};
+			let is_partial = !claim.is_sealed()
+				&& claim.sources.len() < claim.declaration.sources.len();
+			if is_own_document(configs, &claim.document)
+				&& (is_partial || !rest.is_empty())
+			{
+				documents.insert(claim.document.clone());
+			}
+		}
+		Self {
+			lockfiles,
+			documents,
+		}
+	}
+
+	/// Whether an unreadable lockfile may declare `document`, for which no
+	/// declaration was found: the local lockfile whose authority covers it, or
+	/// any owner lockfile for a remote document.
+	fn may_hide(&self, document: &DocumentId) -> bool {
+		match document {
+			DocumentId::Local(path) => nearest_lockfile(&self.lockfiles, path)
+				.is_some_and(|lockfile| !lockfile.parsed),
+			DocumentId::Remote(_) => self.lockfiles.iter().any(|lockfile| {
+				!lockfile.parsed && matches!(lockfile.kind, LockfileKind::Remote { .. })
+			}),
+		}
+	}
+}
+
+/// Whether `document` belongs to `configs`' project. A remote document
+/// belongs to the project that declares it, the only one whose owner
+/// lockfiles an inventory reads.
+fn is_own_document(configs: &ConfigSet, document: &DocumentId) -> bool {
+	match document {
+		DocumentId::Local(path) => configs.owns(path),
+		DocumentId::Remote(_) => true,
 	}
 }
 

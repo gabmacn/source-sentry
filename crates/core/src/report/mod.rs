@@ -69,6 +69,7 @@ mod tests;
 
 pub use changes::{
 	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
+	NotComparedReport,
 };
 pub use check::{
 	CheckReport, ContextReport, DeadlineReport, DocumentReport, ErrorCounts,

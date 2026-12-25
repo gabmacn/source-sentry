@@ -28,6 +28,7 @@ use super::{
 };
 use super::{
 	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
+	NotComparedReport,
 };
 use crate::config::project_of;
 use crate::model::{
@@ -175,14 +176,34 @@ impl Rebase for ChangesReport {
 			schema: _,
 			project: own,
 			base,
+			base_errors,
 			revision,
 			context: _,
 			changes,
+			not_compared,
 		} = self;
 		name(own, project);
 		base.rebase(project, roots);
+		base_errors.rebase(project, roots);
 		revision.rebase(project, roots);
 		changes.rebase(project, roots);
+		not_compared.rebase(project, roots);
+	}
+}
+
+impl Rebase for NotComparedReport {
+	fn rebase(&mut self, project: &RepoPath, _roots: &BTreeSet<RepoPath>) {
+		match self {
+			Self::Lockfile { lockfile: path }
+			| Self::Document {
+				document: path,
+				remote: false,
+			} => relative(path, project),
+			Self::Document {
+				document: _,
+				remote: true,
+			} => {}
+		}
 	}
 }
 

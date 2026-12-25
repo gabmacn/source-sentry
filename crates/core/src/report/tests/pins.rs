@@ -502,6 +502,7 @@ fn the_changes_report_is_pinned_relative_to_its_project() {
     "head": null,
     "kind": "working-tree"
   },
+  "base-errors": [],
   "changes": [
     {
       "document": "docs/a.md",
@@ -535,6 +536,7 @@ fn the_changes_report_is_pinned_relative_to_its_project() {
     }
   ],
   "context": "default",
+  "not-compared": [],
   "project": "app",
   "revision": {
     "head": null,

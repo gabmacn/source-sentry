@@ -28,7 +28,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | File | Responsibility |
 |---|---|
 | `apply.rs` | Shared mutation plan preview, `--dry-run` / `--yes` / `--quiet` precedence, interactive confirmation (`ask`), `GitRepository::apply_checked`, and intent-to-add follow-up hints. |
-| `changes.rs` | Loads the exact base commit and target independently. Rejects a change of project, labels failures by snapshot and renders each changed subject with its effective policy differences. |
+| `changes.rs` | Loads the exact base commit and target independently. Rejects a change of project, labels failures by snapshot and renders each changed subject with its effective policy differences. Errors of the base are listed with what they hide, and only those of the target stop the comparison. |
 | `check.rs` | Policy gate evaluation, human and JSON report output (including JSON emission on unloadable configs), setup hints, untracked-file notes, nested-project notices, and diagnostic deduplication. Only the human report groups changes with unknown timing. |
 | `explain.rs` | Deep inspection of a document, unclaimed file, series, or cited source file, including effective setting origins, clocks, cadence windows, rule judgments, and `Cited by` traversal. |
 | `impact.rs` | Multi-project direct and transitive citation queries, stdin / `-z` NUL-delimited path parsing (with PowerShell text-pipe corruption detection), uncited inputs and partial-failure reporting. Only inputs whose project was searched enter the uncited list. |
