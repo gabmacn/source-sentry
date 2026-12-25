@@ -195,16 +195,20 @@ pub(super) fn is_directory(
 			&& workspace.file(path).is_dir())
 }
 
+/// A UTF-8 byte order mark. Windows PowerShell 5.1 starts what it pipes to a
+/// program with one when `$OutputEncoding` is UTF-8.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
 /// The paths on standard input: one per line, relative to the repository
 /// root, as git prints them, or separated by NUL with `-z`. Empty entries
-/// are skipped, and a line's carriage return, which some shells add, is
-/// dropped.
+/// are skipped, and a line's carriage return and a byte order mark before
+/// the first line, which some shells add, are dropped.
 ///
 /// # Errors
 ///
 /// Exit 4 when standard input cannot be read, and 64 for an entry that is
 /// not a repository path, that git quoted, or, with `-z`, for a line ending
-/// after the last NUL.
+/// after the last NUL or a byte order mark before the first name.
 fn read_stdin(nul: bool) -> Result<Vec<RepoPath>, Failure> {
 	let mut bytes = Vec::new();
 	std::io::stdin().read_to_end(&mut bytes).map_err(|error| {
@@ -222,7 +226,9 @@ fn read_stdin(nul: bool) -> Result<Vec<RepoPath>, Failure> {
 /// named. A shell that passes a program's output on as text adds one, as
 /// Windows PowerShell 5.1 does, and such a shell may also have replaced
 /// characters in the names; ignoring the line ending would let those names
-/// match nothing in silence.
+/// match nothing in silence. A byte order mark before the first name is
+/// refused for the same reason. The mark alone is empty input: it is what
+/// such a shell passes on when the program printed nothing.
 fn parse_paths(bytes: &[u8], nul: bool) -> Result<Vec<RepoPath>, Failure> {
 	if nul && ends_with_line_ending(bytes) {
 		return Err(Failure::usage(
@@ -233,6 +239,18 @@ fn parse_paths(bytes: &[u8], nul: bool) -> Result<Vec<RepoPath>, Failure> {
 			 whole pipe with `cmd.exe /d /c '…'`",
 		));
 	}
+
+	let unmarked = bytes.strip_prefix(BOM);
+	if nul && unmarked.is_some_and(|rest| !rest.is_empty()) {
+		return Err(Failure::usage(
+			"standard input starts with a byte order mark, as a shell or an \
+			 editor adds to text; what added it may also have replaced \
+			 characters in the names. Pass the bytes on unchanged, for example \
+			 in Windows PowerShell 5.1 by running the whole pipe with \
+			 `cmd.exe /d /c '…'`",
+		));
+	}
+	let bytes = unmarked.unwrap_or(bytes);
 
 	let separator = if nul { b'\0' } else { b'\n' };
 	let mut paths = Vec::new();
@@ -975,5 +993,65 @@ mod tests {
 		// with its NUL is accepted.
 		assert_eq!(parsed(b"src/a.rs\r\n", false), ["src/a.rs"]);
 		assert_eq!(parsed(b"src/a.rs\0", true), ["src/a.rs"]);
+	}
+
+	/// Windows PowerShell 5.1 starts what it pipes with a byte order mark
+	/// when `$OutputEncoding` is UTF-8. Among lines it is dropped, once and
+	/// at the start only.
+	#[test]
+	fn a_byte_order_mark_before_the_first_line_is_dropped() {
+		assert_eq!(
+			parsed("\u{FEFF}src/a.rs\r\nsrc/b.rs\r\n".as_bytes(), false),
+			["src/a.rs", "src/b.rs"]
+		);
+		assert_eq!(
+			parsed(
+				"\u{FEFF}\u{FEFF}src/a.rs\n\u{FEFF}src/b.rs\n".as_bytes(),
+				false
+			),
+			["\u{FEFF}src/a.rs", "\u{FEFF}src/b.rs"]
+		);
+
+		// A quoted name is recognised behind the mark.
+		let quoted = "\u{FEFF}\"src/\\303\\251.rs\"\n";
+		let failure = parse_paths(quoted.as_bytes(), false).unwrap_err();
+		assert_eq!(failure.code, crate::exit::USAGE);
+		assert!(failure.message.contains("quoted"), "{}", failure.message);
+	}
+
+	/// With `-z`, names that follow a byte order mark are refused with the
+	/// cause named, whether or not a line ending follows them.
+	#[test]
+	fn a_byte_order_mark_before_nul_separated_names_is_refused() {
+		for input in ["\u{FEFF}src/a.rs\0", "\u{FEFF}src/a.rs"] {
+			let failure = parse_paths(input.as_bytes(), true).unwrap_err();
+			assert_eq!(failure.code, crate::exit::USAGE);
+			assert!(
+				failure.message.contains("byte order mark"),
+				"{}",
+				failure.message
+			);
+		}
+
+		let piped = "\u{FEFF}src/a.rs\0\r\n";
+		let failure = parse_paths(piped.as_bytes(), true).unwrap_err();
+		assert_eq!(failure.code, crate::exit::USAGE);
+		assert!(
+			failure.message.contains("PowerShell"),
+			"{}",
+			failure.message
+		);
+	}
+
+	/// The mark alone is what Windows PowerShell 5.1 passes on when a
+	/// program prints nothing, so it is empty input.
+	#[test]
+	fn a_byte_order_mark_alone_is_empty_input() {
+		for nul in [false, true] {
+			let paths = parse_paths("\u{FEFF}".as_bytes(), nul).unwrap();
+			assert_eq!(paths, []);
+		}
+
+		assert_eq!(parse_paths("\u{FEFF}\r\n".as_bytes(), false).unwrap(), []);
 	}
 }

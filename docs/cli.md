@@ -423,13 +423,16 @@ git diff --name-only main... | source-sentry impact -
 git diff --name-only -z main... | source-sentry impact - -z
 ```
 
-A line's trailing carriage return is dropped. A name that git quotes, as it
-quotes unusual names without `-z`, is refused: pass `-z` to both. Windows
-PowerShell 5.1 passes a program's output on as text: it replaces the
-characters its output encoding lacks, which nothing after it can detect,
-and after `-z` output it adds a line ending, which `impact` refuses rather
-than ignore, since the names before it may have changed. There, run the
-whole pipe with `cmd.exe /d /c '…'`, which passes the bytes on unchanged.
+A line's trailing carriage return is dropped, as is a byte order mark before
+the first line. A name that git quotes, as it quotes unusual names without
+`-z`, is refused: pass `-z` to both. Windows PowerShell 5.1 passes a
+program's output on as text: it replaces the characters its output encoding
+lacks, which nothing after it can detect. When `$OutputEncoding` is UTF-8 it
+puts a byte order mark before the output, and after `-z` output it adds a
+line ending. With `-z`, `impact` refuses either rather than ignore it, since
+the names may have changed. There, run the whole pipe with
+`cmd.exe /d /c '…'`, which passes the bytes on unchanged. A byte order mark
+alone counts as empty standard input.
 `--changed`
 lists files as `git status` does, untracked files one by one, and a renamed
 file under both its names. `--staged`, for a `pre-commit` hook, reads the
