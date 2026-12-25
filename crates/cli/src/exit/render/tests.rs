@@ -176,6 +176,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			declared: "x.rs".to_owned(),
 		},
+		MutateError::RepeatedSource {
+			document: local("a.md"),
+			declared: "x.rs".to_owned(),
+		},
 		MutateError::Sealed {
 			document: local("a.md"),
 		},
@@ -608,7 +612,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", std::mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 59);
+	assert_eq!(kinds.len(), 60);
 	assert!(fixtures("").iter().any(|error| error.source().is_some()));
 }
 
@@ -686,6 +690,7 @@ const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration
   - source-sentry.lock:3:7: claimed twice
   - src/lib.rs: broken
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
+[2] the source `x.rs` of `a.md` is named more than once; name it once
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
@@ -785,6 +790,7 @@ const DIRECTORY_AT_ROOT: &str = r"[2] `docs/a.md` belongs to project docs, so it
   - docs/source-sentry.lock:3:7: claimed twice
   - src/lib.rs: broken
 [2] `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
+[2] the source `x.rs` of `docs/a.md` is named more than once; name it once
 [2] `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 [4] cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
@@ -884,6 +890,7 @@ const DIRECTORY_IN_PROJECT: &str = r"[2] `a.md` belongs to project ., so its dec
   - source-sentry.lock:3:7: claimed twice
   - ../src/lib.rs: broken
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
+[2] the source `x.rs` of `a.md` is named more than once; name it once
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
@@ -983,6 +990,7 @@ const DIRECTORY_BELOW_PROJECT: &str = r"[2] `../a.md` belongs to project .., so 
   - ../source-sentry.lock:3:7: claimed twice
   - ../../src/lib.rs: broken
 [2] `../a.md` declares no source `x.rs`; `explain` lists the sources it declares
+[2] the source `x.rs` of `../a.md` is named more than once; name it once
 [2] `../a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 [2] `../a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 [4] cannot canonicalize `../a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed

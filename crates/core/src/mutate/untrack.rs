@@ -78,6 +78,8 @@ const TOLERATED: &[DiagnosticKind] = &[
 ///   removing a source can resolve;
 /// - a source that the declaration does not have
 ///   ([`MutateError::SourceNotDeclared`]);
+/// - a declared source named more than once, in any spelling
+///   ([`MutateError::RepeatedSource`]);
 /// - a change that would introduce another configuration or integrity
 ///   error.
 ///
@@ -95,15 +97,15 @@ pub fn untrack<S: Snapshot>(
 			document: claim.document.clone(),
 		});
 	}
-	let mut declaration = claim.declaration.clone();
+
+	let declared = &claim.declaration.sources;
 	let mut removed = Vec::with_capacity(request.sources.len());
-	let mut indices: Vec<usize> = (0..declaration.sources.len()).collect();
 	let mut removed_indices = BTreeSet::new();
 	for spec in &request.sources {
-		let position = declaration
-			.sources
+		let (index, source) = declared
 			.iter()
-			.position(|source| {
+			.enumerate()
+			.find(|(_, source)| {
 				names(&inventory.project, &claim.document, source, spec)
 			})
 			.ok_or_else(|| MutateError::SourceNotDeclared {
@@ -112,9 +114,22 @@ pub fn untrack<S: Snapshot>(
 					SourceSpec::Path(path) | SourceSpec::Pattern(path) => path.clone(),
 				},
 			})?;
-		removed.push(declaration.sources.remove(position));
-		removed_indices.insert(indices.remove(position));
+		if !removed_indices.insert(index) {
+			return Err(MutateError::RepeatedSource {
+				document: claim.document.clone(),
+				declared: source.declared().to_owned(),
+			});
+		}
+		removed.push(source.clone());
 	}
+
+	let mut declaration = claim.declaration.clone();
+	declaration.sources = declared
+		.iter()
+		.enumerate()
+		.filter(|(index, _)| !removed_indices.contains(index))
+		.map(|(_, source)| source.clone())
+		.collect();
 
 	let completion_check = if !removed_indices.is_empty()
 		&& (!declaration.sources.is_empty() || declaration.reviewed.is_some())

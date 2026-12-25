@@ -126,6 +126,13 @@ pub enum MutateError {
 		/// The source as given.
 		declared: String,
 	},
+	/// `untrack` named the same declared source more than once.
+	RepeatedSource {
+		/// The document.
+		document: DocumentId,
+		/// The source, as declared.
+		declared: String,
+	},
 	/// The document is a sealed record, whose sources are frozen.
 	Sealed {
 		/// The record.
@@ -611,6 +618,12 @@ impl MutateError {
 				formatter,
 				"`{document}` declares no source `{declared}`; `explain` lists \
 				 the sources it declares",
+				document = context.document(document),
+			),
+			Self::RepeatedSource { document, declared } => write!(
+				formatter,
+				"the source `{declared}` of `{document}` is named more than \
+				 once; name it once",
 				document = context.document(document),
 			),
 			Self::Sealed { document } => write!(

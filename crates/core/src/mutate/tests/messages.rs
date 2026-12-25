@@ -163,6 +163,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			declared: "x.rs".to_owned(),
 		},
+		MutateError::RepeatedSource {
+			document: local("a.md"),
+			declared: "x.rs".to_owned(),
+		},
 		MutateError::Sealed {
 			document: local("a.md"),
 		},
@@ -462,7 +466,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 59);
+	assert_eq!(kinds.len(), 60);
 }
 
 /// Refusals about files at the repository root.
@@ -505,6 +509,7 @@ the repository backend failed (a file could not be read)
   - integrity-error [double-claim] source-sentry.lock:3:7 `documents["a.md"]`: claimed twice
   - configuration-error [invalid-lockfile] src/lib.rs: broken
 `a.md` declares no source `x.rs`; `explain` lists the sources it declares
+the source `x.rs` of `a.md` is named more than once; name it once
 `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
@@ -604,6 +609,7 @@ the repository backend failed (a file could not be read)
   - integrity-error [double-claim] docs/source-sentry.lock:3:7 `documents["a.md"]`: claimed twice
   - configuration-error [invalid-lockfile] src/lib.rs: broken
 `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
+the source `x.rs` of `docs/a.md` is named more than once; name it once
 `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
 `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
 cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed

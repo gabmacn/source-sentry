@@ -1178,9 +1178,10 @@ source-sentry migrate [--dry-run] [--yes]
   with the move, such as an owner's defaults.
 - **`untrack`** removes the declared sources it names. A path is matched by
   the file it resolves to from the current directory, `/` or `:/`, and a
-  pattern by its declared spelling or `/`- or `:/`-rooted form. The other
-  sources keep their reviews. A living-series entry can complete when the
-  sources it keeps are all attested at their current contents. Before
+  pattern by its declared spelling or `/`- or `:/`-rooted form. A source
+  named twice, under any spelling, is refused. The other sources keep their
+  reviews. A living-series entry can complete when the sources it keeps are
+  all attested at their current contents. Before
   applying the plan, `untrack` rechecks the completion decision and the
   retained sources for a living entry that can still complete. If the
   decision, a retained source's canonical OID, or a retained pattern's

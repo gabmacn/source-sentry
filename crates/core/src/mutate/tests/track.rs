@@ -10,7 +10,8 @@ use crate::model::{
 	SourceDecl,
 };
 use crate::mutate::{
-	MutateError, Placement, SourceSpec, Target, TrackRequest, track,
+	MutateError, Placement, SourceSpec, Target, TrackRequest, UntrackRequest,
+	track, untrack,
 };
 use crate::ports::Precondition;
 
@@ -759,5 +760,73 @@ fn an_undeclared_source_is_refused_in_one_sentence() {
 		error.to_string(),
 		"`docs/guide.md` declares no source `:/missing`; `explain` lists the \
 		 sources it declares"
+	);
+}
+
+/// A declared source named twice in one `untrack`, in any spelling, is
+/// refused as a repeated source of `track` is, under its declared spelling.
+/// Two different sources are both removed, and the others stay in order.
+#[test]
+fn a_source_is_untracked_once_whatever_its_spelling() {
+	let tree = fixture(&[
+		("src/b.rs", SOURCE),
+		("docs/src/a.rs", SOURCE),
+		(
+			"docs/source-sentry.lock",
+			&lockfile(
+				&[(
+					"guide.md",
+					r#"{"sources": [{"path": "../src/a.rs"}, {"path": "../src/b.rs"}, {"pattern": "src/*.rs"}]}"#,
+				)],
+				&[],
+			),
+		),
+	]);
+	let pattern = || SourceSpec::Pattern("src/*.rs".to_owned());
+	let attempt = |sources: Vec<SourceSpec>| {
+		let request = UntrackRequest {
+			document: local("docs/guide.md"),
+			sources,
+			at: "2026-11-01T12:00:00Z".parse().unwrap(),
+			recorder: None,
+		};
+		untrack(&tree.snapshot, &tree.inventory, &request)
+	};
+
+	for (sources, declared) in [
+		(
+			vec![source(":/src/a.rs"), source(":/src/a.rs")],
+			"../src/a.rs",
+		),
+		(
+			vec![source("../src/a.rs"), pattern(), source("/src/a.rs")],
+			"../src/a.rs",
+		),
+		(vec![pattern(), pattern()], "src/*.rs"),
+	] {
+		let error = attempt(sources).unwrap_err();
+		assert_eq!(
+			error.to_string(),
+			format!(
+				"the source `{declared}` of `docs/guide.md` is named more than \
+				 once; name it once"
+			)
+		);
+	}
+
+	let planned = attempt(vec![pattern(), source("/src/a.rs")]).unwrap();
+	let spellings = |sources: &[SourceDecl]| -> Vec<String> {
+		sources
+			.iter()
+			.map(|source| source.declared().to_owned())
+			.collect()
+	};
+	assert_eq!(
+		spellings(&planned.summary.removed),
+		["src/*.rs", "../src/a.rs"]
+	);
+	assert_eq!(
+		spellings(&planned.summary.declaration.sources),
+		["../src/b.rs"]
 	);
 }
