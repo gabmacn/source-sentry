@@ -183,12 +183,13 @@ pub(super) fn overlay_box(
 				} else if over {
 					pen.fill(row, hovered());
 				}
+				let room = inside.width.saturating_sub(1);
 				pen.text(
 					inside.x + 1,
 					y,
-					context,
+					&fit(context, room),
 					if on { selected() } else { text() },
-					inside.width.saturating_sub(1),
+					room,
 				);
 			}
 			pen.keys(

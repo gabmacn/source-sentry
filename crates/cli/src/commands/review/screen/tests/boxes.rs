@@ -591,6 +591,34 @@ fn the_context_choices_keep_their_keys() {
 	}
 }
 
+/// The box of contexts cuts a name too long for its row with an ellipsis,
+/// so that it does not pass for the whole name; one that fits is whole.
+#[test]
+fn a_context_name_too_long_for_its_row_ends_in_an_ellipsis() {
+	let repo = fixture();
+	let (fits, long) = ("f".repeat(53), "l".repeat(54));
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		&format!(
+			"version: 1\ndefine:\n  contexts:\n    {fits}:\n      fallback: warn\n    {long}:\n      fallback: warn\n"
+		),
+	);
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Contexts"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	app.click(Target::Field(Field::Context)).unwrap();
+	for (columns, rows) in [(80, 20), (120, 30)] {
+		let inside = boxed(&mut app, columns, rows).inside();
+		let row = |start: &str| {
+			let row = inside.iter().find(|row| row.trim().starts_with(start));
+			row.map(|row| row.trim().to_owned())
+		};
+		assert_eq!(row("ff"), Some(fits.clone()));
+		assert_eq!(row("ll"), Some(format!("{}…", "l".repeat(52))));
+	}
+}
+
 /// The confirmation of `a` shows its whole question, the whole note about
 /// the documents it can only record by a reread, and every one of its keys,
 /// each within the box, however long they are and however many documents the
