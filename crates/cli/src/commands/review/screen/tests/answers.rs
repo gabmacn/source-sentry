@@ -711,6 +711,52 @@ fn an_answer_that_cannot_be_recorded_leaves_the_screen_open() {
 	}
 }
 
+/// A pattern that matches no file is a declared source: the pane says that
+/// it must be corrected, beside an unchanged source or alone and whole on
+/// the smallest screen, and the sources can be listed.
+#[test]
+fn a_pattern_that_matches_no_file_is_not_shown_as_no_source() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"pattern": "/src/*.zig"}]},
+	}));
+	repo.attest("docs/a.md");
+	let mut lockfile: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	lockfile["documents"]["docs/a.md"]["sources"]
+		.as_array_mut()
+		.unwrap()
+		.push(json!({"pattern": "/src/*.zig"}));
+	repo.write("source-sentry.lock", &lockfile.to_string());
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+
+	// The one with a reviewed source is among the other documents.
+	let others = [Key::Escape, Key::Char('o'), Key::Down, Key::Down];
+	for (keys, name, total) in
+		[(&[][..], "docs/b.md", 0), (&others[..], "docs/a.md", 1)]
+	{
+		press(&mut app, keys);
+		let shown = app.shown.as_ref().unwrap();
+		assert_eq!((shown.name.as_str(), shown.total()), (name, total));
+
+		let rows = drawn(&mut app, 80, 20);
+		for text in [
+			"A source pattern matches no file",
+			"and was never attested; correct it",
+			"before recording a review.",
+			" s  sources",
+		] {
+			assert!(shows(&rows, text), "{text}:\n{}", rows.join("\n"));
+		}
+		assert!(!shows(&rows, "No sources"), "{}", rows.join("\n"));
+
+		press(&mut app, &[Key::Char('s')]);
+		assert!(matches!(app.overlay(), Some(Overlay::Sources(_))));
+		assert!(shows(&drawn(&mut app, 80, 20), "/src/*.zig"));
+	}
+}
+
 /// A name that no review could be recorded under, such as an email
 /// address, is refused in the header: git's configuration and the session
 /// keep the name they had, and the notice gives the reason.

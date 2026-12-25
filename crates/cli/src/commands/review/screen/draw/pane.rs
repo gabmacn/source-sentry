@@ -150,24 +150,27 @@ fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) -> bool {
 		dim(),
 	);
 	if shown.files().is_empty() {
-		let note = if shown.is_sealed() {
-			"A sealed record must not change, so there is nothing to compare."
+		let note: &[&str] = if shown.is_sealed() {
+			&["A sealed record must not change, so there is nothing to compare."]
 		} else if shown.compared().is_none() {
-			"This document could not be compared."
-		} else if shown.total() == 0 {
-			"No sources: recording a review records a whole-document reread."
+			&["This document could not be compared."]
+		} else if !shown.has_sources() {
+			&["No sources: recording a review records a whole-document reread."]
+		} else if shown.has_unmatched_pattern() {
+			// In rows that fit the smallest screen, since the end says what to do.
+			&[
+				"A source pattern matches no file",
+				"and was never attested; correct it",
+				"before recording a review.",
+			]
 		} else if shown.pending() {
-			"No source content changed; the facts above still require review."
+			&["No source content changed; the facts above still require review."]
 		} else {
-			"Nothing changed since the last review."
+			&["Nothing changed since the last review."]
 		};
-		pen.text(
-			area.x + 1,
-			area.y + 1,
-			note,
-			dim(),
-			area.width.saturating_sub(1),
-		);
+		for (y, line) in (area.y + 1..area.bottom()).zip(note) {
+			pen.text(area.x + 1, y, line, dim(), area.width.saturating_sub(1));
+		}
 		return false;
 	}
 	let y = files(app, shown, pen, area);

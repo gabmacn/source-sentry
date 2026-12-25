@@ -173,7 +173,7 @@ pub(super) fn changes(
 	let mut notes = BTreeMap::<String, Vec<String>>::new();
 	let mut reused = false;
 	for source in &compared.sources {
-		if source.entries.is_empty() && source.reviewed.is_none() {
+		if changes::is_unmatched(source) {
 			text.push_str("  A source pattern matches no file and was never attested; correct it before recording a review.\n");
 		}
 		for entry in source.entries.iter().filter(|entry| entry.is_changed()) {

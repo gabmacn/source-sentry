@@ -1,6 +1,6 @@
 //! The question about what is selected, and the buttons below it.
 
-use super::super::app::{App, Cursor, Focus, Pane};
+use super::super::app::{App, Cursor, Focus, Pane, Shown};
 use super::super::text::width;
 use super::{Pen, button, dim, strong, text};
 
@@ -174,7 +174,7 @@ fn buttons(app: &App, pen: &mut Pen, y: u16, columns: u16) {
 		if shown.is_some() {
 			row.push(("v", swap));
 		}
-		if on_document && shown.is_some_and(|shown| shown.total() > 0) {
+		if on_document && shown.is_some_and(Shown::has_sources) {
 			row.push(("s", "sources"));
 		}
 		if on_live_row || on_source {

@@ -254,6 +254,21 @@ impl Shown {
 		self.compared().map_or(0, |compared| compared.total)
 	}
 
+	/// Whether it declares a source, even a pattern that matches no file.
+	pub(in super::super) fn has_sources(&self) -> bool {
+		self
+			.comparison()
+			.is_some_and(|compared| !compared.diff.sources.is_empty())
+	}
+
+	/// Whether it declares a pattern that no review can be recorded for; see
+	/// [`changes::is_unmatched`].
+	pub(in super::super) fn has_unmatched_pattern(&self) -> bool {
+		self.comparison().is_some_and(|compared| {
+			compared.diff.sources.iter().any(changes::is_unmatched)
+		})
+	}
+
 	/// When a source was last reviewed, and by whom.
 	pub(in super::super) fn reviewed(&self) -> Option<&Review> {
 		self.compared()?.reviewed.as_ref()

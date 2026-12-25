@@ -5,7 +5,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use similar::{ChangeTag, TextDiff};
 use source_sentry_core::model::ObjectId;
-use source_sentry_core::mutate::{Baseline, Current, EntryDiff};
+use source_sentry_core::mutate::{Baseline, Current, EntryDiff, SourceDiff};
 
 use super::super::diff::{Texts, versions};
 use crate::workspace::Workspace;
@@ -14,6 +14,12 @@ use crate::workspace::Workspace;
 const SHORT_OID: usize = 7;
 /// The columns between tab stops when a line is shown.
 const TAB_STOP: usize = 4;
+
+/// Whether `source` is a pattern that matches no file and was never
+/// attested. No review of it can be recorded until it is corrected.
+pub(super) fn is_unmatched(source: &SourceDiff) -> bool {
+	source.entries.is_empty() && source.reviewed.is_none()
+}
 
 /// One row of a file's changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
