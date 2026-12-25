@@ -149,7 +149,7 @@ fn not_moved(
 		format!(
 			"the old file still exists; move it to the new path first, then add \
 			 that path with `{}`",
-			workspace.git_command(&["add", "-N"], &[new]),
+			workspace.git_intend_to_add(new),
 		)
 	})
 }

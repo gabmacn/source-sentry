@@ -286,17 +286,29 @@ impl Workspace {
 	/// patterns, so a path that it could read as one takes
 	/// `--literal-pathspecs`.
 	pub(crate) fn git_add(&self, paths: &[&RepoPath]) -> String {
+		self.git_add_with(&[], paths)
+	}
+
+	/// The command that marks just `path` intent-to-add, spelled as
+	/// [`Self::git_add`] spells its paths.
+	pub(crate) fn git_intend_to_add(&self, path: &RepoPath) -> String {
+		self.git_add_with(&["-N"], &[path])
+	}
+
+	/// A `git add` with `options` that names just `paths`.
+	fn git_add_with(&self, options: &[&str], paths: &[&RepoPath]) -> String {
 		let pattern = paths.iter().any(|path| {
 			let shown = self.display_path(path);
 			// A leading `:` begins pathspec magic, such as `:/` or `:(glob)`.
 			shown.starts_with(':') || shown.contains(['*', '?', '[', '\\'])
 		});
 
-		if pattern {
-			self.git_command(&["--literal-pathspecs", "add"], paths)
+		let command: &[&str] = if pattern {
+			&["--literal-pathspecs", "add"]
 		} else {
-			self.git_command(&["add"], paths)
-		}
+			&["add"]
+		};
+		self.git_command(&[command, options].concat(), paths)
 	}
 
 	/// The command that stages the normalized bytes of just `path`.

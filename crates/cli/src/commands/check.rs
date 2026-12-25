@@ -465,10 +465,7 @@ fn summary(evaluation: &Evaluation, threshold: Threshold) -> String {
 
 /// Gives the diagnostics that git resolves its recovery commands, relative
 /// to the effective directory and with `-C` as given.
-fn add_git_hints(
-	workspace: &Workspace,
-	evaluation: &mut Evaluation,
-) {
+fn add_git_hints(workspace: &Workspace, evaluation: &mut Evaluation) {
 	for diagnostic in &mut evaluation.diagnostics {
 		if matches!(
 			diagnostic.kind,
