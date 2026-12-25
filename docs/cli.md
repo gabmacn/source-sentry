@@ -1179,8 +1179,10 @@ source-sentry migrate [--dry-run] [--yes]
   describes a whole component; give it at least one day of grace, or a
   change landing on a review day is due that same day. Both are policy:
   add them on purpose, never to silence a warning.
-- **`--from` and `--to`** move declarations with their reviews and
-  every tombstone of each moved key. A move between lockfiles must include
+- **`--from` and `--to`** move declarations with their reviews and, to
+  another lockfile, every tombstone of each moved key. An on-file declaration
+  cannot hold tombstones: those of a document that moves on-file stay in
+  their lockfile, and join its entry when it moves to a lockfile again. A move between lockfiles must include
   every entry whose nearest lockfile changes, and a lockfile left empty is
   deleted. Only a document read as `md-utf8` moves on-file, and never a record
   or a source of another document. The plan shows any settings that change

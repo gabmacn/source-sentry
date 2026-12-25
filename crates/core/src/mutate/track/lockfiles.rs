@@ -164,8 +164,8 @@ pub(in crate::mutate) fn prepare_lockfile<S: Snapshot>(
 	Ok(true)
 }
 
-/// Moves every tombstone list below `below` from the lockfile of `from` to the
-/// lockfile of `to`, recording each in `carried`. A tombstone that this
+/// Moves every tombstone list at or below `below` from the lockfile of `from`
+/// to the lockfile of `to`, recording each in `carried`. A tombstone that this
 /// change has moved already is skipped.
 ///
 /// # Errors
@@ -173,7 +173,7 @@ pub(in crate::mutate) fn prepare_lockfile<S: Snapshot>(
 /// Fails with [`MutateError::TombstoneConflict`] when the lockfile of `to`
 /// already holds a tombstone for the same document, and as [`Edits::local`]
 /// does.
-fn carry_tombstones<S: Snapshot>(
+pub(in crate::mutate) fn carry_tombstones<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	edits: &mut Edits,
 	from: &RepoPath,

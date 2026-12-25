@@ -6,6 +6,7 @@ use super::{
 };
 use crate::adapters::lockfile::LocalLockfile;
 use crate::claims::{DiagnosticKind, Mode};
+use crate::config::ConfigSet;
 use crate::evaluate::settings::SettingOrigin;
 use crate::model::DocumentId;
 use crate::mutate::{
@@ -448,6 +449,84 @@ fn an_entry_outside_its_authority_moves_to_the_nearest_lockfile() {
 	assert_eq!(planned.plan.deletes.len(), 1);
 	assert_eq!(planned.plan.deletes[0].path, path("source-sentry.lock"));
 	tree.apply(&planned.plan).assert_clean();
+}
+
+/// The tombstones of a document tracked on-file join its entry when it moves
+/// to a lockfile, wherever they were left, also in the lockfile of an outer
+/// project. A move to on-file leaves them in the lockfile that holds them,
+/// since the declaration cannot.
+#[test]
+fn tombstones_follow_an_on_file_document_into_a_lockfile() {
+	let tombstone =
+		format!(r#"{{"retired": {REVIEW}, "seal": {}}}"#, seal_of("old\n"));
+	let left = lockfile(&[], &[("app/docs/a.md", &tombstone)]);
+	let declared = markdown("  sources: []\n");
+	let document = local("app/docs/a.md");
+	let move_to = |tree: &Tree, from: Placement, to: Target| {
+		track_from(
+			&tree.snapshot,
+			&tree.configs,
+			&tree.inventory,
+			&request(std::slice::from_ref(&document), from, to),
+		)
+	};
+
+	for outer_project in [false, true] {
+		let mut files = vec![
+			(REPOSITORY, BASE),
+			("app/docs/a.md", declared.as_str()),
+			("app/docs/b.md", "# B\n"),
+			("source-sentry.lock", &left),
+		];
+		let nested = lockfile(&[("docs/b.md", "{}")], &[]);
+		files.push(("app/source-sentry.lock", &nested));
+		if outer_project {
+			files.push(("app/.source-sentry/source-sentry.yaml", BASE));
+		}
+		let mut tree = Tree::new(&files);
+		if outer_project {
+			tree.configs =
+				ConfigSet::load_project(&tree.snapshot, &path("app")).unwrap();
+			tree.inventory = tree.project("app");
+		}
+		assert!(tree.inventory.has_errors(), "{outer_project}");
+
+		let planned = move_to(&tree, Placement::OnFile, nearest()).unwrap();
+
+		assert_eq!(
+			planned.summary.carried,
+			[CarriedTombstone {
+				document: document.clone(),
+				from: path("source-sentry.lock"),
+				to: path("app/source-sentry.lock"),
+			}]
+		);
+		let after = tree.apply(&planned.plan);
+		after.assert_clean();
+		let inventory = after.project(if outer_project { "app" } else { "" });
+		assert!(!inventory.has_errors(), "{:#?}", inventory.diagnostics);
+		assert_eq!(inventory.tombstones.len(), 1);
+		assert_eq!(
+			inventory.tombstones[0].lockfile,
+			path("app/source-sentry.lock")
+		);
+	}
+
+	let entry =
+		lockfile(&[("app/docs/a.md", "{}")], &[("app/docs/a.md", &tombstone)]);
+	let tree = Tree::new(&[
+		(REPOSITORY, BASE),
+		("app/docs/a.md", "---\ntitle: 'A'\n---\n# A\n"),
+		("source-sentry.lock", &entry),
+	]);
+	let planned = move_to(&tree, lockfile_in(""), Target::OnFile).unwrap();
+	assert_eq!(planned.summary.carried, []);
+	let after = tree.apply(&planned.plan);
+	after.assert_clean();
+	assert_eq!(
+		after.inventory.tombstones[0].lockfile,
+		path("source-sentry.lock")
+	);
 }
 
 /// A transfer between owners previews the defaults that change,

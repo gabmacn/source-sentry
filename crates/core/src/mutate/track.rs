@@ -8,7 +8,8 @@ mod lockfiles;
 mod register;
 
 pub(super) use lockfiles::{
-	lockfile_directory, prepare_lockfile, readable_nearest_lockfile,
+	carry_tombstones, lockfile_directory, prepare_lockfile,
+	readable_nearest_lockfile,
 };
 pub(super) use register::{confirm, on_file_allowed, rediscovered, register};
 

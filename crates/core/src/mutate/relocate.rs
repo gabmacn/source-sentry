@@ -10,8 +10,8 @@ use super::repo::{
 };
 use super::settings::SettingsPreview;
 use super::track::{
-	CarriedTombstone, Target, lockfile_directory, on_file_allowed,
-	prepare_lockfile, readable_nearest_lockfile, rediscovered,
+	CarriedTombstone, Target, carry_tombstones, lockfile_directory,
+	on_file_allowed, prepare_lockfile, readable_nearest_lockfile, rediscovered,
 };
 use super::verify::{validate_contexts, verify};
 use super::{MutateError, Planned};
@@ -39,8 +39,8 @@ pub struct TrackFromRequest {
 pub struct TrackFromSummary {
 	/// Each moved document, in the order requested.
 	pub moved: Vec<Moved>,
-	/// Tombstones that move too: each moved entry's own tombstone for the
-	/// same key, and those a new lockfile takes over.
+	/// Tombstones that move too: those of each document that moves to a
+	/// lockfile, and those a new lockfile takes over.
 	pub carried: Vec<CarriedTombstone>,
 }
 
@@ -84,8 +84,10 @@ const TOLERATED: &[DiagnosticKind] = &[
 ///
 /// Each declaration moves unchanged: its identity, attestations, reviews,
 /// `completed` and seal are preserved. The old location loses the entry and
-/// the new one gains it, in one plan. Between lockfiles, an entry's own
-/// tombstone for the same key moves with it. The summary previews how each
+/// the new one gains it, in one plan. The tombstones of a moved document
+/// join it in the lockfile that it moves to, also from on-file. An on-file
+/// declaration cannot hold tombstones, so those of a document that moves
+/// on-file stay in their lockfile. The summary previews how each
 /// document's effective defaults change, computed with
 /// [`EffectiveSettings`](crate::evaluate::settings::EffectiveSettings)
 /// before and after.
@@ -366,49 +368,36 @@ impl<S: Snapshot> Step<'_, '_, S> {
 		}
 	}
 
-	/// Moves every tombstone the old lockfile holds for the same key, if
-	/// any, along with the entry. An entry that moves on-file, or
-	/// from on-file, leaves tombstones where they are.
+	/// Moves every tombstone of the document, if any, to the lockfile that
+	/// the entry joins. For a local document, they can be in the lockfile
+	/// that the entry leaves or, as for one tracked on-file, in any other.
+	/// An entry that moves on-file leaves tombstones where they are.
 	fn carry_own_tombstones(
 		&mut self,
 		from: &Placed,
 		to: &Placed,
 	) -> Result<(), MutateError> {
-		let carried = CarriedTombstone {
-			document: from.document(),
-			from: from.location()?.file,
-			to: to.location()?.file,
-		};
-		let conflict = |carried: CarriedTombstone| MutateError::TombstoneConflict {
-			document: carried.document,
-			from: carried.from,
-			to: carried.to,
-		};
 		match (from, to) {
-			(
-				Placed::Lockfile(LockfileEntry::Local {
-					path,
-					directory: old,
-				}),
-				Placed::Lockfile(LockfileEntry::Local { directory: new, .. }),
-			) => {
-				let Some(mut tombstones) =
-					self.edits.local(self.repo, old)?.retired.remove(path)
-				else {
-					return Ok(());
-				};
-				let target = self.edits.local(self.repo, new)?;
-				if target.retired.contains_key(path) {
-					return Err(conflict(carried));
+			(_, Placed::Lockfile(LockfileEntry::Local { path, directory })) => {
+				let holders: BTreeSet<RepoPath> = self
+					.repo
+					.inventory
+					.tombstones
+					.iter()
+					.filter(|tombstone| tombstone.document == to.document())
+					.filter_map(|tombstone| tombstone.lockfile.parent())
+					.filter(|holder| holder != directory)
+					.collect();
+				for holder in &holders {
+					carry_tombstones(
+						self.repo,
+						self.edits,
+						holder,
+						directory,
+						path,
+						self.carried,
+					)?;
 				}
-				super::rename::sources::rebase_tombstone_renames(
-					&mut tombstones,
-					path,
-					&self.repo.inventory.projects,
-					old,
-					new,
-				)?;
-				target.retired.insert(path.clone(), tombstones);
 			}
 			(
 				Placed::Lockfile(LockfileEntry::Remote {
@@ -431,14 +420,23 @@ impl<S: Snapshot> Step<'_, '_, S> {
 					return Ok(());
 				};
 				let target = self.edits.remote(self.repo, new_project, new)?;
+				let carried = CarriedTombstone {
+					document: from.document(),
+					from: from.location()?.file,
+					to: to.location()?.file,
+				};
 				if target.retired.contains_key(identity) {
-					return Err(conflict(carried));
+					return Err(MutateError::TombstoneConflict {
+						document: carried.document,
+						from: carried.from,
+						to: carried.to,
+					});
 				}
 				target.retired.insert(identity.clone(), tombstones);
+				self.carried.push(carried);
 			}
-			_ => return Ok(()),
+			_ => {}
 		}
-		self.carried.push(carried);
 		Ok(())
 	}
 }
