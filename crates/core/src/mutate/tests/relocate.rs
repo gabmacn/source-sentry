@@ -634,3 +634,53 @@ fn refusals() {
 		"{error:?}"
 	);
 }
+
+/// An unreadable lockfile may list the moved document, or other entries that
+/// a new nested lockfile would take over, so neither move is planned.
+#[test]
+fn an_unreadable_nearest_lockfile_refuses_a_move() {
+	let refused = |tree: &Tree, request: &TrackFromRequest, broken: &str| {
+		let error =
+			track_from(&tree.snapshot, &tree.configs, &tree.inventory, request)
+				.unwrap_err();
+		assert!(
+			matches!(
+				&error,
+				MutateError::InvalidLockfile { path: found, .. }
+					if *found == path(broken)
+			),
+			"{error:?}"
+		);
+	};
+	let broken = "{\n<<<<<<< HEAD\n";
+	let document = [local("docs/guide.md")];
+
+	let split = Tree::new(&[
+		(REPOSITORY, BASE),
+		("docs/guide.md", &markdown("  sources: []\n")),
+		("source-sentry.lock", broken),
+	]);
+	let to = Target::Lockfile {
+		directory: Some(path("docs")),
+	};
+	refused(
+		&split,
+		&request(&document, Placement::OnFile, to),
+		"source-sentry.lock",
+	);
+
+	let outer = Tree::new(&[
+		(REPOSITORY, BASE),
+		("docs/guide.md", "# Guide\n"),
+		(
+			"source-sentry.lock",
+			&lockfile(&[("docs/guide.md", "{}")], &[]),
+		),
+		("docs/source-sentry.lock", broken),
+	]);
+	refused(
+		&outer,
+		&request(&document, lockfile_in(""), Target::OnFile),
+		"docs/source-sentry.lock",
+	);
+}

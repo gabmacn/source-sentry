@@ -637,6 +637,42 @@ fn lockfile_directories_respect_authority() {
 	);
 }
 
+/// The nearest lockfile may already list the document, or other documents
+/// that a new nested lockfile would take over, so nothing below it is
+/// registered until it can be read. A lockfile elsewhere does not matter.
+#[test]
+fn an_unreadable_nearest_lockfile_refuses_every_local_target() {
+	let nested = Target::Lockfile {
+		directory: Some(path("docs")),
+	};
+	let attempt = |broken: &str, target: Target| {
+		let tree =
+			fixture(&[(broken, "{\n<<<<<<< HEAD\n"), ("other/b.md", "# B\n")]);
+		track(
+			&tree.snapshot,
+			&tree.configs,
+			&tree.inventory,
+			&request(local("docs/guide.md"), target, Vec::new()),
+		)
+	};
+
+	for target in [Target::OnFile, nested.clone(), nearest()] {
+		let error = attempt("source-sentry.lock", target.clone()).unwrap_err();
+		assert!(
+			matches!(
+				&error,
+				MutateError::InvalidLockfile { path: found, .. }
+					if *found == path("source-sentry.lock")
+			),
+			"{target:?}: {error:?}"
+		);
+	}
+
+	for target in [Target::OnFile, nested, nearest()] {
+		attempt("other/source-sentry.lock", target).unwrap();
+	}
+}
+
 #[test]
 fn other_refusals() {
 	let tree = fixture(&[("docs/spec.pdf", "%PDF-1.7\n")]);

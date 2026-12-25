@@ -79,6 +79,27 @@ pub(in crate::mutate) fn lockfile_directory<S: Snapshot>(
 	Ok(directory.clone())
 }
 
+/// The directory of the nearest existing lockfile whose authority covers
+/// `path`, after checking that the lockfile can be read. One that cannot be
+/// read may already list the documents below it, so none of them may be
+/// declared elsewhere until it is corrected.
+///
+/// # Errors
+///
+/// Fails as [`Edits::local`] does.
+pub(in crate::mutate) fn readable_nearest_lockfile<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	edits: &mut Edits,
+	path: &RepoPath,
+) -> Result<Option<RepoPath>, MutateError> {
+	let nearest = repo.nearest_lockfile(path);
+	if let Some(directory) = &nearest {
+		edits.local(repo, directory)?;
+	}
+
+	Ok(nearest)
+}
+
 /// Prepares the lockfile of `directory` to receive `document`, after
 /// [`lockfile_directory`] chose it, and returns whether the plan creates it.
 /// Authority moves between lockfiles in two cases:
@@ -112,7 +133,7 @@ pub(in crate::mutate) fn prepare_lockfile<S: Snapshot>(
 	if repo.tracked.contains(&path) {
 		return Ok(false);
 	}
-	let Some(parent) = repo.nearest_lockfile(&path) else {
+	let Some(parent) = readable_nearest_lockfile(repo, edits, &path)? else {
 		return Ok(true);
 	};
 	let parent_path = lockfile_path(&parent);

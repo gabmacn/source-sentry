@@ -7,7 +7,9 @@ mod extend;
 mod lockfiles;
 mod register;
 
-pub(super) use lockfiles::{lockfile_directory, prepare_lockfile};
+pub(super) use lockfiles::{
+	lockfile_directory, prepare_lockfile, readable_nearest_lockfile,
+};
 pub(super) use register::{confirm, on_file_allowed, rediscovered, register};
 
 use std::collections::BTreeSet;
@@ -210,6 +212,9 @@ pub struct CarriedTombstone {
 /// - a lockfile directory that does not contain the document, or with a
 ///   nearer lockfile in between, and a new lockfile that would
 ///   take authority over another lockfile's entries;
+/// - a local document whose nearest lockfile cannot be read
+///   ([`MutateError::InvalidLockfile`]), since it may already list the
+///   document, or entries that a new nested lockfile would take over;
 /// - a source path that does not resolve or is not tracked, a remote
 ///   document's source that is not `/`-rooted, a source that is
 ///   the document itself, a repeated source, and a new pattern that matches

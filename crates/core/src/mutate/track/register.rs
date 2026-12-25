@@ -11,7 +11,9 @@ use super::super::repo::{
 use super::super::select::declared;
 use super::declaration::declaration;
 use super::extend::{add, extend};
-use super::lockfiles::{lockfile_directory, prepare_lockfile};
+use super::lockfiles::{
+	lockfile_directory, prepare_lockfile, readable_nearest_lockfile,
+};
 use super::{
 	CarriedTombstone, PatternMatches, Pending, Registered, Target, TrackRequest,
 };
@@ -106,6 +108,7 @@ fn register_new<S: Snapshot>(
 		(DocumentId::Local(path), Target::OnFile) => {
 			unclaimed_local(repo, path)?;
 			on_file_allowed(repo, configs, path)?;
+			readable_nearest_lockfile(repo, edits, path)?;
 			(Placed::OnFile(path.clone()), false)
 		}
 		(DocumentId::Local(path), Target::Lockfile { directory }) => {

@@ -11,7 +11,7 @@ use super::repo::{
 use super::settings::SettingsPreview;
 use super::track::{
 	CarriedTombstone, Target, lockfile_directory, on_file_allowed,
-	prepare_lockfile, rediscovered,
+	prepare_lockfile, readable_nearest_lockfile, rediscovered,
 };
 use super::verify::{validate_contexts, verify};
 use super::{MutateError, Planned};
@@ -114,6 +114,9 @@ const TOLERATED: &[DiagnosticKind] = &[
 ///   nearer lockfile in between that the move does not empty
 ///   ([`MutateError::NearerLockfile`]); and a split or merge that would
 ///   leave entries behind ([`MutateError::StrandedEntries`]);
+/// - a local document whose nearest lockfile cannot be read
+///   ([`MutateError::InvalidLockfile`]), since it may already list the
+///   document, or entries that a new nested lockfile would take over;
 /// - a tombstone that would collide with another
 ///   ([`MutateError::TombstoneConflict`]);
 /// - a change that would introduce a configuration or integrity error.
@@ -327,6 +330,7 @@ impl<S: Snapshot> Step<'_, '_, S> {
 					return Err(MutateError::DocumentNotFound { path: path.clone() });
 				}
 				on_file_allowed(self.repo, configs, path)?;
+				readable_nearest_lockfile(self.repo, self.edits, path)?;
 				Ok((Placed::OnFile(path.clone()), false))
 			}
 			(DocumentId::Local(path), Target::Lockfile { directory }) => {
