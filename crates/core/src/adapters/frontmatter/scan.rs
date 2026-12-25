@@ -22,8 +22,13 @@
 //! also counts as never closed when the quote or bracket that would close
 //! it is followed by text YAML does not allow there, such as the rest of
 //! `owners: ["docs"]` after its first quote: such a line cannot continue
-//! the value. A double-quoted key is compared after its escapes are
-//! resolved, as YAML reads it.
+//! the value. A value that does close may still be such a mistake, when a
+//! later line only happens to end with the quote or bracket. Unless a YAML
+//! parse shows otherwise, a value that takes in the key along with lines that
+//! read as entries is therefore refused.
+//!
+//! A double-quoted key is compared after its escapes are resolved, as YAML
+//! reads it.
 //!
 //! The scan works on bytes, so other keys need not be valid UTF-8.
 
@@ -364,14 +369,16 @@ impl Enclosure {
 }
 
 /// Whether `rest`, the bytes after a closing quote or bracket, can follow it
-/// in YAML: nothing, a comment, or the `:` that makes the value a key.
-/// Inside a flow collection, `,` and the collection's end may follow too.
+/// in YAML: nothing or a comment. Inside a flow collection, `,`, the
+/// collection's end and the `:` that makes the value a key may follow too. In
+/// block context a key never spans lines, so a `:` there cannot follow the
+/// end of a value opened on an earlier line.
 fn closes_cleanly(rest: &[u8], enclosure: Enclosure) -> bool {
 	let trimmed = rest.trim_ascii_start();
 	match trimmed.first() {
-		None | Some(b':') => true,
+		None => true,
 		Some(b'#') => trimmed.len() < rest.len(),
-		Some(b',' | b']' | b'}') => enclosure == Enclosure::Flow,
+		Some(b':' | b',' | b']' | b'}') => enclosure == Enclosure::Flow,
 		Some(_) => false,
 	}
 }
@@ -575,7 +582,17 @@ fn first_value<'a>(
 /// mistake: it marks nothing, and the scan reads on from the line after the
 /// one that opened it, as written, so that a typo in another key never
 /// hides the declaration.
-fn mark_continuations(bytes: &[u8], body: &mut [(Line, Kind)]) {
+///
+/// # Errors
+///
+/// Fails without a [`Yaml`] parse when a value that closes may be such a
+/// mistake too, with the declaration inside it, as [`key_among_entries`]
+/// tells.
+fn mark_continuations(
+	bytes: &[u8],
+	body: &mut [(Line, Kind)],
+	yaml: Yaml,
+) -> Result<(), FrontmatterError> {
 	let mut index = 0;
 	while index < body.len() {
 		let (line, kind) = body[index];
@@ -604,19 +621,51 @@ fn mark_continuations(bytes: &[u8], body: &mut [(Line, Kind)]) {
 			end += 1;
 		}
 		if open.is_some_and(|open| !open.is_open()) {
+			if yaml == Yaml::Unavailable
+				&& let Some(key) = key_among_entries(bytes, &body[next..end])
+			{
+				return Err(FrontmatterError::InsideValue {
+					line: line_number(next + key),
+					opened: line_number(next - 1),
+					closed: line_number(end - 1),
+				});
+			}
+
 			for (_, kind) in &mut body[next..end] {
 				*kind = Kind::Indented;
 			}
 			index = end;
 		}
 	}
+	Ok(())
+}
+
+/// The index in `continuation`, the lines that continue a value, of a
+/// `source-sentry` key that may be the declaration: one that ends the value,
+/// or that is followed by a line which reads as an entry or a comment at any
+/// indentation. A key followed only by other text, or by closing brackets, is
+/// part of the value.
+fn key_among_entries(
+	bytes: &[u8],
+	continuation: &[(Line, Kind)],
+) -> Option<usize> {
+	let key = continuation
+		.iter()
+		.position(|(_, kind)| *kind == Kind::Key(true))?;
+	let after = &continuation[key + 1..];
+	let reads_as_entry = |(line, _): &(Line, Kind)| {
+		let content = line.content(bytes).trim_ascii_start();
+		!matches!(classify(content), Kind::Blank | Kind::Other)
+	};
+
+	(after.is_empty() || after.iter().any(reads_as_entry)).then_some(key)
 }
 
 /// What a YAML parse of the whole frontmatter found, which the scan follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Yaml {
 	/// No parse: the scan decides alone, and refuses any line that names the
-	/// key in a form it cannot locate.
+	/// key in a form it cannot locate, or inside a value that may be a mistake.
 	Unavailable,
 	/// The frontmatter is a mapping without the key: lines that look like it
 	/// belong to other values.
@@ -638,8 +687,9 @@ fn line_number(index: usize) -> usize {
 ///
 /// Fails when the key appears twice, or when a line mentions
 /// `source-sentry` in a form this scan cannot locate, such as a flow mapping
-/// or an explicit `? source-sentry` key. Failing is safer than reading such
-/// a document as undeclared.
+/// or an explicit `? source-sentry` key, or inside a value that an unclosed
+/// quote or bracket may have opened by mistake. Failing is safer than reading
+/// such a document as undeclared.
 ///
 /// With a [`Yaml`] parse, the scan takes the key's line from it: a line that
 /// only looks like the key, inside a quoted or flow value, is ignored, and a
@@ -671,7 +721,7 @@ pub(super) fn locate(
 	let Some(close) = close else {
 		return Ok(no_frontmatter(bytes, start, Some(open)));
 	};
-	mark_continuations(bytes, &mut body);
+	mark_continuations(bytes, &mut body, yaml)?;
 	locate_block(bytes, &body, close.start, eol, yaml)
 }
 

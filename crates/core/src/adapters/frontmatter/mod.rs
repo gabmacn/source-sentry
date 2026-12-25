@@ -11,7 +11,8 @@
 //! locate there, or the document is refused rather than misread. A line that
 //! only looks like the key, inside another value, is then ignored. Without
 //! that parse, the scan alone decides, and refuses any line that names the
-//! key in a form it cannot locate. A write must leave such frontmatter
+//! key in a form it cannot locate, or that may be the declaration taken in
+//! by an unclosed value above it. A write must leave such frontmatter
 //! parseable, with every other key's value unchanged once aliases are
 //! resolved; otherwise it is refused. When the whole frontmatter does not
 //! parse, a write that changes or removes a declaration defining an anchor
@@ -77,6 +78,24 @@ pub enum FrontmatterError {
 	Ambiguous {
 		/// The line the scan took for the key, if any.
 		line: Option<usize>,
+	},
+	/// The frontmatter is not valid YAML, and a quoted or flow value that
+	/// spans lines takes in the `source-sentry` key along with lines that read
+	/// as entries. An unclosed quote or bracket that a later line happens to
+	/// close looks like this, so the key may be the declaration.
+	#[error(
+		"the value that starts on line {opened} and ends on line {closed} takes \
+		 in `source-sentry` on line {line}, so Source Sentry cannot tell whether \
+		 that is the declaration; if line {opened} lacks a closing quote or \
+		 bracket, add it, and otherwise indent the lines of the value"
+	)]
+	InsideValue {
+		/// The key's line.
+		line: usize,
+		/// The line that opens the value.
+		opened: usize,
+		/// The line that closes the value.
+		closed: usize,
 	},
 	/// Writing the declaration would make the frontmatter stop parsing as
 	/// YAML, or change another key's value, for example because another key

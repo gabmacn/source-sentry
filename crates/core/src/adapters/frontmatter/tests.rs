@@ -619,6 +619,132 @@ fn a_quote_in_the_declaration_does_not_close_an_earlier_unclosed_value() {
 	}
 }
 
+/// Only a key can precede a `:`, and a key never spans lines in block
+/// context, so the first quote of `':/a.rs'` closes no value above it.
+#[test]
+fn a_quote_before_a_colon_does_not_close_an_earlier_unclosed_value() {
+	let declaration = Declaration {
+		sources: vec![path_source(":/a.rs")],
+		..Declaration::default()
+	};
+	for before in [
+		"title: 'Draft\n",
+		"title:\n  'Draft\n",
+		"title: \"Draft\n",
+		"tags: [a, 'b\n",
+		"meta: {a: 'b\n",
+		"tags: [a, b\n",
+		"meta: {a: b\n",
+	] {
+		let written =
+			write_str(&format!("---\n{before}---\n# Guide\n"), Some(&declaration))
+				.unwrap();
+		assert_eq!(
+			written,
+			format!(
+				"---\n{before}source-sentry:\n  sources:\n    \
+				 - path: ':/a.rs'\n---\n# Guide\n"
+			)
+		);
+		assert_eq!(
+			read_str(&written),
+			Ok(Some(declaration.clone())),
+			"{written:?}"
+		);
+	}
+
+	let double = "---\ntitle: \"Draft\nsource-sentry:\n  sources:\n    - path: \
+	              \":/a.rs\"\n---\n";
+	assert_eq!(
+		read_str(double).unwrap().unwrap().sources,
+		[path_source(":/a.rs")]
+	);
+}
+
+/// A quote or bracket left open by mistake can be closed by a later line that
+/// only happens to end with one. The lines in between also read as entries,
+/// so nothing shows whether the key among them is the declaration.
+#[test]
+fn a_declaration_taken_in_by_an_unclosed_value_is_refused() {
+	let declaration = "source-sentry:\n  sources:\n    - path: /a.rs\n";
+	for (before, after) in [
+		("title: 'Draft\n", "note: written by the authors'\n"),
+		("title: 'Draft\n", "note: >\n  written by the authors'\n"),
+		("title: 'Draft\n", "# written by the authors'\n"),
+		("title: \"Draft\n", "height: 5\"\n"),
+		("tags: [a, b\n", "note: c]\n"),
+		("tags: [a, b\n", "other: [c, d]]\n"),
+		("tags: [a, b\n", "]\n"),
+		("meta: {a: 1\n", "note: c}\n"),
+		("meta: {a: 1\n", "other: {b: 2}}\n"),
+		("meta: {a: 1\n", "}\n"),
+	] {
+		let text = format!("---\n{before}{declaration}{after}---\n# Guide\n");
+		let closed = 5 + after.lines().count();
+		let refused = FrontmatterError::InsideValue {
+			line: 3,
+			opened: 2,
+			closed,
+		};
+		assert_eq!(read_str(&text), Err(refused.clone()), "{text:?}");
+		assert_eq!(
+			write_str(&text, Some(&owned_by(&["docs"]))),
+			Err(refused.clone()),
+			"{text:?}"
+		);
+		assert_eq!(write_str(&text, None), Err(refused), "{text:?}");
+	}
+
+	// The key's own line can close the value, and the value can start below
+	// its own key.
+	assert_eq!(
+		read_str("---\ntags:\n  [a, b\nsource-sentry: {owners: [docs]}]\n---\n"),
+		Err(FrontmatterError::InsideValue {
+			line: 4,
+			opened: 3,
+			closed: 4,
+		})
+	);
+
+	// A second key further down does not settle which one is meant.
+	let twice = format!(
+		"---\ntitle: 'Draft\n{declaration}note: x'\nsource-sentry: {{}}\n---\n"
+	);
+	assert_eq!(
+		read_str(&twice),
+		Err(FrontmatterError::InsideValue {
+			line: 3,
+			opened: 2,
+			closed: 6,
+		})
+	);
+}
+
+/// In frontmatter that parses as YAML, the text of a multi-line value is
+/// never the declaration, whatever it looks like.
+#[test]
+fn text_like_a_declaration_in_a_valid_multiline_value_is_ignored() {
+	for value in [
+		"title: 'Draft\n  source-sentry:\n    owners: [x]\n  note: end'\n",
+		"title: \"Draft\n  source-sentry:\n    owners: [x]\n  note: end\"\n",
+		"title: |\n  source-sentry:\n    owners: [x]\n  note: 'end\n",
+		"title: >\n  'Draft\n  source-sentry:\n    owners: [x]\n",
+		"meta: {\nsource-sentry: {owners: [x]},\nnote: end\n}\n",
+		"meta: [\nsource-sentry: {owners: [x]},\nnote: end]\n",
+	] {
+		let undeclared = format!("---\n{value}---\n# Guide\n");
+		assert!(super::whole::parse(undeclared.as_bytes()).is_some());
+		assert_eq!(read_str(&undeclared), Ok(None), "{undeclared:?}");
+
+		let declared = write_str(&undeclared, Some(&owned_by(&["docs"]))).unwrap();
+		assert_eq!(
+			read_str(&declared),
+			Ok(Some(owned_by(&["docs"]))),
+			"{declared:?}"
+		);
+	}
+}
+
 #[test]
 fn an_empty_key_is_an_error() {
 	for text in [

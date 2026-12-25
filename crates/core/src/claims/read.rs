@@ -378,6 +378,7 @@ fn invalid_declaration(
 	let (position, field) = match error {
 		FrontmatterError::DuplicateKey { second: at, .. }
 		| FrontmatterError::Unlocatable { line: at }
+		| FrontmatterError::InsideValue { line: at, .. }
 		| FrontmatterError::CannotInsert { line: at, .. }
 		| FrontmatterError::NotUtf8 { line: at }
 		| FrontmatterError::NoValue { line: at }
