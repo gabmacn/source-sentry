@@ -552,6 +552,99 @@ fn errors_that_may_hide_documents_exit_3_after_answering() {
 	assert_eq!(documents(&json).len(), 2);
 }
 
+/// An invalid start date keeps a whole lockfile, or an on-file declaration,
+/// from being read. `impact` lists that error and exits 3, and `explain`
+/// names it when it finds no citation.
+#[test]
+fn an_invalid_start_date_that_hides_a_declaration_is_reported() {
+	let lockfile = r#"{
+  "documents": {
+    "docs/guide.md": {
+      "schedule": {
+        "cadence": { "dtstart": "2026-02-30", "rrule": "FREQ=MONTHLY" }
+      },
+      "sources": [{ "path": "/src/hidden.rs" }]
+    }
+  },
+  "retired": {},
+  "schema": 1
+}"#;
+	let on_file = "---\nsource-sentry:\n  schedule:\n    cadence:\n      \
+		 dtstart: \"2026-02-30\"\n      rrule: FREQ=MONTHLY\n  sources:\n    \
+		 - path: /src/hidden.rs\n---\n# Guide\n";
+	for (file, content) in
+		[("source-sentry.lock", lockfile), ("docs/guide.md", on_file)]
+	{
+		let repo = TestRepo::init();
+		repo.write(file, content);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let run = repo.run(&["impact", "src/hidden.rs"]);
+		run.expect_code(3);
+		assert!(run.stdout.contains("invalid-schedule"), "{}", run.stdout);
+		assert!(run.stdout.contains(file), "{}", run.stdout);
+		assert!(
+			run.stdout.contains("These errors may hide documents"),
+			"{}",
+			run.stdout
+		);
+
+		let explained = repo.run(&["explain", "src/hidden.rs", "--at", AT]);
+		explained.expect_code(2);
+		assert!(
+			explained.stderr.contains("invalid-schedule"),
+			"{}",
+			explained.stderr
+		);
+	}
+}
+
+/// A schedule that is rejected after its declaration was read hides
+/// nothing: `check` reports it, and `impact` answers in full.
+#[test]
+fn an_invalid_schedule_of_a_readable_declaration_hides_nothing() {
+	let lockfile = r#"{
+  "documents": {
+    "docs/guide.md": {
+      "schedule": {
+        "cadence": {
+          "dtstart": "2026-01-02",
+          "rrule": "FREQ=MONTHLY;BYMONTHDAY=1"
+        }
+      },
+      "sources": [{ "path": "/src/a.rs" }]
+    }
+  },
+  "retired": {},
+  "schema": 1
+}"#;
+	let on_file = "---\nsource-sentry:\n  schedule:\n    cadence:\n      \
+		 dtstart: \"2026-01-02\"\n      rrule: FREQ=MONTHLY;BYMONTHDAY=1\n  \
+		 sources:\n    - path: /src/a.rs\n---\n# Guide\n";
+	for (file, content) in
+		[("source-sentry.lock", lockfile), ("docs/guide.md", on_file)]
+	{
+		let repo = TestRepo::init();
+		repo.write(file, content);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let checked = repo.run(&["check", "--at", AT]);
+		checked.expect_code(3);
+		assert!(
+			checked.stdout.contains("invalid-schedule"),
+			"{}",
+			checked.stdout
+		);
+
+		let json = repo
+			.run(&["impact", "src/a.rs", "--format", "json"])
+			.expect_code(0)
+			.json();
+		assert_eq!(documents(&json), [entry(".", "docs/guide.md", 1)]);
+		assert_eq!(json["diagnostics"].as_array().map(Vec::len), Some(0));
+	}
+}
+
 /// `explain` on a source file lists the documents citing it directly,
 /// searched from where it runs; on a document, a "Cited by" section.
 #[test]

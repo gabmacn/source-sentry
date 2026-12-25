@@ -347,7 +347,7 @@ impl Search {
 				inventory
 					.diagnostics
 					.iter()
-					.filter(|diagnostic| hides(diagnostic.kind))
+					.filter(|diagnostic| hides(&inventory, diagnostic))
 					.cloned(),
 			);
 			search.loaded.push((configs, inventory));
@@ -435,17 +435,26 @@ impl Search {
 	}
 }
 
-/// Whether a diagnostic of `kind` may hide a document or one of its
-/// sources from the search. Every other error leaves the declarations
+/// Whether `diagnostic`, one of `inventory`'s, may hide a document or one of
+/// its sources from the search. Every other error leaves the declarations
 /// readable: a deleted source, in particular, still matches.
-fn hides(kind: DiagnosticKind) -> bool {
-	matches!(
-		kind,
+///
+/// An invalid schedule hides a declaration only when it kept its file from
+/// being read, as an invalid start date does. The inventory then has no
+/// claim declared in that file; a schedule rejected after reading always
+/// belongs to one.
+fn hides(inventory: &Inventory, diagnostic: &Diagnostic) -> bool {
+	match diagnostic.kind {
 		DiagnosticKind::InvalidLockfile
-			| DiagnosticKind::InvalidDeclaration
-			| DiagnosticKind::InvalidSourcePath
-			| DiagnosticKind::InvalidPattern
-	)
+		| DiagnosticKind::InvalidDeclaration
+		| DiagnosticKind::InvalidSourcePath
+		| DiagnosticKind::InvalidPattern => true,
+		DiagnosticKind::InvalidSchedule => !inventory
+			.claims
+			.iter()
+			.any(|claim| claim.declared_in == diagnostic.location.file),
+		_ => false,
+	}
 }
 
 /// The human answer: one list of documents, the inputs that nothing cites,
