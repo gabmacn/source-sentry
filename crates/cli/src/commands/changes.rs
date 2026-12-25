@@ -7,7 +7,7 @@ use source_sentry_core::config::ConfigSet;
 use source_sentry_core::evaluate::changes::{
 	Change, Difference, Kind, Policy, Subject, Value,
 };
-use source_sentry_core::model::{RepoPath, directory};
+use source_sentry_core::model::{RepoPath, directory, project_pattern};
 use source_sentry_core::ports::Snapshot;
 use source_sentry_core::report::{ChangesReport, to_project_json};
 
@@ -237,11 +237,6 @@ fn render_field(
 
 /// A source pattern rooted at the project, or at the repository if external.
 fn source_pattern(project: &RepoPath, pattern: &str) -> String {
-	if project.is_root() {
-		return pattern.to_owned();
-	}
-	match pattern.strip_prefix(&format!("/{}", project.as_str())) {
-		Some(rest) if rest.starts_with('/') => rest.to_owned(),
-		_ => format!(":{pattern}"),
-	}
+	project_pattern(project, pattern)
+		.map_or_else(|| format!(":{pattern}"), str::to_owned)
 }

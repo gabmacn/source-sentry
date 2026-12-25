@@ -30,7 +30,10 @@ use super::{
 	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
 };
 use crate::config::project_of;
-use crate::model::{RemoteIdentity, RepoPath, directory, rebase_path};
+use crate::model::{
+	RemoteIdentity, RepoPath, directory, literal_glob, project_pattern,
+	rebase_path,
+};
 
 /// Serializes a report with project-relative paths and explicit project identities.
 /// Source declarations retain their written spellings; external paths use `../`.
@@ -128,19 +131,33 @@ fn scope(value: &mut String, project: &RepoPath) {
 
 /// Re-expresses a pattern resolved against the repository root, written
 /// with a leading `/`, from the project root with a leading `/`, or, when it
-/// leaves the project, with the parents that [`relative`] gives it, as the
-/// paths beside it are. A pattern without a leading `/` is kept.
+/// leaves the project, with the parents that [`relative`] gives the paths
+/// beside it. Only the directories that it shares with the project are
+/// removed: a pattern is not a path, and a `..` in one of its brace
+/// alternatives belongs to that alternative. A pattern without a leading `/`
+/// is kept.
 fn pattern(value: &mut String, project: &RepoPath) {
-	let Some(rest) = value.strip_prefix('/') else {
+	if let Some(local) = project_pattern(project, value) {
+		*value = local.to_owned();
+		return;
+	}
+	let Some(mut rest) = value.strip_prefix('/') else {
 		return;
 	};
-	let mut rebased = rest.to_owned();
-	relative(&mut rebased, project);
-	*value = if rebased == ".." || rebased.starts_with("../") {
-		rebased
-	} else {
-		format!("/{rebased}")
-	};
+
+	let mut parents = project.components().count();
+	for name in project.components() {
+		let Some(below) = rest
+			.strip_prefix(&literal_glob(name))
+			.and_then(|below| below.strip_prefix('/'))
+		else {
+			break;
+		};
+		rest = below;
+		parents -= 1;
+	}
+
+	*value = format!("{}{rest}", "../".repeat(parents));
 }
 
 /// Re-expresses the path of an expectation, written `path@state`.

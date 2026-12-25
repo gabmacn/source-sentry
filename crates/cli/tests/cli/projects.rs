@@ -1673,3 +1673,65 @@ fn a_nested_projects_source_cannot_move_on_file() {
 	assert_eq!(repo.read("source-sentry.lock"), before);
 	assert_eq!(repo.read("guide.md"), "# Root guide\n");
 }
+
+/// A project whose directory name holds glob characters treats its own
+/// patterns as any other project does: `changes` names them from its root,
+/// and their rooted spelling selects them.
+#[test]
+fn a_project_with_a_glob_name_knows_its_own_patterns() {
+	let repo = TestRepo::init();
+	let guide = "pkg[1]/docs/guide.md";
+	let declaring = |pattern: &str| {
+		format!("---\nsource-sentry:\n  sources:\n    - pattern: {pattern}\n---\n")
+	};
+	repo.write("pkg[1]/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("pkg[1]/src/b.rs", "fn b() {}\n");
+	repo.write(guide, &declaring("../src/*.rs"));
+	repo.commit_at(AT);
+
+	repo
+		.run_in(
+			"pkg[1]",
+			&["diff", "docs/guide.md", "--source", "/src/*.rs"],
+		)
+		.expect_code(0);
+
+	repo.write(guide, &declaring("../src/**/*.rs"));
+	let args = ["changes", "--base", "HEAD"];
+	let text = repo.run_in("pkg[1]", &args).expect_code(0).stdout.clone();
+	assert!(text.contains("- pattern  /src/*.rs"), "{text}");
+	assert!(text.contains("+ pattern  /src/**/*.rs"), "{text}");
+	let json = repo
+		.run_in("pkg[1]", &[&args[..], &["--format", "json"]].concat())
+		.expect_code(0)
+		.json();
+	assert_eq!(
+		json["changes"][0]["fields"]["patterns"],
+		serde_json::json!({"before": ["/src/*.rs"], "after": ["/src/**/*.rs"]})
+	);
+}
+
+/// A move into a project whose directory name holds glob characters roots
+/// the patterns below it at the project. A pattern whose class only looks
+/// like that name keeps matching the files it matched.
+#[test]
+fn a_move_into_a_project_with_a_glob_name_keeps_what_patterns_match() {
+	let repo = TestRepo::init();
+	repo.write("pkg[1]/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("pkg[1]/src/b.rs", "fn b() {}\n");
+	repo.write("pkg1/lib/c.rs", "fn c() {}\n");
+	repo.write(
+		"moved.md",
+		"---\nsource-sentry:\n  sources:\n    - pattern: /pkg[[]1[]]/src/*.rs\n    - pattern: /pkg[1]/lib/*.rs\n---\n",
+	);
+	repo.commit_at(AT);
+	repo.git(&["mv", "moved.md", "pkg[1]/moved.md"]);
+
+	repo
+		.run(&["rename", "moved.md", "pkg[1]/moved.md", "--yes"])
+		.expect_code(0);
+
+	let text = repo.read("pkg[1]/moved.md");
+	assert!(text.contains("pattern: '/src/*.rs'"), "{text}");
+	assert!(text.contains("pattern: ':/pkg[1]/lib/*.rs'"), "{text}");
+}

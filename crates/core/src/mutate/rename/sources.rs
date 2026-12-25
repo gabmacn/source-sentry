@@ -7,7 +7,7 @@ use crate::claims::sources::errors_at;
 use crate::model::SourceGlob;
 use crate::model::{
 	Declaration, DocumentId, RebaseError, RepoPath, Retired, SourceDecl,
-	rebase_path, rebase_pattern,
+	project_pattern, rebase_path, rebase_pattern,
 };
 use crate::mutate::MutateError;
 use crate::mutate::verify::Renamed;
@@ -349,26 +349,23 @@ fn rebase_spelling(
 		return Ok(declared.to_owned());
 	}
 	if declared.starts_with('/') {
-		let rooted = if pattern {
-			SourceGlob::compile_project(old_project, None, declared)
+		if pattern {
+			let rooted = SourceGlob::compile_project(old_project, None, declared)
 				.and_then(|glob| glob.reexpress_rooted())
-				.map_err(|error| RebaseError::Glob(error.to_string()))?
-		} else {
-			format!(
-				"/{}",
-				crate::model::resolve_project_source(old_project, None, declared)?
-			)
-		};
-		let target = &rooted[1..];
-		let relative = if new_project.is_root() {
-			Some(target)
-		} else {
-			target
-				.strip_prefix(new_project.as_str())
-				.and_then(|rest| rest.strip_prefix('/'))
-		};
+				.map_err(|error| RebaseError::Glob(error.to_string()))?;
+			return Ok(
+				project_pattern(new_project, &rooted)
+					.map_or_else(|| format!(":{rooted}"), str::to_owned),
+			);
+		}
+
+		let target =
+			crate::model::resolve_project_source(old_project, None, declared)?;
+		let relative = target
+			.strip_prefix(new_project)
+			.filter(|relative| !relative.is_empty());
 		return Ok(relative.map_or_else(
-			|| format!(":{rooted}"),
+			|| format!(":/{target}"),
 			|relative| format!("/{relative}"),
 		));
 	}

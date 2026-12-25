@@ -5,7 +5,7 @@ use std::path::Path;
 use source_sentry_core::claims::{Claim, Inventory};
 use source_sentry_core::model::{
 	DocumentId, PatternProblem, RebaseError, RepoPath, SourceDecl, SourceGlob,
-	rebase_path, rebase_pattern, resolve_project_source,
+	project_pattern, rebase_path, rebase_pattern, resolve_project_source,
 };
 use source_sentry_core::mutate::{
 	Expectation, MutateError, Selection, SourceSpec,
@@ -368,12 +368,6 @@ fn rooted_spellings(
 		return Vec::new();
 	};
 	let rooted = glob.rooted();
-	let local = if project.is_root() {
-		Some(rooted.clone())
-	} else {
-		rooted
-			.strip_prefix(&format!("/{}/", project.as_str()))
-			.map(|relative| format!("/{relative}"))
-	};
+	let local = project_pattern(project, &rooted).map(str::to_owned);
 	local.into_iter().chain([format!(":{rooted}")]).collect()
 }

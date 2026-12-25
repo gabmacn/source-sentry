@@ -151,27 +151,59 @@ impl<'a> Component<'a> {
 		}
 	}
 
-	/// The component as glob text: a base directory has each character of
-	/// glob syntax wrapped in a class, such as `[*]`, so it matches only
-	/// itself.
+	/// The component as glob text: a base directory matches only itself.
 	fn glob(self) -> String {
 		match self {
-			Self::Base(name) => {
-				let mut escaped = String::with_capacity(name.len());
-				for character in name.chars() {
-					if GLOB_SYNTAX.contains(&character) {
-						escaped.push('[');
-						escaped.push(character);
-						escaped.push(']');
-					} else {
-						escaped.push(character);
-					}
-				}
-				escaped
-			}
+			Self::Base(name) => literal_glob(name),
 			Self::Authored(name) => name.to_owned(),
 		}
 	}
+}
+
+/// `path` as glob text that matches only `path`: each character of glob
+/// syntax is wrapped in a class, such as `[*]`. Resolved patterns name their
+/// base directory this way.
+pub(crate) fn literal_glob(path: &str) -> String {
+	let mut escaped = String::with_capacity(path.len());
+	for character in path.chars() {
+		if GLOB_SYNTAX.contains(&character) {
+			escaped.push('[');
+			escaped.push(character);
+			escaped.push(']');
+		} else {
+			escaped.push(character);
+		}
+	}
+	escaped
+}
+
+/// The part of a resolved pattern below `project`, with its leading `/`, or
+/// `None` when the pattern leaves the project. `rooted` is written as
+/// [`SourceGlob::rooted`] writes it, so the project's directory is compared
+/// as glob text.
+///
+/// # Examples
+///
+/// ```
+/// use source_sentry_core::model::{RepoPath, project_pattern};
+///
+/// let project = RepoPath::new("pkg[1]").unwrap();
+/// let inside = project_pattern(&project, "/pkg[[]1[]]/src/*.rs");
+/// assert_eq!(inside, Some("/src/*.rs"));
+/// assert_eq!(project_pattern(&project, "/pkg[1]/src/*.rs"), None);
+/// ```
+#[must_use]
+pub fn project_pattern<'a>(
+	project: &RepoPath,
+	rooted: &'a str,
+) -> Option<&'a str> {
+	if project.is_root() {
+		return Some(rooted);
+	}
+	rooted
+		.strip_prefix('/')?
+		.strip_prefix(&literal_glob(project.as_str()))
+		.filter(|rest| rest.starts_with('/'))
 }
 
 impl SourceGlob {

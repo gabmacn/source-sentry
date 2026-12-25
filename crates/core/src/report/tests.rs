@@ -69,6 +69,61 @@ fn nested_report_patterns_leave_their_project_through_parents() {
 	);
 }
 
+/// A project directory whose name holds glob characters is recognised in
+/// the resolved patterns, which spell those characters as classes. A
+/// pattern whose class only looks like that name leaves the project.
+#[test]
+fn nested_report_patterns_know_a_project_with_a_glob_name() {
+	let report = |project| {
+		let lockfile = format!("{project}/source-sentry.lock");
+		let document = format!("{project}/docs/a.md");
+		let inside = format!("{project}/src/x.txt");
+		let json = nested_report_in(
+			project,
+			&[
+				(
+					lockfile.as_str(),
+					br#"{"schema":1,"documents":{"docs/a.md":{"sources":[{"pattern":"../src/*.txt","members":[]},{"pattern":":/a[1]/pkg/*.txt","members":[]},{"pattern":":/a[[]1[]]/lib/*.txt","members":[]}]}},"retired":{}}"#,
+				),
+				(document.as_str(), b"# Guide\n"),
+				(inside.as_str(), b"inside\n"),
+				("a1/pkg/y.txt", b"outside\n"),
+				("a[1]/lib/z.txt", b"beside\n"),
+			],
+		);
+		patterns(nested_subject(&json, "docs/a.md"))
+	};
+
+	assert_eq!(
+		report("a[1]"),
+		["../a[1]/pkg/*.txt", "/lib/*.txt", "/src/*.txt"]
+	);
+	assert_eq!(
+		report("a[1]/pkg"),
+		["../../a[1]/pkg/*.txt", "../lib/*.txt", "/src/*.txt"]
+	);
+}
+
+/// A `..` inside a brace alternative stays in that alternative, in a
+/// pattern of the project and in one that leaves it.
+#[test]
+fn nested_report_patterns_keep_their_brace_alternatives() {
+	let json = nested_report(&[
+		(
+			"app/source-sentry.lock",
+			br#"{"schema":1,"documents":{"a.md":{"sources":[{"pattern":"/{lib,b/../src}/*.txt","members":[]},{"pattern":":/{lib,b/../src}/*.txt","members":[]}]}},"retired":{}}"#,
+		),
+		("app/a.md", b"# Guide\n"),
+		("app/src/x.txt", b"inside\n"),
+		("src/y.txt", b"outside\n"),
+	]);
+
+	assert_eq!(
+		patterns(nested_subject(&json, "a.md")),
+		["../{lib,b/../src}/*.txt", "/{lib,b/../src}/*.txt"]
+	);
+}
+
 /// A local path is rebased even when it is spelled like a remote identity,
 /// while a remote document's identity is left as it is.
 #[test]
@@ -128,14 +183,31 @@ fn nested_subject<'a>(json: &'a Value, document: &str) -> &'a Value {
 		.unwrap()
 }
 
+/// The patterns of a subject's sources, sorted.
+fn patterns(subject: &Value) -> Vec<String> {
+	let mut patterns: Vec<String> = subject["sources"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|source| source["pattern"].as_str().unwrap().to_owned())
+		.collect();
+	patterns.sort();
+	patterns
+}
+
 /// The JSON check report of the nested project `app`, among `files`.
 fn nested_report(files: &[(&str, &[u8])]) -> Value {
+	nested_report_in("app", files)
+}
+
+/// The JSON check report of the nested project `project`, among `files`.
+fn nested_report_in(project: &str, files: &[(&str, &[u8])]) -> Value {
+	let marker = format!("{project}/.source-sentry/source-sentry.yaml");
 	let snapshot = files.iter().fold(
-		FakeSnapshot::working_tree(None)
-			.with_file("app/.source-sentry/source-sentry.yaml", b"version: 1\n"),
+		FakeSnapshot::working_tree(None).with_file(&marker, b"version: 1\n"),
 		|snapshot, (file, contents)| snapshot.with_file(file, contents),
 	);
-	let configs = ConfigSet::load_project(&snapshot, &path("app")).unwrap();
+	let configs = ConfigSet::load_project(&snapshot, &path(project)).unwrap();
 	let inventory = discover(&snapshot, &configs).unwrap();
 	let evaluation = check(
 		&snapshot,
