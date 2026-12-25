@@ -938,7 +938,8 @@ wrong and what to do. `--yes` never overrides a refusal.
 
 **A lockfile deleted only from the working tree is not started anew.** While
 git's index still holds entries that a new lockfile would lose, the command
-refuses and suggests `git restore`.
+refuses and suggests `git restore`. So does one that would declare a document of
+those entries in another place, without its earlier reviews.
 
 **Creating a file or restoring a deleted file requires a free path.** If
 another program creates something there before placement, the command

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::super::MutateError;
 use super::super::edits::Edits;
+use super::super::lost::refuse_lost_document;
 use super::super::repo::{
 	LockfileEntry, Placed, Placement, Repo, remote_lockfile_path,
 };
@@ -142,6 +143,10 @@ fn register_new<S: Snapshot>(
 			});
 		}
 	};
+	if let DocumentId::Local(path) = document {
+		refuse_lost_document(repo, path, &placed)?;
+	}
+
 	let addition = declaration(repo, configs, request)?;
 	let inherited = super::super::succession::inherit(repo, document)?;
 	let declaration = if let Some(inherited) = &inherited {

@@ -472,8 +472,9 @@ fn the_shallow_clone_advice_reaches_the_repository_selected_by_c() {
 }
 
 /// A lockfile deleted only from the working tree is not created again while
-/// that would lose entries. The refusal prints the command that restores it
-/// and the one that stages its deletion; after either, the command runs.
+/// that would lose entries, and its documents are not declared elsewhere. The
+/// refusal prints the command that restores it and the one that stages its
+/// deletion; after either, the command runs.
 #[test]
 fn the_advice_for_a_deleted_lockfile_runs_where_printed() {
 	let printed = [
@@ -493,6 +494,7 @@ fn the_advice_for_a_deleted_lockfile_runs_where_printed() {
 			&track[..],
 			&["-C", "..", "track", "docs/other.md", "--dry-run"],
 			&["-C", "..", "init", "--all", "--yes"],
+			&["-C", "..", "track", "docs/guide.md", "--on-file", "--yes"],
 		] {
 			let refused = repo.run_in("src", args);
 			refused.expect_code(2);

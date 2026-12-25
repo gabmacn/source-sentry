@@ -1388,10 +1388,12 @@ was deleted only from the working tree is still in the index, so creating it
 again marks nothing.
 
 A command refuses to create a lockfile that was deleted only from the working
-tree while git's index still holds entries of it that would be lost. The
-message names those documents and prints two commands: `git restore`, which
-brings the lockfile back, and `git rm --cached`, which stages its deletion if
-the entries are meant to go. A lockfile that `track --from` or `rename`
+tree while git's index still holds entries of it that would be lost. `track`
+and `rename` also refuse to declare a document on file or in another lockfile
+while an entry of it stands in such a lockfile. The message names those
+documents and prints two commands: `git restore`, which brings the lockfile
+back, and `git rm --cached`, which stages its deletion if the entries are
+meant to go. A lockfile that `track --from` or `rename`
 deleted, because its last entry moved away, can be created again. A lockfile
 that is missing in a merge conflict must be resolved and staged first.
 

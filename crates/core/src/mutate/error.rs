@@ -411,8 +411,9 @@ pub enum MutateError {
 		/// Why.
 		error: LockfileError,
 	},
-	/// A lockfile to create that was deleted from the working tree, while
-	/// git's index still holds entries that are declared nowhere else.
+	/// A lockfile that was deleted from the working tree, while git's index
+	/// still holds entries that are declared nowhere else. The change would
+	/// create it again, or declare one of its documents in another place.
 	LockfileDeleted {
 		/// The lockfile.
 		path: RepoPath,
@@ -420,8 +421,9 @@ pub enum MutateError {
 		/// lockfile cannot be read as the index holds it.
 		documents: Vec<DocumentId>,
 	},
-	/// A lockfile to create that the working tree lacks and that git's index
-	/// lists as unmerged, so which entries it should hold is undecided.
+	/// A lockfile that the working tree lacks and that git's index lists as
+	/// unmerged, so which entries it should hold is undecided. The change
+	/// would create it, or declare in another place a document that it can list.
 	LockfileUnmerged {
 		/// The lockfile.
 		path: RepoPath,
@@ -995,10 +997,10 @@ impl MutateError {
 				 run the command again",
 				shown = context.path(path),
 				held = if documents.is_empty() {
-					"and creating it again could lose its entries".to_owned()
+					"and this command could lose its entries".to_owned()
 				} else {
 					format!(
-						"and creating it again would lose its entries for {}",
+						"and this command would lose its entries for {}",
 						quoted(documents.iter().map(|document| context.document(document)))
 					)
 				},

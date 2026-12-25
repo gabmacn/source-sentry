@@ -216,6 +216,10 @@ pub struct CarriedTombstone {
 /// - a local document whose nearest lockfile cannot be read
 ///   ([`MutateError::InvalidLockfile`]), since it may already list the
 ///   document, or entries that a new nested lockfile would take over;
+/// - a local document whose entry stands in a lockfile that was deleted only
+///   from the working tree ([`MutateError::LockfileDeleted`]), or may stand
+///   in one that is missing in a merge conflict
+///   ([`MutateError::LockfileUnmerged`]);
 /// - a source path that does not resolve or is not tracked, a remote
 ///   document's source that is not `/`-rooted, a source that is
 ///   the document itself, a repeated source, and a new pattern that matches

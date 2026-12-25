@@ -1,15 +1,17 @@
-//! Refusing to create a lockfile whose earlier entries would be lost.
+//! Refusing a change that would lose the entries of a deleted lockfile.
 //!
 //! A lockfile that was deleted only from the working tree is absent from the
 //! snapshot, while git's index still holds it. A command that then creates
-//! it would replace the entries the index holds with its own. A move can
-//! also delete a lockfile, when it takes the last entry away; the entries are
-//! then declared elsewhere, and creating the lockfile again loses nothing.
+//! it would replace the entries the index holds with its own, and one that
+//! declares a document of those entries anywhere else would start it anew,
+//! without its earlier reviews. A move can also delete a lockfile, when it
+//! takes the last entry away; the entries are then declared elsewhere, and
+//! neither change loses anything.
 
 use std::collections::BTreeSet;
 
 use super::MutateError;
-use super::repo::Repo;
+use super::repo::{LockfileEntry, Placed, Repo, lockfile_path};
 use super::verify::dependency_inventory;
 use crate::adapters::lockfile::{LocalLockfile, RemoteLockfile};
 use crate::claims::Inventory;
@@ -27,6 +29,14 @@ struct Held {
 	retired: Vec<(DocumentId, Retired)>,
 }
 
+impl Held {
+	/// The document of each entry, a tombstone's included.
+	fn names(&self) -> impl Iterator<Item = &DocumentId> {
+		let retired = self.retired.iter().map(|(document, _)| document);
+		self.documents.iter().chain(retired)
+	}
+}
+
 /// Refuses to create the local lockfile `path` of `directory`, in `project`,
 /// while the index holds it with entries that nothing else declares. The
 /// snapshot must lack `path`.
@@ -42,17 +52,72 @@ pub(super) fn refuse_lost_local_entries<S: Snapshot>(
 	directory: &RepoPath,
 	path: &RepoPath,
 ) -> Result<(), MutateError> {
-	refuse_lost_entries(repo, path, |bytes| {
-		let lockfile =
-			LocalLockfile::parse_in_project(project, directory, bytes).ok()?;
-		Some(Held {
-			documents: lockfile
-				.documents
-				.into_keys()
-				.map(DocumentId::Local)
-				.collect(),
-			retired: tombstones(lockfile.retired, DocumentId::Local),
-		})
+	refuse_lost_entries(repo, path, None, |bytes| {
+		held_locally(project, directory, bytes)
+	})
+}
+
+/// Refuses to declare the local document `document` at `placed` while the
+/// index holds an entry of it that nothing else declares, in a lockfile that
+/// the working tree lacks. The snapshot must hold no declaration of
+/// `document`.
+///
+/// Only the nearest lockfile lists a document, so one that is present ends the
+/// search. The lockfile of `placed` is left to
+/// [`refuse_lost_local_entries`], which protects all its entries.
+///
+/// # Errors
+///
+/// Fails as [`refuse_lost_local_entries`] does, for the lockfile that holds
+/// the entry.
+pub(super) fn refuse_lost_document<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	document: &RepoPath,
+	placed: &Placed,
+) -> Result<(), MutateError> {
+	let target = match placed {
+		Placed::Lockfile(LockfileEntry::Local { directory, .. }) => Some(directory),
+		Placed::Lockfile(LockfileEntry::Remote { .. }) | Placed::OnFile(_) => None,
+	};
+	let project = project_of(&repo.inventory.projects, document);
+	let identity = DocumentId::Local(document.clone());
+
+	let mut next = document.parent();
+	while let Some(directory) =
+		next.filter(|directory| directory.starts_with(&project))
+	{
+		let path = lockfile_path(&directory);
+		if repo.tracked.contains(&path) {
+			break;
+		}
+		if target != Some(&directory) {
+			refuse_lost_entries(repo, &path, Some(&identity), |bytes| {
+				held_locally(&project, &directory, bytes)
+			})?;
+		}
+
+		next = directory.parent();
+	}
+
+	Ok(())
+}
+
+/// The entries of the local lockfile of `directory`, in `project`, whose
+/// content is `bytes`, or `None` when it cannot be read.
+fn held_locally(
+	project: &RepoPath,
+	directory: &RepoPath,
+	bytes: &[u8],
+) -> Option<Held> {
+	let lockfile =
+		LocalLockfile::parse_in_project(project, directory, bytes).ok()?;
+	Some(Held {
+		documents: lockfile
+			.documents
+			.into_keys()
+			.map(DocumentId::Local)
+			.collect(),
+		retired: tombstones(lockfile.retired, DocumentId::Local),
 	})
 }
 
@@ -67,7 +132,7 @@ pub(super) fn refuse_lost_remote_entries<S: Snapshot>(
 	project: &RepoPath,
 	path: &RepoPath,
 ) -> Result<(), MutateError> {
-	refuse_lost_entries(repo, path, |bytes| {
+	refuse_lost_entries(repo, path, None, |bytes| {
 		let lockfile = RemoteLockfile::parse_in_project(project, bytes).ok()?;
 		Some(Held {
 			documents: lockfile
@@ -96,12 +161,14 @@ fn tombstones<K>(
 		.collect()
 }
 
-/// Refuses to create `path` while the index holds entries there, read by
-/// `parse`, that would be lost. Content that `parse` cannot read may hold
-/// any entry, so it refuses too.
+/// Refuses while the index holds entries in the lockfile `path`, read by
+/// `parse`, that would be lost: those of `document` when one is given, and
+/// all of them otherwise. Content that `parse` cannot read may hold any
+/// entry, so it refuses too.
 fn refuse_lost_entries<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	path: &RepoPath,
+	document: Option<&DocumentId>,
 	parse: impl FnOnce(&[u8]) -> Option<Held>,
 ) -> Result<(), MutateError> {
 	if repo.snapshot.is_unmerged(path)? {
@@ -124,6 +191,11 @@ fn refuse_lost_entries<S: Snapshot>(
 	let Some(held) = parse(&bytes) else {
 		return Err(deleted(Vec::new()));
 	};
+	let concerns =
+		|held: &DocumentId| document.is_none_or(|document| held == document);
+	if !held.names().any(concerns) {
+		return Ok(());
+	}
 
 	// A rename can also have moved an entry to another project.
 	let inventory = dependency_inventory(
@@ -131,7 +203,8 @@ fn refuse_lost_entries<S: Snapshot>(
 		repo.inventory,
 		&BTreeSet::from([repo.inventory.project.clone()]),
 	)?;
-	let lost = lost_documents(&inventory, &held);
+	let mut lost = lost_documents(&inventory, &held);
+	lost.retain(concerns);
 	if lost.is_empty() {
 		Ok(())
 	} else {

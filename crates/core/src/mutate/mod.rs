@@ -30,8 +30,9 @@
 //!   created.
 //! - **No lost entries.** A lockfile that was deleted only from the working
 //!   tree, while git's index still holds it, is not created again while that
-//!   would lose entries: the command refuses and names the command that
-//!   restores the file.
+//!   would lose entries, and a document that it lists is not declared
+//!   elsewhere: the command refuses and names the command that restores the
+//!   file.
 //! - **Valid files.** Lockfiles are written with the adapters' `to_bytes`,
 //!   which sorts them and validates every entry, and frontmatter with
 //!   [`frontmatter::write`](crate::adapters::frontmatter::write). Every

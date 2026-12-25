@@ -4,6 +4,7 @@ pub(super) mod sources;
 mod validate;
 
 use super::edits::Edits;
+use super::lost::refuse_lost_document;
 use super::repo::{LockfileEntry, Placed, Repo};
 use super::track::{on_file_allowed, readable_nearest_lockfile, rediscovered};
 use super::verify::{CARRIED, validate_contexts, verify_renamed};
@@ -542,7 +543,9 @@ fn all_projects<S: Snapshot>(
 ///
 /// Fails when `new` cannot carry a declaration on file, and with
 /// [`MutateError::InvalidLockfile`] when its nearest lockfile cannot be
-/// read, since that lockfile may already list `new`.
+/// read, since that lockfile may already list `new`. Fails as
+/// [`refuse_lost_document`] does when an earlier entry of `new` stands in a
+/// lockfile that was deleted only from the working tree.
 fn destination<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	edits: &mut Edits,
@@ -556,13 +559,16 @@ fn destination<S: Snapshot>(
 	}
 
 	let nearest = readable_nearest_lockfile(repo, edits, new)?;
-	if on_file {
-		return Ok(Placed::OnFile(new.clone()));
-	}
+	let placed = if on_file {
+		Placed::OnFile(new.clone())
+	} else {
+		Placed::Lockfile(LockfileEntry::Local {
+			path: new.clone(),
+			directory: nearest
+				.unwrap_or_else(|| new.parent().unwrap_or(RepoPath::ROOT)),
+		})
+	};
 
-	Ok(Placed::Lockfile(LockfileEntry::Local {
-		path: new.clone(),
-		directory: nearest
-			.unwrap_or_else(|| new.parent().unwrap_or(RepoPath::ROOT)),
-	}))
+	refuse_lost_document(repo, new, &placed)?;
+	Ok(placed)
 }
