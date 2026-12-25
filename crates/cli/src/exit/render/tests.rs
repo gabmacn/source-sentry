@@ -840,8 +840,7 @@ Run `diff` again, and have the changes reviewed
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
-[2] the reviewer `a
-b` cannot be written: it spans lines
+[2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `a.md` is a local document; only remote documents carry a `url`
 [2] `.` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -944,8 +943,7 @@ Run `diff` again, and have the changes reviewed
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
-[2] the reviewer `a
-b` cannot be written: it spans lines
+[2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `docs/a.md` is a local document; only remote documents carry a `url`
 [2] `docs` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -1048,8 +1046,7 @@ Run `diff` again, and have the changes reviewed
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
-[2] the reviewer `a
-b` cannot be written: it spans lines
+[2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `a.md` is a local document; only remote documents carry a `url`
 [2] `.` does not contain `../src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -1152,8 +1149,7 @@ Run `diff` again, and have the changes reviewed
 [2] class `api` is not declared. Declare it under `define.classes` in ../.source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
-[2] the reviewer `a
-b` cannot be written: it spans lines
+[2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
 [2] `../a.md` is a local document; only remote documents carry a `url`
 [2] `..` does not contain `../../src/lib.rs`, and a lockfile lists only documents inside its directory

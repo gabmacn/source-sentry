@@ -817,7 +817,10 @@ fn series_rows(
 			describe::scope(workspace, &definition.scope)
 		),
 	));
-	rows.push(("Pattern", definition.pattern.as_str().to_owned()));
+	rows.push((
+		"Pattern",
+		describe::name(definition.pattern.as_str()).into_owned(),
+	));
 	if let Some(head) = &series.head {
 		rows.push(("Head", workspace.display_path(head)));
 	}

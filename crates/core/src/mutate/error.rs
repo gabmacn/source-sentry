@@ -23,7 +23,7 @@ use crate::config::{ConfigError, LoadError};
 use crate::evaluate::schedule::ScheduleError;
 use crate::model::{
 	ClassName, DocumentId, PathDisplay, PathError, RebaseError, RecordedPaths,
-	RepoPath,
+	RepoPath, escape_controls,
 };
 use crate::ports::{BackendError, Refusal};
 use crate::{CONFIG_NAME, DIR_NAME};
@@ -683,6 +683,7 @@ impl MutateError {
 				"`{document}` declares no source `{selector}`; its sources are \
 				 {declared}",
 				document = context.document(document),
+				selector = escape_controls(selector),
 				declared = quoted(declared),
 			),
 			Self::MissingSource {
@@ -882,6 +883,7 @@ impl MutateError {
 			} => write!(
 				formatter,
 				"the source `{declared}` of `{document}` is invalid: {error}",
+				declared = escape_controls(declared),
 				document = context.document(document),
 			),
 			Self::DuplicateSource {
@@ -914,7 +916,8 @@ impl MutateError {
 			}
 			Self::InvalidOwnerName { owner } => write!(
 				formatter,
-				"`{owner}` cannot name an owner lockfile; {}",
+				"`{}` cannot name an owner lockfile; {}",
+				escape_controls(owner),
 				crate::model::owner_name_rule(owner)
 			),
 			Self::InvalidOwnerLockfileName { path, owner } => write!(
@@ -925,7 +928,8 @@ impl MutateError {
 			),
 			Self::InvalidReviewer { reviewer, reason } => write!(
 				formatter,
-				"the reviewer `{reviewer}` cannot be written: {reason}"
+				"the reviewer `{}` cannot be written: {reason}",
+				escape_controls(reviewer)
 			),
 			Self::InvalidSchedule(error) => {
 				write!(formatter, "the schedule is invalid: {error}")

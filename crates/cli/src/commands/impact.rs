@@ -18,7 +18,7 @@ use source_sentry_core::evaluate::unloadable;
 use source_sentry_core::impact::{
 	Impact, Impacted, Reach, Reached, Searched, impact,
 };
-use source_sentry_core::model::{DocumentId, RepoPath};
+use source_sentry_core::model::{DocumentId, RepoPath, escape_controls};
 use source_sentry_core::ports::{Revision, Snapshot};
 use source_sentry_core::report::ImpactReport;
 
@@ -266,17 +266,21 @@ fn parse_paths(bytes: &[u8], nul: bool) -> Result<Vec<RepoPath>, Failure> {
 		let text = std::str::from_utf8(entry).map_err(|_| {
 			Failure::usage(format!(
 				"`{}` on standard input is not UTF-8",
-				String::from_utf8_lossy(entry)
+				escape_controls(&String::from_utf8_lossy(entry))
 			))
 		})?;
 		if !nul && text.starts_with('"') && text.ends_with('"') && text.len() > 1 {
 			return Err(Failure::usage(format!(
-				"`{text}` on standard input is quoted, as git quotes unusual \
-				 names; pass `-z` to git and to impact"
+				"`{}` on standard input is quoted, as git quotes unusual \
+				 names; pass `-z` to git and to impact",
+				escape_controls(text)
 			)));
 		}
 		let path = RepoPath::new(text).map_err(|error| {
-			Failure::usage(format!("`{text}` on standard input: {error}"))
+			Failure::usage(format!(
+				"`{}` on standard input: {error}",
+				escape_controls(text)
+			))
 		})?;
 		paths.push(path);
 	}

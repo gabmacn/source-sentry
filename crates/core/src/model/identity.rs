@@ -3,7 +3,7 @@
 
 use std::{fmt, str::FromStr};
 
-use super::RepoPath;
+use super::{RepoPath, escape_controls};
 
 /// A service whose file IDs Source Sentry can read from a URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,15 +71,16 @@ impl RemoteIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IdentityError {
 	/// The `<kind>:` prefix is missing.
-	#[error("`{0}` has no prefix; write `abstract:<name>` or `<service>:<id>`")]
+	#[error("`{}` has no prefix; write `abstract:<name>` or `<service>:<id>`", escape_controls(.0))]
 	MissingKind(String),
 	/// The prefix is neither `abstract` nor a supported service.
-	#[error("`{0}` is neither `abstract` nor a supported service")]
+	#[error("`{}` is neither `abstract` nor a supported service", escape_controls(.0))]
 	UnknownKind(String),
 	/// The ID is empty or uses characters other than ASCII letters, digits,
 	/// `-`, `_` and `.`.
 	#[error(
-		"`{0}` must be ASCII letters, digits, `-`, `_` or `.`, and not empty"
+		"`{}` must be ASCII letters, digits, `-`, `_` or `.`, and not empty",
+		escape_controls(.0)
 	)]
 	BadId(String),
 }

@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::escape_controls;
+
 /// A canonical repository-relative path: `/` separators, no `.` or `..`
 /// components, no empty components and no leading or trailing `/`.
 ///
@@ -33,20 +35,20 @@ pub enum PathError {
 	Empty,
 	/// The path uses `\`. Source Sentry paths use `/` only, so a path reads the
 	/// same on every machine.
-	#[error("`{0}` contains a backslash; use `/` to separate components")]
+	#[error("`{}` contains a backslash; use `/` to separate components", escape_controls(.0))]
 	Backslash(String),
 	/// The path is a filesystem-absolute, drive-letter or UNC path, which an
 	/// attestation must not depend on.
-	#[error("`{0}` is a filesystem path; use a repository path instead")]
+	#[error("`{}` is a filesystem path; use a repository path instead", escape_controls(.0))]
 	FilesystemAbsolute(String),
 	/// The path climbs above the repository root.
-	#[error("`{0}` climbs above the repository root")]
+	#[error("`{}` climbs above the repository root", escape_controls(.0))]
 	EscapesRepository(String),
 	/// The path contains a control character.
 	#[error("`{0:?}` contains a control character")]
 	ControlCharacter(String),
 	/// A remote document's source is not `/`-rooted.
-	#[error("`{0}` is relative; a remote document's sources must start with `/`")]
+	#[error("`{}` is relative; a remote document's sources must start with `/`", escape_controls(.0))]
 	NotRooted(String),
 }
 

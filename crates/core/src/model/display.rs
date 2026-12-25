@@ -38,7 +38,8 @@ impl PathDisplay for RecordedPaths {
 /// `text` with its control characters escaped, such as `\n` for a line
 /// break. A message that quotes a file then keeps to its line, and sends no
 /// escape sequence to the terminal.
-pub(crate) fn escape_controls(text: &str) -> String {
+#[must_use]
+pub fn escape_controls(text: &str) -> String {
 	let mut clean = String::with_capacity(text.len());
 	for character in text.chars() {
 		if character.is_control() {

@@ -186,7 +186,7 @@ fn render_field(
 				}
 				None
 			}
-			Value::Text(value) => Some(value.clone()),
+			Value::Text(value) => Some(describe::name(value).into_owned()),
 			Value::Names(names) => Some(
 				names
 					.iter()

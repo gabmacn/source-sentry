@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use source_sentry_core::claims::Location;
 use source_sentry_core::config::{project_of, project_roots};
-use source_sentry_core::model::{DocumentId, RepoPath};
+use source_sentry_core::model::{DocumentId, RepoPath, escape_controls};
 use source_sentry_core::ports::Snapshot;
 use source_sentry_git::GitRepository;
 
@@ -133,7 +133,7 @@ impl Workspace {
 			repository_relative(&absolute, &self.root).ok_or_else(|| {
 				Failure::usage(format!(
 					"`{}` is outside the repository at {}",
-					argument.display(),
+					shown(argument),
 					self.root_shown.display()
 				))
 			})?;
@@ -142,16 +142,16 @@ impl Workspace {
 			let Component::Normal(name) = component else {
 				return Err(Failure::usage(format!(
 					"`{}` cannot be read as a repository path",
-					argument.display()
+					shown(argument)
 				)));
 			};
 			let name = name.to_str().ok_or_else(|| {
-				Failure::usage(format!("`{}` is not valid UTF-8", argument.display()))
+				Failure::usage(format!("`{}` is not valid UTF-8", shown(argument)))
 			})?;
 			components.push(name);
 		}
 		RepoPath::new(&components.join("/")).map_err(|error| {
-			Failure::usage(format!("`{}`: {error}", argument.display()))
+			Failure::usage(format!("`{}`: {error}", shown(argument)))
 		})
 	}
 
@@ -230,7 +230,7 @@ impl Workspace {
 				if resolved.is_root() {
 					return Err(Failure::usage(format!(
 						"`{}` is the repository root, not a document",
-						path.display()
+						shown(path)
 					)));
 				}
 				Ok(DocumentId::Local(resolved))
@@ -482,6 +482,11 @@ fn repository_relative(path: &Path, root: &Path) -> Option<PathBuf> {
 		}
 	}
 	None
+}
+
+/// A path argument as a message quotes it.
+fn shown(argument: &Path) -> String {
+	escape_controls(&argument.to_string_lossy())
 }
 
 /// The process's current directory, as the operating system reports it.

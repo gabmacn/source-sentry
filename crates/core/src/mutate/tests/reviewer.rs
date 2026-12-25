@@ -50,11 +50,11 @@ fn a_blank_name_counts_as_unset() {
 /// omitted name is accepted.
 #[test]
 fn a_blank_name_is_refused_in_favour_of_the_default() {
-	for blank in ["", " ", "\t"] {
+	for (blank, shown) in [("", ""), (" ", " "), ("\t", r"\t")] {
 		assert_eq!(
 			checked_reviewer(Some(blank)).unwrap_err().to_string(),
 			format!(
-				"the reviewer `{blank}` cannot be written: it is blank; omit it to use the default name, if one is configured"
+				"the reviewer `{shown}` cannot be written: it is blank; omit it to use the default name, if one is configured"
 			)
 		);
 	}

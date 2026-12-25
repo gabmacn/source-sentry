@@ -5,7 +5,8 @@ use std::path::Path;
 use source_sentry_core::claims::{Claim, Inventory};
 use source_sentry_core::model::{
 	DocumentId, PatternProblem, RebaseError, RepoPath, SourceDecl, SourceGlob,
-	project_pattern, rebase_path, rebase_pattern, resolve_project_source,
+	escape_controls, project_pattern, rebase_path, rebase_pattern,
+	resolve_project_source,
 };
 use source_sentry_core::mutate::{
 	Expectation, MutateError, Selection, SourceSpec,
@@ -78,7 +79,8 @@ impl Workspace {
 					}
 					Err(error) => {
 						return Err(Failure::usage(format!(
-							"cannot rebase pattern `{declared}`: {error}"
+							"cannot rebase pattern `{}`: {error}",
+							escape_controls(declared)
 						)));
 					}
 				}

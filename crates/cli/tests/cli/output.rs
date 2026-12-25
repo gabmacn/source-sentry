@@ -182,3 +182,99 @@ fn explain_shows_a_reviewer_with_control_characters_escaped() {
 	let text = &run.stdout;
 	assert!(text.contains(r#" by "Ada\nforged""#), "{text}");
 }
+
+/// A series pattern is a regular expression, which accepts literal control
+/// characters.
+#[test]
+fn series_patterns_with_control_characters_are_shown_escaped() {
+	const SHOWN: &str = r"(\u{7}\nforged)?";
+	let repo = TestRepo::init();
+	repo.commit_at(AT);
+	repo.write(
+		"docs/source-sentry.yaml",
+		r#"series:
+  notes: {pattern: "(?<version>\\d+)(\a\nforged)?\\.md", version-kind: integer, lifecycle: living}
+"#,
+	);
+	repo.write("docs/1.md", "One\n");
+
+	let commands: [&[&str]; 2] =
+		[&["changes", "--base", "main"], &["explain", "notes"]];
+	for command in commands {
+		let run = repo.run(&[command, &["--color", "always"]].concat());
+		let text = &run.stdout;
+
+		assert!(text.contains(SHOWN), "{command:?}: {text}{}", run.stderr);
+		assert!(!text.contains('\u{7}'), "{command:?}: {text}");
+		assert!(
+			!text.lines().any(|line| line.starts_with("forged")),
+			"{command:?}: {text}"
+		);
+	}
+}
+
+/// The preview of `track` shows a url on its line.
+#[test]
+fn track_shows_a_url_with_control_characters_escaped() {
+	let repo = TestRepo::init();
+
+	let run = repo.run(&[
+		"track",
+		"abstract:video",
+		"--source",
+		"/src/a.rs",
+		"--remote",
+		"team",
+		"--url",
+		"https://example.invalid/\u{1b}[31mred\nforged",
+		"--dry-run",
+		"--color",
+		"always",
+	]);
+
+	let text = &run.expect_code(0).stdout;
+	assert!(
+		text.contains(
+			r#"  url      "https://example.invalid/\u{1b}[31mred\nforged""#
+		),
+		"{text}"
+	);
+}
+
+/// A refusal quotes the name it refuses, so it escapes that name too.
+#[test]
+fn refusals_escape_the_control_characters_of_a_refused_name() {
+	const NAME: &str = "red\u{1b}[31m\nforged";
+	const SHOWN: &str = r"red\u{1b}[31m\nforged";
+	let repo = TestRepo::init();
+	repo
+		.run(&["track", GUIDE, "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	let remote = format!("abstract:{NAME}");
+	let outside = format!("../../{NAME}");
+	let pattern = format!("{NAME}/*");
+
+	let commands: [&[&str]; 9] = [
+		&["attest", GUIDE, "--reviewer", NAME, "--yes"],
+		&["track", "abstract:video", "--remote", NAME, "--yes"],
+		&["explain", NAME],
+		&["impact", NAME],
+		&["diff", NAME],
+		&["explain", &remote],
+		&["explain", &outside],
+		&["diff", GUIDE, "--source", NAME],
+		&["diff", GUIDE, "--source", &pattern],
+	];
+	for command in commands {
+		let run = repo.run(&[command, &["--color", "always"]].concat());
+		let text = &run.stderr;
+
+		assert_ne!(run.code, 0, "{command:?}: {text}");
+		assert!(text.contains(SHOWN), "{command:?}: {text}");
+		assert!(!text.contains("\u{1b}[31m\n"), "{command:?}: {text}");
+		assert!(
+			!text.lines().any(|line| line.starts_with("forged")),
+			"{command:?}: {text}"
+		);
+	}
+}

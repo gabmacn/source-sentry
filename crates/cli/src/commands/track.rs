@@ -443,7 +443,7 @@ fn declaration_fields(
 		}
 	}
 	if let Some(url) = &declaration.url {
-		let _ = writeln!(text, "  url      {url}");
+		let _ = writeln!(text, "  url      {}", describe::name(url));
 	}
 }
 
