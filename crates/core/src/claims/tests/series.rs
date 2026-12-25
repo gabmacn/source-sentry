@@ -158,6 +158,42 @@ fn equal_versions_are_a_configuration_error() {
 	assert_eq!(series(&inventory, "proposals").members.len(), 3);
 }
 
+/// A retired document leaves no file to rename. While one member at most is
+/// retired, renaming the others resolves the error; two retired members can
+/// only be told apart by the pattern.
+#[test]
+fn equal_versions_of_retired_entries_ask_for_another_pattern() {
+	let message = |retired: &[&str]| {
+		let retired: Vec<_> = retired
+			.iter()
+			.map(|document| (*document, tombstone()))
+			.collect();
+		let retired: Vec<_> = retired
+			.iter()
+			.map(|(document, tombstone)| (*document, tombstone.as_str()))
+			.collect();
+		let inventory = inventory(&[
+			(
+				REPOSITORY,
+				&config("audits", r"audit-(?P<version>\d+)\.md", "integer"),
+			),
+			("source-sentry.lock", &lockfile(&[], &retired)),
+			("audit-1.md", ""),
+		]);
+
+		only(&inventory, DiagnosticKind::DuplicateVersion)
+			.message
+			.clone()
+	};
+
+	let one = message(&["audit-01.md"]);
+	assert!(one.ends_with("Rename all but one"), "{one}");
+
+	let two = message(&["audit-01.md", "audit-001.md"]);
+	assert!(two.ends_with("so correct the series' pattern"), "{two}");
+	assert!(!two.contains("Rename"), "{two}");
+}
+
 #[test]
 fn a_file_in_two_series_is_a_configuration_error() {
 	let inventory = inventory(&[

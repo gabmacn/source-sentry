@@ -248,13 +248,27 @@ fn report_duplicates(
 			.map(|member| Location::file(member.path.clone()))
 			.collect();
 		related.extend(definition_location(&members.series));
+
+		// A retired document leaves no file to rename, so when two of them share
+		// the version, only the pattern can tell them apart.
+		let retired = group
+			.iter()
+			.filter(|member| member.state == MemberState::Retired)
+			.count();
+		let remedy = if retired > 1 {
+			"More than one of them is retired, and their files are gone, so \
+			 correct the series' pattern"
+		} else {
+			"Rename all but one"
+		};
+
 		diagnostics.push(
 			Diagnostic::new(
 				DiagnosticKind::DuplicateVersion,
 				Location::file(first.path.clone()),
 				format!(
 					"{} all have version {} in the series `{}`, but versions in a \
-					 series must differ. Rename all but one",
+					 series must differ. {remedy}",
 					names.join(", "),
 					first.version,
 					members.series.name
