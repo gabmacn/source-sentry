@@ -740,6 +740,19 @@ pub(super) fn frontmatter(bytes: &[u8]) -> Option<Range<usize>> {
 		.map(|close| open.end..close.start)
 }
 
+/// Whether `bytes` start as UTF-16 or UTF-32 text does: with a byte order
+/// mark of either, or with a NUL byte among the first two bytes, which is how
+/// text without a mark stores a first character up to U+00FF.
+///
+/// Such text without a mark whose first character is a later one is not
+/// recognized. Every other file can take UTF-8 lines in front of it, whether
+/// or not it is valid UTF-8 itself.
+pub(super) fn starts_as_wide_text(bytes: &[u8]) -> bool {
+	bytes.starts_with(b"\xFF\xFE")
+		|| bytes.starts_with(b"\xFE\xFF")
+		|| bytes.iter().take(2).any(|&byte| byte == 0)
+}
+
 /// The [`Located::NoFrontmatter`] value for a file whose first line, after
 /// the byte order mark at `start`, is `first`.
 fn no_frontmatter(bytes: &[u8], start: usize, first: Option<Line>) -> Located {

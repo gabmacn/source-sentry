@@ -262,7 +262,8 @@ pub fn field_lines(bytes: &[u8]) -> BTreeMap<String, u64> {
 /// Fails when `declaration` breaks a rule of [`read`]; when the existing
 /// frontmatter cannot be read, because a declaration that cannot be read is
 /// never overwritten; and when a declaration must be added to frontmatter
-/// that is not a block mapping, or in front of TOML frontmatter.
+/// that is not a block mapping, or in front of TOML frontmatter or of UTF-16
+/// or UTF-32 text.
 pub fn write(
 	document: &RepoPath,
 	bytes: &[u8],
@@ -336,6 +337,16 @@ pub fn write_in_projects(
 			| Located::Absent { .. },
 			None,
 		) => return Ok(bytes.to_vec()),
+		(Located::NoFrontmatter { .. }, Some(_))
+			if scan::starts_as_wide_text(bytes) =>
+		{
+			return Err(FrontmatterError::CannotInsert {
+				line: 1,
+				reason: "the document starts as UTF-16 or UTF-32 text does, and a \
+				         declaration in it is written as UTF-8; save the document \
+				         as UTF-8, or track it in a lockfile",
+			});
+		}
 		(Located::NoFrontmatter { toml: true, .. }, Some(_)) => {
 			return Err(FrontmatterError::CannotInsert {
 				line: 1,

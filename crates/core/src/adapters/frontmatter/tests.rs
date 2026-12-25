@@ -1492,6 +1492,71 @@ fn some_documents_cannot_take_a_declaration() {
 	));
 }
 
+/// UTF-8 frontmatter in front of UTF-16 or UTF-32 text would leave a file
+/// that no single encoding reads, so none is added, with or without a byte
+/// order mark.
+#[test]
+fn utf_16_and_utf_32_documents_cannot_take_a_declaration() {
+	let legal = owned_by(&["legal"]);
+	let text = "# Title\r\nText\r\n";
+	let utf_16 = |unit: fn(u16) -> [u8; 2], mark: &str| -> Vec<u8> {
+		format!("{mark}{text}")
+			.encode_utf16()
+			.flat_map(unit)
+			.collect()
+	};
+	let utf_32 = |unit: fn(u32) -> [u8; 4], mark: &str| -> Vec<u8> {
+		format!("{mark}{text}")
+			.chars()
+			.flat_map(|character| unit(character.into()))
+			.collect()
+	};
+
+	for mark in ["\u{FEFF}", ""] {
+		for wide in [
+			utf_16(u16::to_le_bytes, mark),
+			utf_16(u16::to_be_bytes, mark),
+			utf_32(u32::to_le_bytes, mark),
+			utf_32(u32::to_be_bytes, mark),
+		] {
+			let refused = write(&document(), &wide, Some(&legal));
+			assert!(
+				matches!(
+					refused,
+					Err(FrontmatterError::CannotInsert { line: 1, reason })
+						if reason.contains("UTF-16")
+				),
+				"{wide:?}: {refused:?}"
+			);
+
+			// Without a declaration to add, the document is left as it is.
+			assert_eq!(read(&document(), &wide), Ok(None), "{wide:?}");
+			assert_eq!(write(&document(), &wide, None), Ok(wide));
+		}
+	}
+}
+
+/// Text in an encoding that extends ASCII, such as Windows-1252, takes a
+/// declaration although it is not valid UTF-8, and so does text with a NUL
+/// byte further in. Their own bytes stay as they were.
+#[test]
+fn text_that_extends_ascii_takes_a_declaration() {
+	let legal = owned_by(&["legal"]);
+	for text in [
+		&b"# Caf\xE9\n"[..],
+		b"\xC9t\xE9\n",
+		b"\xFFx\n",
+		b"# Title\n\0\n",
+		b"x",
+		b"",
+	] {
+		let written = write(&document(), text, Some(&legal)).unwrap();
+		assert!(written.starts_with(b"---\n"), "{text:?}");
+		assert!(written.ends_with(text), "{text:?}");
+		assert_eq!(read(&document(), &written), Ok(Some(legal.clone())));
+	}
+}
+
 #[test]
 fn an_unreadable_declaration_is_never_overwritten() {
 	assert!(matches!(
