@@ -88,6 +88,7 @@ fn summary(overlay: Option<&Overlay>) -> String {
 		Some(Overlay::DocumentChanged(..)) => "document changed".to_owned(),
 		Some(Overlay::All(batch)) => format!("all(rereads {})", batch.with_rereads),
 		Some(Overlay::BatchProblems(_)) => "batch problems".to_owned(),
+		Some(Overlay::NotRecorded(_)) => "not recorded".to_owned(),
 		Some(Overlay::Reviewer(name)) => format!("reviewer({name})"),
 		Some(Overlay::Contexts(at)) => format!("contexts({at})"),
 		Some(Overlay::Projects) => "projects".to_owned(),

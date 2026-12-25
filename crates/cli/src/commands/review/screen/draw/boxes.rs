@@ -139,6 +139,9 @@ pub(super) fn overlay_box(
 		Overlay::BatchProblems(summary) => {
 			whole_box(app, pen, area, "Review batch", summary);
 		}
+		Overlay::NotRecorded(notice) => {
+			whole_box(app, pen, area, "Review not recorded", notice);
+		}
 		Overlay::DocumentChanged(id, _) => document_changed_box(app, id, pen, area),
 		Overlay::Picked(comparisons, unseen, reread) => {
 			picked_box(app, comparisons, unseen, *reread, pen, area);

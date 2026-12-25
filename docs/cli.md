@@ -1031,19 +1031,29 @@ replacement and before the write, the answer is refused even if the save
 only changed another document's entry. The external save is preserved,
 the staged replacement is discarded, and the refreshed session asks again.
 
-End of input or cancellation quits. A completed or quit session exits 0;
-the closing lists what was recorded and what still needs review. Its mark
+If the review of one document cannot be recorded, for example because one
+of its source patterns has never matched a file, the session shows the
+reason and goes on: line mode asks about the document again, and the full
+screen stays open on it. The error ends the session instead when it
+concerns more than that document, as when a file cannot be written or the
+repository cannot be read. A session that closes while such an answer is
+still not recorded names the document after the closing and exits with the
+error's status.
+
+End of input or cancellation quits. Any other completed or quit session exits
+0; the closing lists what was recorded and what still needs review. Its mark
 is printed at once, with the number of documents remaining shown as being
 checked. The working tree is then evaluated once more, so that a change made
 outside the session is reported; that number is filled in, and the rest
-follows. A terminal too narrow to keep each row of the mark on one line
-shows the closing after the evaluation instead, and under `--quiet` the
-reviews recorded come first. The closing mirrors the opening: the mark with
-the reviewer, the number of reviews recorded, the number of documents
-remaining and the session's length beside it, then each recorded review and
-each remaining document. The mark of the opening and of the closing is
-shaded as in the top-level help. Use `check` as the gate. Review comparisons and questions remain visible under
-`--quiet`, which reduces the closing to plain sentences without the mark.
+follows. A terminal too narrow to keep each row of the mark on one line shows
+the closing after the evaluation instead, and under `--quiet` the reviews
+recorded come first. The closing mirrors the opening: the mark with the
+reviewer, the number of reviews recorded, the number of documents remaining
+and the session's length beside it, then each recorded review and each
+remaining document. The mark of the opening and of the closing is shaded as in
+the top-level help. Use `check` as the gate. Review comparisons and questions
+remain visible under `--quiet`, which reduces the closing to plain sentences
+without the mark.
 
 ## Records
 

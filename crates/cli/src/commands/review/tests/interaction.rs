@@ -648,6 +648,93 @@ fn losing_the_last_member_of_a_new_pattern_redisplays_it() {
 	assert!(repo.entry("docs/a.md")["sources"][0]["members"].is_null());
 }
 
+/// A document whose review cannot be recorded is asked about again, and the
+/// session goes on to the others. The closing is shown, then the exit code
+/// says that the answer was not recorded.
+#[test]
+fn an_answer_that_cannot_be_recorded_leaves_the_session_running() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]},
+		"docs/b.md": {},
+	}));
+	let mut script =
+		Script::answers(&repo, &[Answer::Yes, Answer::Next, Answer::Yes]);
+	let failure = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(
+		script.shown,
+		[local("docs/a.md"), local("docs/a.md"), local("docs/b.md")]
+	);
+	assert!(
+		script.messages[0]
+			.starts_with("docs/a.md was not recorded: the new pattern `/src/*.zig`"),
+		"{}",
+		script.messages[0]
+	);
+	assert!(repo.entry("docs/b.md")["reviewed"].is_object());
+	assert!(
+		script
+			.summary()
+			.starts_with("Recorded 1 review.\n  docs/b.md (reread)\n1 document"),
+		"{}",
+		script.summary()
+	);
+	assert_eq!(failure.code, exit::REFUSED);
+	assert!(
+		failure.message.starts_with(
+			"1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+		),
+		"{}",
+		failure.message
+	);
+}
+
+/// Once the declaration is corrected and the review recorded, nothing is
+/// left to report.
+#[test]
+fn a_corrected_document_is_recorded_after_its_refusal() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]}}));
+	let corrected = repo.read("source-sentry.lock").replace("*.zig", "a*.rs");
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::Yes)),
+			Step::Answer(Some(Answer::Yes)),
+			Step::Answer(Some(Answer::Edit)),
+			Step::Edit(vec![("source-sentry.lock", corrected)]),
+			Step::Answer(Some(Answer::Yes)),
+		],
+	);
+	repo.run(&[], &mut script).unwrap();
+
+	assert_eq!(script.shown.len(), 4);
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+}
+
+/// A write that fails, and a reviewer under whose name nothing can be
+/// recorded, concern more than one document, so they end the session.
+#[test]
+fn a_failed_write_or_an_invalid_reviewer_ends_the_session() {
+	let documents = json!({"docs/a.md": {}, "docs/b.md": {}});
+
+	let repo = Repo::new(documents.clone());
+	repo.git(&["update-index", "--skip-worktree", "source-sentry.lock"]);
+	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Quit]);
+	let failure = repo.run(&[], &mut script).unwrap_err();
+	assert_eq!(failure.code, exit::OPERATIONAL);
+	assert_eq!(script.shown, [local("docs/a.md")]);
+
+	let repo = Repo::new(documents);
+	let mut args = repo.args(&[]);
+	args.reviewer = Some("test@example.com".to_owned());
+	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Quit]);
+	let failure =
+		session::run(&repo.workspace(), &args, &mut script).unwrap_err();
+	assert_eq!(failure.code, exit::REFUSED);
+	assert_eq!(script.shown, [local("docs/a.md")]);
+}
+
 /// A failed batch names its own successful writes, the failure, and the
 /// documents left alone. Earlier answers belong to the session alone.
 #[test]

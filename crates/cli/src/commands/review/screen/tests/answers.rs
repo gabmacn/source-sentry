@@ -668,6 +668,49 @@ fn a_terminal_failure_still_lists_what_was_recorded() {
 	assert_eq!(parts[1].0, Part::Evaluated);
 }
 
+/// An answer that cannot be recorded opens a box with the reason and leaves
+/// the screen open for the other documents. Closing the session then
+/// reports it, unless a later answer recorded that document.
+#[test]
+fn an_answer_that_cannot_be_recorded_leaves_the_screen_open() {
+	use crate::exit;
+
+	for corrected in [false, true] {
+		let repo = Repo::new(json!({
+			"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]},
+			"docs/b.md": {},
+		}));
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut app = App::new(&workspace, &args).unwrap();
+		press(&mut app, &[Key::Char('y'), Key::Enter]);
+
+		let rows = drawn(&mut app, 120, 30);
+		assert!(shows(&rows, "Review not recorded"));
+		assert!(shows(&rows, "docs/a.md was not recorded: the new pattern"));
+		assert_eq!(app.sidebar.cursor, Cursor::Open(0));
+
+		press(
+			&mut app,
+			&[Key::Escape, Key::Down, Key::Char('y'), Key::Enter],
+		);
+		assert!(repo.entry("docs/b.md")["reviewed"].is_object());
+
+		if corrected {
+			let lockfile = repo.read("source-sentry.lock");
+			repo.write("source-sentry.lock", &lockfile.replace("*.zig", "a*.rs"));
+			app.edited(Ok(())).unwrap();
+			press(&mut app, &[Key::Char('y'), Key::Enter]);
+			assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
+		}
+
+		let closed = super::super::close(&mut app, Ok(None), |_, _| {});
+		assert_eq!(
+			closed.err().map(|failure| failure.code),
+			(!corrected).then_some(exit::REFUSED)
+		);
+	}
+}
+
 /// A name that no review could be recorded under, such as an email
 /// address, is refused in the header: git's configuration and the session
 /// keep the name they had, and the notice gives the reason.

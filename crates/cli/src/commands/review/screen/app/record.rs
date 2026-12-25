@@ -218,7 +218,13 @@ impl App<'_> {
 					self.session.unchanged_notice(&id)
 				});
 			}
-			Written::BatchFailed(failure) => return Err(failure),
+			Written::ItemFailed(failure) => {
+				self.session.refresh_refused_answer(&id)?;
+				self.rebuild()?;
+				self.return_to(&id);
+				let notice = self.session.unrecorded_notice(&id, &failure);
+				self.open_box(Overlay::NotRecorded(notice));
+			}
 		}
 		Ok(())
 	}
@@ -416,7 +422,7 @@ impl App<'_> {
 					.session
 					.refresh_batch_refusal(&id, &compared, detail)
 					.map(Some),
-				Ok(Written::BatchFailed(failure)) => Ok(Some(failure)),
+				Ok(Written::ItemFailed(failure)) => Ok(Some(failure)),
 				Ok(Written::Recorded { .. } | Written::Unchanged) => self
 					.session
 					.settle(&id, &compared.diff, &Selection::All, eligibility)

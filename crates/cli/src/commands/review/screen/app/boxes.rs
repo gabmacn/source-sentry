@@ -157,6 +157,8 @@ pub(in super::super) enum Overlay {
 	All(Batch),
 	/// The outcome of a batch with recoverable refusals.
 	BatchProblems(String),
+	/// Why a single answer could not be recorded.
+	NotRecorded(String),
 	/// The reviewer's name, being typed.
 	Reviewer(String),
 	/// The contexts to choose from, with the one under the cursor.
@@ -194,6 +196,7 @@ impl Overlay {
 			self,
 			Self::All(_)
 				| Self::BatchProblems(_)
+				| Self::NotRecorded(_)
 				| Self::Picked(..)
 				| Self::Path(_)
 				| Self::Name(_)

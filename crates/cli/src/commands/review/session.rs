@@ -34,6 +34,7 @@ use super::{Answer, Batch, Bulk, BulkReread, Interface, View};
 use crate::cli::ReviewArgs;
 use crate::commands::apply::checked_write;
 use crate::commands::load_project;
+use crate::describe;
 use crate::exit::{self, Failure};
 use crate::workspace::Workspace;
 use source_sentry_core::review::{
@@ -54,8 +55,9 @@ pub(super) enum Written {
 	/// An approved input changed, so nothing was written. Holds the notice
 	/// to show after the caller refreshes the session.
 	Changed(String),
-	/// An error specific to this item. Other approved documents can proceed.
-	BatchFailed(Failure),
+	/// An error specific to this item, so nothing was written. Answers for
+	/// other documents can proceed.
+	ItemFailed(Failure),
 }
 
 /// The extra eligibility rules for an individual write of a batch.
@@ -79,8 +81,24 @@ enum AnswerCheck {
 	RestageDocument,
 	Changed(String),
 	DocumentChanged(DocumentText),
+	/// The planner refused this document's review. Other documents can still
+	/// be recorded, one at a time or in a batch.
+	Refused(Failure),
+	/// This item failed for a reason that ends the session for a single
+	/// answer, such as a failed write. A batch still attempts its other items.
 	ItemFailed(Failure),
 	Failed(Failure),
+}
+
+/// A single answer that could not be recorded, kept until a later answer
+/// records what it covered.
+struct Unrecorded {
+	id: DocumentId,
+	selection: Selection,
+	/// The exit code that its error calls for.
+	code: u8,
+	/// Why the review could not be recorded.
+	reason: String,
 }
 
 /// Failures found while applying a confirmed batch, in the order encountered.
@@ -302,6 +320,8 @@ pub(super) struct Session<'a> {
 	pub(super) recorded: Vec<(DocumentId, bool)>,
 	/// The answers behind those reviews, oldest first, for taking back.
 	steps: Vec<Step>,
+	/// The single answers that could not be recorded, oldest first.
+	unrecorded: Vec<Unrecorded>,
 	/// The explanation of changes observed since the session began.
 	pub(super) reasons: BTreeMap<DocumentId, String>,
 	/// Answered positions; retries and editor visits keep their position.
@@ -355,6 +375,7 @@ impl<'a> Session<'a> {
 			seen: BTreeMap::new(),
 			recorded: Vec::new(),
 			steps: Vec::new(),
+			unrecorded: Vec::new(),
 			reasons: BTreeMap::new(),
 			finished: 0,
 			started: std::time::Instant::now(),
@@ -669,6 +690,7 @@ impl<'a> Session<'a> {
 			match self.apply_answer(id, comparison, &request, eligibility) {
 				Ok(Some(applied)) => applied,
 				Ok(None) => {
+					self.forget_unrecorded(id, selection);
 					self.finished += 1;
 					return Ok(Written::Unchanged);
 				}
@@ -684,13 +706,27 @@ impl<'a> Session<'a> {
 						"The document changed again while recording the answer.",
 					)));
 				}
+				Err(AnswerCheck::Refused(error)) => {
+					// A batch reports its own failures.
+					if !eligibility.is_batch() {
+						self.forget_unrecorded(id, selection);
+						self.unrecorded.push(Unrecorded {
+							id: id.clone(),
+							selection: selection.clone(),
+							code: error.code,
+							reason: error.message.clone(),
+						});
+					}
+					return Ok(Written::ItemFailed(error));
+				}
 				Err(AnswerCheck::ItemFailed(error)) if eligibility.is_batch() => {
-					return Ok(Written::BatchFailed(error));
+					return Ok(Written::ItemFailed(error));
 				}
 				Err(AnswerCheck::ItemFailed(error) | AnswerCheck::Failed(error)) => {
 					return Err(error);
 				}
 			};
+		self.forget_unrecorded(id, selection);
 		self.recorded.push((id.clone(), reread));
 		self.steps.push(Step {
 			at,
@@ -707,6 +743,16 @@ impl<'a> Session<'a> {
 			reread,
 			document_changed,
 		})
+	}
+
+	/// Drops the failed answers for `id` that a review of `selection` covers:
+	/// all of them for the whole document, and otherwise those for the same
+	/// sources.
+	fn forget_unrecorded(&mut self, id: &DocumentId, selection: &Selection) {
+		self.unrecorded.retain(|answer| {
+			answer.id != *id
+				|| (*selection != Selection::All && answer.selection != *selection)
+		});
 	}
 
 	/// Retries once if a forced on-file answer needs a plan that preserves a
@@ -797,8 +843,15 @@ impl<'a> Session<'a> {
 					&error,
 				)));
 			}
-			Err(error) => {
+			// Every answer of the session carries the same reviewer.
+			Err(error @ MutateError::InvalidReviewer { .. }) => {
 				return Err(AnswerCheck::ItemFailed(Failure::mutate(
+					self.workspace,
+					&error,
+				)));
+			}
+			Err(error) => {
+				return Err(AnswerCheck::Refused(Failure::mutate(
 					self.workspace,
 					&error,
 				)));
@@ -1225,8 +1278,25 @@ impl<'a> Session<'a> {
 				)?;
 				Ok(true)
 			}
-			Written::BatchFailed(error) => Err(error),
+			Written::ItemFailed(failure) => {
+				ui.message(&self.unrecorded_notice(id, &failure));
+				self.refresh_refused_answer(id)?;
+				Ok(false)
+			}
 		}
+	}
+
+	/// Names the document whose review could not be recorded, and why.
+	pub(super) fn unrecorded_notice(
+		&self,
+		id: &DocumentId,
+		failure: &Failure,
+	) -> String {
+		format!(
+			"{} was not recorded: {}",
+			id.display(self.workspace),
+			failure.message
+		)
 	}
 
 	fn document_changed_notice(&self, id: &DocumentId) -> String {
@@ -1444,7 +1514,7 @@ impl<'a> Session<'a> {
 				self.settle(id, &compared.diff, &Selection::All, eligibility)?;
 				return Ok(LineBatchItem::Finished);
 			}
-			Written::BatchFailed(failure) => {
+			Written::ItemFailed(failure) => {
 				return Ok(LineBatchItem::Failed(failure));
 			}
 			Written::DocumentChanged(_) => self.document_changed_notice(id),
@@ -1493,6 +1563,8 @@ impl<'a> Session<'a> {
 	/// # Errors
 	///
 	/// Fails when the final evaluation fails; the first part is shown then.
+	/// Fails after both parts when an answer could not be recorded and no
+	/// later answer recorded what it covered.
 	pub(super) fn finish(
 		&mut self,
 		mut show: impl FnMut(&Closing, Part),
@@ -1500,7 +1572,21 @@ impl<'a> Session<'a> {
 		show(&self.closing(), Part::Known);
 		self.refresh()?;
 		show(&self.closing(), Part::Evaluated);
-		Ok(())
+		self.unrecorded_failure().map_or(Ok(()), Err)
+	}
+
+	/// The answers that could not be recorded, with the first one's exit
+	/// code, or `None` when there are none.
+	fn unrecorded_failure(&self) -> Option<Failure> {
+		let first = self.unrecorded.first()?;
+		let count =
+			describe::count(self.unrecorded.len(), "answer was", "answers were");
+		let mut message = format!("{count} not recorded:");
+		for answer in &self.unrecorded {
+			let name = answer.id.display(self.workspace);
+			let _ = write!(message, "\n  - {name}: {}", answer.reason);
+		}
+		Some(Failure::new(first.code, message))
 	}
 
 	/// What the session did and what remains, from the latest evaluation,
