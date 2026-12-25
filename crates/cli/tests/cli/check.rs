@@ -731,9 +731,14 @@ fn deleting_the_only_match_of_a_never_reviewed_pattern_is_not_fresh() {
 		explain.stdout
 	);
 
-	repo
-		.run(&["attest", "docs/guide.md", "--yes"])
-		.expect_code(2);
+	let refused = repo.run(&["attest", "docs/guide.md", "--yes"]);
+	refused.expect_code(2);
+	assert_eq!(
+		refused.stderr,
+		"error: the pattern `/extra/*.dat` of `docs/guide.md` matches no tracked \
+		 file and was never attested, so it has nothing to review. Correct the \
+		 pattern, add its files to git, or remove it with `untrack`\n"
+	);
 	repo
 		.run(&[
 			"untrack",

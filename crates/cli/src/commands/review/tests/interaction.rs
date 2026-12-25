@@ -667,7 +667,7 @@ fn an_answer_that_cannot_be_recorded_leaves_the_session_running() {
 	);
 	assert!(
 		script.messages[0]
-			.starts_with("docs/a.md was not recorded: the new pattern `/src/*.zig`"),
+			.starts_with("docs/a.md was not recorded: the pattern `/src/*.zig`"),
 		"{}",
 		script.messages[0]
 	);
@@ -682,7 +682,7 @@ fn an_answer_that_cannot_be_recorded_leaves_the_session_running() {
 	assert_eq!(failure.code, exit::REFUSED);
 	assert!(
 		failure.message.starts_with(
-			"1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+			"1 answer was not recorded:\n  - docs/a.md: the pattern `/src/*.zig`"
 		),
 		"{}",
 		failure.message
@@ -764,7 +764,7 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 		);
 		assert!(
 			failure.message.contains(
-				"\n1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+				"\n1 answer was not recorded:\n  - docs/a.md: the pattern `/src/*.zig`"
 			),
 			"{}",
 			failure.message

@@ -686,7 +686,7 @@ fn an_answer_that_cannot_be_recorded_leaves_the_screen_open() {
 
 		let rows = drawn(&mut app, 120, 30);
 		assert!(shows(&rows, "Review not recorded"));
-		assert!(shows(&rows, "docs/a.md was not recorded: the new pattern"));
+		assert!(shows(&rows, "docs/a.md was not recorded: the pattern"));
 		assert_eq!(app.sidebar.cursor, Cursor::Open(0));
 
 		press(
@@ -733,7 +733,7 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 	assert_eq!(failure.code, exit::OPERATIONAL);
 	assert!(
 		failure.message.starts_with(
-			"cannot write the lockfile\n1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+			"cannot write the lockfile\n1 answer was not recorded:\n  - docs/a.md: the pattern `/src/*.zig`"
 		),
 		"{}",
 		failure.message

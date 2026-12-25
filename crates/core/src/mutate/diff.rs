@@ -41,7 +41,7 @@ pub struct SourceDiff {
 impl SourceDiff {
 	/// Whether `attest` refuses every selection that includes this source: a
 	/// pattern that matches nothing, has no attested members and was never
-	/// reviewed ([`MutateError::EmptyPattern`]).
+	/// reviewed ([`MutateError::UnattestedEmptyPattern`]).
 	#[must_use]
 	pub fn is_unrecorded_empty_pattern(&self) -> bool {
 		self.pattern && self.entries.is_empty() && self.reviewed.is_none()

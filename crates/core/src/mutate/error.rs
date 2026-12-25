@@ -197,6 +197,14 @@ pub enum MutateError {
 		/// The pattern, as declared.
 		pattern: String,
 	},
+	/// A declared pattern that matches nothing and was never attested, so it
+	/// has nothing to review.
+	UnattestedEmptyPattern {
+		/// The document.
+		document: DocumentId,
+		/// The pattern, as declared.
+		pattern: String,
+	},
 	/// A new source names a submodule, which has no content to review.
 	SubmoduleSource {
 		/// The document.
@@ -738,6 +746,13 @@ impl MutateError {
 				"the new pattern `{pattern}` of `{document}` matches no tracked \
 				 file, and a new pattern that matches nothing is never \
 				 recorded. Correct the pattern, or add its files to git first",
+				document = context.document(document),
+			),
+			Self::UnattestedEmptyPattern { document, pattern } => write!(
+				formatter,
+				"the pattern `{pattern}` of `{document}` matches no tracked file \
+				 and was never attested, so it has nothing to review. Correct the \
+				 pattern, add its files to git, or remove it with `untrack`",
 				document = context.document(document),
 			),
 			Self::SubmoduleSource {

@@ -206,6 +206,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			pattern: "*.none".to_owned(),
 		},
+		MutateError::UnattestedEmptyPattern {
+			document: local("a.md"),
+			pattern: "*.none".to_owned(),
+		},
 		MutateError::SubmoduleSource {
 			document: local("a.md"),
 			declared: "vendor/**".to_owned(),
@@ -487,7 +491,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 66);
+	assert_eq!(kinds.len(), 67);
 }
 
 /// Refusals about files at the repository root.
@@ -543,6 +547,7 @@ the source `../src/lib.rs` of `a.md` is `src/lib.rs`, which is not tracked in th
 the source `source-sentry.lock` of `a.md` names a Source Sentry lockfile. A lockfile cannot be a source: recording a review rewrites it and makes the document stale again. Choose a source file instead
 `a.md` cannot be attested while git lists `a.rs`, `src/lib.rs` as unmerged. Resolve the conflict and stage the resolution with `git --literal-pathspecs add -- a.rs src/lib.rs` first
 the new pattern `*.none` of `a.md` matches no tracked file, and a new pattern that matches nothing is never recorded. Correct the pattern, or add its files to git first
+the pattern `*.none` of `a.md` matches no tracked file and was never attested, so it has nothing to review. Correct the pattern, add its files to git, or remove it with `untrack`
 the source `vendor/**` of `a.md` names `vendor/lib`, which is a submodule. Source Sentry does not support submodules: name files outside it, or narrow the pattern to leave it out
 the snapshot does not match the expectations for `a.md`:
   - `x.rs@sha1:ed7002b439e9ac845f22357d822bac1444730fbd` is in the snapshot, but no expectation names it
@@ -650,6 +655,7 @@ the source `../src/lib.rs` of `docs/a.md` is `src/lib.rs`, which is not tracked 
 the source `source-sentry.lock` of `docs/a.md` names a Source Sentry lockfile. A lockfile cannot be a source: recording a review rewrites it and makes the document stale again. Choose a source file instead
 `docs/a.md` cannot be attested while git lists `docs/a.rs`, `src/lib.rs` as unmerged. Resolve the conflict and stage the resolution with `git --literal-pathspecs add -- docs/a.rs src/lib.rs` first
 the new pattern `*.none` of `docs/a.md` matches no tracked file, and a new pattern that matches nothing is never recorded. Correct the pattern, or add its files to git first
+the pattern `*.none` of `docs/a.md` matches no tracked file and was never attested, so it has nothing to review. Correct the pattern, add its files to git, or remove it with `untrack`
 the source `vendor/**` of `docs/a.md` names `docs/vendor/lib`, which is a submodule. Source Sentry does not support submodules: name files outside it, or narrow the pattern to leave it out
 the snapshot does not match the expectations for `docs/a.md`:
   - `docs/x.rs@sha1:ed7002b439e9ac845f22357d822bac1444730fbd` is in the snapshot, but no expectation names it

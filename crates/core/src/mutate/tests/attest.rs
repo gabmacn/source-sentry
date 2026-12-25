@@ -456,7 +456,7 @@ fn an_unreviewed_empty_pattern_withholds_completion() {
 	)
 	.unwrap_err();
 	assert!(
-		matches!(error, MutateError::EmptyPattern { .. }),
+		matches!(error, MutateError::UnattestedEmptyPattern { .. }),
 		"{error:?}"
 	);
 }
@@ -649,7 +649,7 @@ fn a_source_without_a_canonical_oid_is_refused() {
 	assert!(error.to_string().contains("--rev"), "{error}");
 }
 
-/// A new pattern that matches nothing is never recorded.
+/// A pattern that matches nothing and was never attested is not recorded.
 #[test]
 fn a_new_empty_pattern_is_refused() {
 	let tree = Tree::new(&[
@@ -664,7 +664,7 @@ fn a_new_empty_pattern_is_refused() {
 		request.reread = reread;
 		let error = attest(&tree.snapshot, &tree.inventory, &request).unwrap_err();
 		assert!(
-			matches!(error, MutateError::EmptyPattern { .. }),
+			matches!(error, MutateError::UnattestedEmptyPattern { .. }),
 			"{error:?}"
 		);
 	}

@@ -704,9 +704,9 @@ even when the last file leaves. `--reconfirm` renews the pattern and all
 its files.
 
 **A pattern that matches nothing is only a warning** (`empty-pattern`).
-`track` and `attest` refuse a new pattern that matches nothing, but a
-reviewed pattern whose last file was deleted is an ordinary change to
-acknowledge.
+`track` refuses a new pattern that matches nothing, and `attest` one that
+was never reviewed, but a reviewed pattern whose last file was deleted is an
+ordinary change to acknowledge.
 
 > **Why.** If an empty pattern were an error, the removal of its last file
 > could never be reviewed.

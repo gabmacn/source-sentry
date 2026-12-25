@@ -148,7 +148,7 @@ const TOLERATED: &[DiagnosticKind] = &[DiagnosticKind::MissingSource];
 /// - when the selection names no source or an unknown one, or includes a
 ///   missing path source;
 /// - for a selected pattern with no review or attested members that matches
-///   nothing ([`MutateError::EmptyPattern`]);
+///   nothing ([`MutateError::UnattestedEmptyPattern`]);
 /// - for a file without a canonical oid;
 /// - when git lists a selected source, or a current or attested member of a
 ///   selected pattern, as unmerged ([`MutateError::UnmergedSources`]);
@@ -296,7 +296,7 @@ fn refuse_new_empty_patterns(
 				matches.is_empty(),
 				members.is_empty(),
 			) {
-			return Err(MutateError::EmptyPattern {
+			return Err(MutateError::UnattestedEmptyPattern {
 				document: claim.document.clone(),
 				pattern: source.declared.clone(),
 			});
