@@ -101,3 +101,27 @@ pub(super) fn wrap(text: &str, columns: u16) -> Vec<String> {
 	rows.push(row);
 	rows
 }
+
+/// A sentence in rows of at most `columns` cells, broken between its words.
+/// A word longer than a row is broken within it, as `wrap` does.
+pub(super) fn wrap_words(text: &str, columns: u16) -> Vec<String> {
+	let mut rows = Vec::new();
+	let mut row = String::new();
+	for word in text.split(' ') {
+		let joined = width(&row).saturating_add(1).saturating_add(width(word));
+		if !row.is_empty() && joined <= columns {
+			row.push(' ');
+			row.push_str(word);
+			continue;
+		}
+
+		if !row.is_empty() {
+			rows.push(std::mem::take(&mut row));
+		}
+		let mut parts = wrap(word, columns);
+		row = parts.pop().unwrap_or_default();
+		rows.append(&mut parts);
+	}
+	rows.push(row);
+	rows
+}

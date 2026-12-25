@@ -590,3 +590,76 @@ fn the_context_choices_keep_their_keys() {
 		open(&mut app);
 	}
 }
+
+/// The confirmation of `a` shows its whole question, the whole note about
+/// the documents it can only record by a reread, and every one of its keys,
+/// each within the box, however long they are and however many documents the
+/// list below them holds.
+#[test]
+fn the_confirmation_of_a_shows_its_question_its_note_and_its_keys_whole() {
+	let mut entries = json!({"docs/a.md": {
+		"schedule": {"reread": {"dtstart": "2026-01-01", "rrule": "FREQ=MONTHLY"}},
+		"sources": [{"path": "/src/a.rs"}],
+	}});
+	for index in 0..12 {
+		entries[format!("docs/d{index:02}.md")] = json!({
+			"schedule": {"grace": 3650},
+			"sources": [{"path": "/src/b.rs"}],
+		});
+	}
+	let repo = Repo::new(entries);
+	repo.attest("docs/a.md");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a')]);
+
+	let left_out = (
+		[
+			"Nothing else is due. Record the 12 documents not due yet anyway, including 12 you have not seen?",
+			"Left out, as they can only be recorded as reread: 1 whose reread is due and whose sources did not change.",
+		],
+		&["i  include those not due yet", "r  rereads too"][..],
+	);
+	let included = (
+		[
+			"Record the 1 document that is due, including 0 you have not seen?",
+			"Recorded as reread, each read whole: 1 whose reread is due and whose sources did not change.",
+		],
+		&[
+			"y  record the due ones",
+			"i  include those not due yet",
+			"r  no rereads",
+		][..],
+	);
+	for (sentences, keys) in [left_out, included] {
+		for (columns, rows) in [(80, 20), (120, 30)] {
+			let drawn = boxed(&mut app, columns, rows);
+			let inside = drawn.inside();
+			let text = inside
+				.iter()
+				.map(|row| row.trim())
+				.collect::<Vec<_>>()
+				.join(" ");
+			for sentence in sentences {
+				assert!(text.contains(sentence), "{sentence}\n{inside:#?}");
+			}
+			for key in keys.iter().chain(&["n  go back, the default"]) {
+				assert!(text.contains(key), "{key}\n{inside:#?}");
+			}
+			assert!(listed(&drawn).len() >= 3, "{inside:#?}");
+
+			// Nothing is written over the borders or past them, and every key
+			// takes its clicks inside the box.
+			let right = drawn.frame.right() - 1;
+			for y in drawn.frame.y + 1..drawn.frame.bottom() - 1 {
+				assert_eq!(drawn.buffer[(right, y)].symbol(), "│", "{inside:#?}");
+			}
+			for (area, target) in &app.layout.hits {
+				if matches!(target, Target::Cap(_)) {
+					assert_eq!(area.intersection(drawn.frame), *area, "{target:?}");
+				}
+			}
+		}
+		press(&mut app, &[Key::Char('r')]);
+	}
+}

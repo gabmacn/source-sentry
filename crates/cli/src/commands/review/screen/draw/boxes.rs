@@ -11,7 +11,7 @@ use super::super::super::session::Comparison;
 use super::super::super::state::{Key as Id, Named as _};
 use super::super::super::{Batch, BulkReread};
 use super::super::app::{App, Kept, Listed, Overlay, Past, Shown, Target};
-use super::super::text::{fit, fit_path, width, wrap};
+use super::super::text::{fit, fit_path, width, wrap, wrap_words};
 use super::pane::thumb;
 use super::{
 	ADDED, BLUE, CREAM, DIM, DIM_BLUE, FAINT, INK, NOT_DUE, Pen, REMOVED, dim,
@@ -743,7 +743,8 @@ fn keys_box(pen: &mut Pen, area: Rect, by_source: bool) {
 
 /// The confirmation before several documents are recorded: each one with
 /// its outcome, and whether its comparison has been seen, in the order they
-/// are recorded. The list scrolls when they do not all fit.
+/// are recorded. The list scrolls when they do not all fit; the question,
+/// the note and the keys take the rows they need, so that they are whole.
 fn all_box(
 	app: &App,
 	comparisons: &[(&Id, bool)],
@@ -753,19 +754,37 @@ fn all_box(
 	pen: &mut Pen,
 	area: Rect,
 ) {
-	let rows = count(comparisons.len()).saturating_add(8);
+	// The cells a row of this box has between its borders.
+	let columns = 70;
+	let ask = wrap_words(ask, columns);
+	// Without a note, a blank row parts the question from the list.
+	let note = rereads
+		.and_then(|rereads| rereads.note)
+		.map_or_else(|| vec![String::new()], |note| wrap_words(note, columns));
+	let keys = key_rows(keys, columns);
+	let above = count(ask.len() + note.len());
+	let below = count(keys.len() + 1).max(3);
+
+	let rows = count(comparisons.len())
+		.saturating_add(above)
+		.saturating_add(below)
+		.saturating_add(3);
 	let inside = frame(pen, area, 76, rows, title);
-	pen.text(inside.x, inside.y, ask, strong(), inside.width);
-	if let Some(note) = rereads.and_then(|rereads| rereads.note) {
-		pen.text(inside.x, inside.y + 1, note, dim(), inside.width);
+	let sentences = ask
+		.iter()
+		.map(|row| (row, strong()))
+		.chain(note.iter().map(|row| (row, dim())));
+	for (y, (row, style)) in (inside.y..inside.bottom()).zip(sentences) {
+		pen.text(inside.x, y, row, style, inside.width);
 	}
+
 	// Only the list scrolls: the question above it and the keys below it
 	// stay in place.
 	let list = Rect::new(
 		inside.x,
-		inside.y + 2,
+		inside.y + above,
 		inside.width,
-		inside.height.saturating_sub(5),
+		inside.height.saturating_sub(above + below),
 	);
 	scrolled(app, pen, list, comparisons, |pen, &(id, unseen), line| {
 		let y = line.y;
@@ -815,5 +834,33 @@ fn all_box(
 			pen.right(end.saturating_sub(2), y, tag, style);
 		}
 	});
-	pen.keys(inside.x, inside.bottom() - 1, keys);
+
+	let first = inside.bottom().saturating_sub(count(keys.len()));
+	for (y, row) in (first..).zip(&keys) {
+		pen.keys(inside.x, y, row);
+	}
+}
+
+/// The keys of a box in rows of at most `columns` cells, in their order:
+/// one that does not fit after the others starts the next row.
+fn key_rows<'k>(
+	keys: &[(&'k str, &'k str)],
+	columns: u16,
+) -> Vec<Vec<(&'k str, &'k str)>> {
+	let mut rows = Vec::new();
+	let mut row = Vec::new();
+	let mut used: u16 = 0;
+	for (key, action) in keys {
+		// The cap has a cell on each side of its key and one after it, and
+		// four cells part a label from the next cap: see `Pen::keys`.
+		let needs = width(key).saturating_add(3).saturating_add(width(action));
+		if !row.is_empty() && used.saturating_add(needs) > columns {
+			rows.push(std::mem::take(&mut row));
+			used = 0;
+		}
+		row.push((*key, *action));
+		used = used.saturating_add(needs).saturating_add(4);
+	}
+	rows.push(row);
+	rows
 }

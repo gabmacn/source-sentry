@@ -28,6 +28,24 @@ fn rows_wrap_by_the_cells_each_character_takes() {
 	assert_eq!(text::wrap("", 5), [""]);
 }
 
+/// A sentence breaks between its words, measured in the cells they take,
+/// and a word longer than a row breaks within itself.
+#[test]
+fn sentences_wrap_between_their_words() {
+	assert_eq!(text::wrap_words("one two three", 7), ["one two", "three"]);
+	assert_eq!(
+		text::wrap_words("one two three", 6),
+		["one", "two", "three"]
+	);
+	assert_eq!(text::wrap_words("a 名字 b", 6), ["a 名字", "b"]);
+	assert_eq!(text::wrap_words("a 名字 b", 5), ["a", "名字", "b"]);
+	assert_eq!(
+		text::wrap_words("to abcdefgh i", 5),
+		["to", "abcde", "fgh i"]
+	);
+	assert_eq!(text::wrap_words("", 5), [""]);
+}
+
 /// A line of wide characters shows every one of them, in the changes and in
 /// the document.
 #[test]
