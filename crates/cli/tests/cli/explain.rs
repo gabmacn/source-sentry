@@ -765,3 +765,22 @@ fn explain_shows_the_errors_of_a_series() {
 	run.expect_code(0);
 	assert!(!run.stdout.contains("Diagnostics"), "{}", run.stdout);
 }
+
+#[test]
+fn explain_marks_the_retired_entries_of_a_series() {
+	let repo = plans(
+		&["docs/plan-2.md"],
+		r#"{"schema":1,"documents":{"plan-2.md":{}},"retired":{"plan-1.md":[{"retired":{"at":"2026-10-01T10:00:00Z","by":null}}]}}"#,
+	);
+
+	let run = repo.run(&["explain", "plan", "--at", AT]);
+	run.expect_code(0);
+	assert!(
+		run.stdout.contains(
+			"\nMembers\n  docs/plan-1.md  version 1, retired\n  \
+			 docs/plan-2.md  version 2\n"
+		),
+		"{}",
+		run.stdout
+	);
+}

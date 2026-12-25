@@ -4,7 +4,9 @@
 
 use std::fmt::Write as _;
 
-use source_sentry_core::claims::{Diagnostic, DiagnosticKind, Mode, Severity};
+use source_sentry_core::claims::{
+	Diagnostic, DiagnosticKind, MemberState, Mode, Severity,
+};
 use source_sentry_core::config::{
 	ConfigSet, LoadError, project_of, project_roots,
 };
@@ -930,7 +932,8 @@ fn state_name(state: SourceState) -> &'static str {
 	}
 }
 
-/// A series' members and its recent cadence windows.
+/// A series' members, of which the retired ones are marked, and its recent
+/// cadence windows.
 fn members(workspace: &Workspace, text: &mut String, series: &SeriesSubject) {
 	heading(text, "Members");
 	if series.members.is_empty() {
@@ -960,9 +963,13 @@ fn members(workspace: &Workspace, text: &mut String, series: &SeriesSubject) {
 				}
 			})
 			.collect::<String>();
+		let retired = match member.state {
+			MemberState::Retired => ", retired",
+			MemberState::Present | MemberState::Missing => "",
+		};
 		let _ = writeln!(
 			text,
-			"  {}  version {}{completion}",
+			"  {}  version {}{retired}{completion}",
 			workspace.display_path(&member.path),
 			member.version
 		);
