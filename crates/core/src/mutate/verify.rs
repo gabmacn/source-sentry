@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MutateError;
 use super::repo::Repo;
 use crate::claims::{
-	Dependency, Diagnostic, DiagnosticKind, Inventory, discover, graph,
+	Claim, Dependency, Diagnostic, DiagnosticKind, Inventory, Mode, discover,
+	graph,
 };
 use crate::config::{ConfigSet, LoadError};
-use crate::model::{DocumentId, RepoPath};
+use crate::model::{DocumentId, RepoPath, SourceDecl, SourceGlob};
 use crate::ports::{
 	BackendError, BackendErrorKind, Canonical, Revision, Snapshot, WritePlan,
 };
@@ -170,7 +171,7 @@ fn verify_plan<S: Snapshot>(
 		graph::report_cycles(
 			&after_all.claims,
 			&after_edges,
-			Some(&followed(before_edges, renamed)),
+			Some(&followed(before_edges, &before_all, renamed)),
 			&mut errors,
 		);
 	} else {
@@ -180,7 +181,7 @@ fn verify_plan<S: Snapshot>(
 		graph::report_cycles(
 			&after.claims,
 			&edges(&after),
-			Some(&followed(edges(repo.inventory), renamed)),
+			Some(&followed(edges(repo.inventory), repo.inventory, renamed)),
 			&mut errors,
 		);
 	}
@@ -295,17 +296,38 @@ impl Renamed<'_> {
 }
 
 /// The dependencies found before the plan, under the paths they have after
-/// it.
+/// it. `before` holds the claims they were found from, in which the renamed
+/// document's file has already left its old path, so the patterns that
+/// matched it there no longer show it; their dependencies are added.
 fn followed(
 	edges: BTreeSet<Dependency>,
+	before: &Inventory,
 	renamed: Option<&Renamed<'_>>,
 ) -> BTreeSet<Dependency> {
 	let Some(renamed) = renamed else {
 		return edges;
 	};
+	let old = DocumentId::Local(renamed.old.clone());
+	let in_lockfile = before
+		.claims_of(&old)
+		.any(|claim| claim.mode != Mode::OnFile);
+	let through_patterns = before
+		.claims
+		.iter()
+		.filter(|claim| {
+			in_lockfile
+				&& !claim.is_sealed()
+				&& claim.document != old
+				&& has_pattern_matching(claim, &before.projects, renamed.old)
+		})
+		.map(|claim| Dependency {
+			dependent: claim.document.clone(),
+			upstream: renamed.old.clone(),
+		});
 
 	edges
 		.into_iter()
+		.chain(through_patterns)
 		.map(|mut edge| {
 			if let DocumentId::Local(path) = &mut edge.dependent {
 				renamed.follow(path);
@@ -314,6 +336,27 @@ fn followed(
 			edge
 		})
 		.collect()
+}
+
+/// Whether a pattern source of `claim` matches `path`, tracked or not.
+fn has_pattern_matching(
+	claim: &Claim,
+	projects: &BTreeSet<RepoPath>,
+	path: &RepoPath,
+) -> bool {
+	let project = crate::config::project_of(projects, &claim.declared_in);
+	let document = match &claim.document {
+		DocumentId::Local(document) => Some(document),
+		DocumentId::Remote(_) => None,
+	};
+
+	claim.declaration.sources.iter().any(|source| match source {
+		SourceDecl::Path(_) => false,
+		SourceDecl::Pattern(source) => {
+			SourceGlob::compile_project(&project, document, &source.pattern)
+				.is_ok_and(|glob| glob.is_match(path))
+		}
+	})
 }
 
 /// What identifies a diagnostic across a change that moves declarations: its

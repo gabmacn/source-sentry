@@ -1216,6 +1216,49 @@ fn a_cycle_that_existed_before_the_rename_is_kept() {
 	}
 }
 
+/// A document that cites the renamed one through a pattern was in a cycle
+/// with it before the rename when the pattern matched the old path, though
+/// the file has left that path. A pattern that matches only the new path
+/// creates the cycle, which is refused.
+#[test]
+fn a_cycle_through_a_pattern_is_kept_only_if_it_matched_the_old_path() {
+	let attempt = |pattern: &str, marker: Option<&str>| {
+		let citing = format!(r#"{{"sources": [{{"pattern": "{pattern}"}}]}}"#);
+		let docs = lockfile(
+			&[("a.md", r#"{"sources": [{"path": ":/other/b.md"}]}"#)],
+			&[],
+		);
+		let other = lockfile(&[("b.md", &citing)], &[]);
+		let mut files = vec![
+			("docs/source-sentry.lock", docs.as_str()),
+			("other/source-sentry.lock", &other),
+			("docs/c.md", PLAIN),
+			("other/b.md", PLAIN),
+		];
+		files.extend(marker.map(|marker| (marker, BASE)));
+		let tree = Tree::new(&files);
+		plan(&tree, "docs/a.md", "docs/c.md").map(|_| ())
+	};
+
+	for marker in [None, Some("other/.source-sentry/source-sentry.yaml")] {
+		for pattern in [":/docs/*.md", "../docs/?.md"] {
+			attempt(pattern, marker)
+				.unwrap_or_else(|error| panic!("{pattern}, {marker:?}: {error}"));
+		}
+
+		let result = attempt(":/docs/c*.md", marker);
+		let Err(MutateError::WouldIntroduce { diagnostics }) = result else {
+			panic!("{marker:?}: a new cycle must refuse: {result:?}");
+		};
+		assert!(
+			diagnostics
+				.iter()
+				.all(|diagnostic| diagnostic.kind == DiagnosticKind::DependencyCycle),
+			"{diagnostics:?}"
+		);
+	}
+}
+
 /// A destination already invalid in discovery cannot be adopted by rename,
 /// which reports its errors as existing ones.
 #[test]
