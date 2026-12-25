@@ -38,7 +38,7 @@ fn script(shell: Shell) -> String {
 	let script = String::from_utf8_lossy(&script);
 
 	match shell {
-		Shell::Bash => bash_dispatch(&script, &command),
+		Shell::Bash => bash_file_values(&bash_dispatch(&script, &command)),
 		Shell::PowerShell => powershell_dispatch(&script, &command),
 		Shell::Elvish => elvish_dispatch(&script, &command),
 		_ => script.into_owned(),
@@ -74,6 +74,14 @@ fn bash_dispatch(script: &str, command: &Command) -> String {
 			"\n        source__subcmd__sentry__subcmd__",
 			"\n        source__sentry__subcmd__",
 		)
+}
+
+/// Leaves the file names of option values to Bash. Clap's
+/// `COMPREPLY=($(compgen -f ...))` splits names at blanks and expands the glob
+/// characters in them. An empty reply makes Bash complete the name itself,
+/// because the script is registered with `-o default`, and Bash also quotes it.
+fn bash_file_values(script: &str) -> String {
+	script.replace(r#"COMPREPLY=($(compgen -f "${cur}"))"#, "COMPREPLY=()")
 }
 
 /// Replaces clap's argument scan while retaining its completion cases and
@@ -257,6 +265,36 @@ done"#
 
 		assert!(output.status.success(), "{output:?}");
 		assert_eq!(String::from_utf8(output.stdout).unwrap(), "--all\n--all\n");
+	}
+
+	/// An option value that can be a file name gets an empty reply, which
+	/// Bash replaces with its own, correctly quoted file names.
+	#[test]
+	fn bash_completes_file_names_of_option_values_itself() {
+		let script = script(Shell::Bash);
+		assert!(!script.contains("compgen -f"), "{script}");
+
+		let (_, attest) = script
+			.split_once("\n        source__sentry__subcmd__attest)\n")
+			.unwrap();
+		for option in ["--source", "-C"] {
+			let (_, case) = attest
+				.split_once(&format!("\n                {option})\n"))
+				.unwrap();
+			let mut lines = case.lines().map(str::trim);
+			assert_eq!(lines.next(), Some("COMPREPLY=()"), "{option}");
+			assert_eq!(lines.next(), Some("return 0"), "{option}");
+		}
+
+		let registrations = script
+			.lines()
+			.map(str::trim)
+			.filter(|line| line.starts_with("complete "))
+			.collect::<Vec<_>>();
+		assert!(!registrations.is_empty());
+		for registration in registrations {
+			assert!(registration.contains(" -o default "), "{registration}");
+		}
 	}
 
 	/// Global values are skipped and only known commands extend the key.
