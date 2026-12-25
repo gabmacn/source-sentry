@@ -1241,7 +1241,9 @@ source-sentry migrate [--dry-run] [--yes]
   changes are reported against the retained review oids by `check`.
 
   The plan shows every source rewrite, effective setting change and change
-  to series membership or version. A rename that would introduce configuration or integrity errors
+  to series membership or version. A completed entry that leaves its series no
+  longer counts towards the series' cadence: the window that it completed
+  loses its credit, and the plan says so. A rename that would introduce configuration or integrity errors
   is refused. Errors that the document's own sources already had, such as a
   source that is missing because it moved too, do not refuse it: the source
   stays declared, `check` keeps reporting it, and `untrack <new>` can remove

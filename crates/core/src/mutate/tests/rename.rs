@@ -617,6 +617,53 @@ fn series_changes_are_described() {
 	}
 }
 
+/// A completed entry that leaves a series with a cadence loses the credit
+/// for its window, which the summary says. The credit stays with an entry
+/// that remains in the series, and one that is not complete, or whose series
+/// has no cadence, has none to lose.
+#[test]
+fn a_completed_entry_that_leaves_its_series_loses_its_credit() {
+	let completed = format!(r#"{{"completed": {REVIEW}}}"#);
+	let sealed = format!(r#"{{"seal": {}}}"#, seal_of(PLAIN));
+	let cadence =
+		"schedule:\n  cadence: {dtstart: 2026-01-01, rrule: FREQ=MONTHLY}\n";
+	let own = "    schedule:\n      cadence: {dtstart: 2026-01-01, rrule: FREQ=MONTHLY}\n";
+	let removed = "    schedule:\n      cadence: null\n";
+
+	for (lifecycle, schedule, declaration, new, expected) in [
+		("living", own, &completed, "docs/guide.md", true),
+		("living", cadence, &completed, "docs/guide.md", true),
+		("records-only", own, &sealed, "docs/guide.md", true),
+		("living", own, &completed, "proposals/v2.md", false),
+		("living", own, &"{}".to_owned(), "docs/guide.md", false),
+		("living", "", &completed, "docs/guide.md", false),
+		(
+			"living",
+			&format!("{removed}{cadence}"),
+			&completed,
+			"docs/guide.md",
+			false,
+		),
+	] {
+		let config = format!("{}{schedule}", series_config(lifecycle));
+		let lock = lockfile(
+			&[("proposals/v0.md", "{}"), ("proposals/v1.md", declaration)],
+			&[],
+		);
+		let tree = Tree::new(&[
+			(".source-sentry/source-sentry.yaml", &config),
+			("source-sentry.lock", &lock),
+			("proposals/v0.md", PLAIN),
+			(new, PLAIN),
+		]);
+
+		let planned = plan(&tree, "proposals/v1.md", new)
+			.unwrap_or_else(|error| panic!("{config}: {error}"));
+
+		assert_eq!(planned.summary.loses_credit, expected, "{config} to {new}");
+	}
+}
+
 /// A rename cannot promote a sealed predecessor to the living head.
 #[test]
 fn a_rename_that_exposes_a_sealed_head_is_refused() {

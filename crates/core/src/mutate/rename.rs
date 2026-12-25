@@ -11,7 +11,9 @@ use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
 use crate::claims::{DiagnosticKind, Inventory, Location, Mode, Version};
 use crate::config::{ConfigSet, Scope};
-use crate::model::{Declaration, DocumentId, Rename, RepoPath, Review};
+use crate::model::{
+	CadenceSetting, Declaration, DocumentId, Lifecycle, Rename, RepoPath, Review,
+};
 use crate::ports::{History, Revision, Snapshot};
 
 /// The old and new filesystem identities, resolved by the caller.
@@ -91,6 +93,9 @@ pub struct RenameSummary {
 	pub series_before: Option<RenameSeries>,
 	/// Series membership at the destination path.
 	pub series_after: Option<RenameSeries>,
+	/// Whether the document has completed a window of a series' cadence that
+	/// it leaves, so that the window loses that credit.
+	pub loses_credit: bool,
 }
 
 /// Plans updating Source Sentry's records after a document is moved.
@@ -210,6 +215,12 @@ pub fn rename<S: Snapshot, H: History>(
 	let after = verify_renamed(&repo, &plan, &moved)?;
 	let renamed = rediscovered(&after, &destination, &to)?;
 	validate::integrity(&repo, &after, renamed, configs, old, new)?;
+
+	let (series_before, series_after, loses_credit) = series_change(
+		(configs, inventory, old, &unmoved),
+		(&destination_configs, &after, new),
+	);
+
 	Ok(Planned {
 		plan,
 		summary: RenameSummary {
@@ -221,8 +232,9 @@ pub fn rename<S: Snapshot, H: History>(
 			from,
 			to,
 			sources: changes,
-			series_before: membership(inventory, old, configs),
-			series_after: membership(&after, new, &destination_configs),
+			series_before,
+			series_after,
+			loses_credit,
 		},
 	})
 }
@@ -406,6 +418,66 @@ fn membership(
 		name: series.name.clone(),
 		version: Version::parse(series.version_kind, version).ok()?,
 	})
+}
+
+/// The document's membership of a series before and after the rename, and
+/// whether it leaves a series in whose cadence it can hold a credit.
+///
+/// Each side is the configs of the document's project, the inventory and the
+/// path; the first also has the declaration as it was at the old path.
+fn series_change(
+	(configs, inventory, old, declaration): (
+		&ConfigSet,
+		&Inventory,
+		&RepoPath,
+		&Declaration,
+	),
+	(destination_configs, after, new): (&ConfigSet, &Inventory, &RepoPath),
+) -> (Option<RenameSeries>, Option<RenameSeries>, bool) {
+	let series_before = membership(inventory, old, configs);
+	let series_after = membership(after, new, destination_configs);
+
+	let leaves = series_before.as_ref().is_some_and(|before| {
+		configs.project() != destination_configs.project()
+			|| series_after.as_ref().is_none_or(|after| {
+				before.scope != after.scope || before.name != after.name
+			})
+	});
+	let loses_credit = leaves && earns_credit(configs, old, declaration);
+
+	(series_before, series_after, loses_credit)
+}
+
+/// Whether `declaration`, at `path`, can hold a credit in its series'
+/// cadence: the series has a cadence, and the document is complete under
+/// its lifecycle.
+fn earns_credit(
+	configs: &ConfigSet,
+	path: &RepoPath,
+	declaration: &Declaration,
+) -> bool {
+	let settings = configs.settings(&path.parent().unwrap_or(RepoPath::ROOT));
+	let found = settings.series_of(path);
+	let [(series, _)] = found.as_slice() else {
+		return false;
+	};
+
+	let complete = match series.lifecycle {
+		Lifecycle::Living => declaration.completed.is_some(),
+		Lifecycle::RecordsOnly => declaration.seal.is_some(),
+	};
+	let own = series.schedule.as_ref().map(|schedule| &schedule.cadence);
+	let has_cadence = match own {
+		Some(CadenceSetting::Set(_)) => true,
+		Some(CadenceSetting::Remove) => false,
+		Some(CadenceSetting::Inherit) | None => configs
+			.settings(&series.anchor)
+			.defaults
+			.cadence
+			.is_some_and(|cadence| cadence.value.is_some()),
+	};
+
+	complete && has_cadence
 }
 
 /// Updates source references in every affected project, preserving their

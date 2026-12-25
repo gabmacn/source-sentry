@@ -252,6 +252,17 @@ fn summary(workspace: &Workspace, summary: &RenameSummary) -> String {
 	);
 	super::moved::settings_preview(&mut text, &summary.settings);
 	super::moved::source_changes(workspace, &mut text, &summary.sources);
+	series_changes(workspace, &mut text, summary);
+	text
+}
+
+/// The document's place in a series before and after the rename, when it
+/// changes, and the credit in a series' cadence that the rename drops.
+fn series_changes(
+	workspace: &Workspace,
+	text: &mut String,
+	summary: &RenameSummary,
+) {
 	if summary.series_before != summary.series_after {
 		if let (Some(before), Some(after)) =
 			(&summary.series_before, &summary.series_after)
@@ -266,28 +277,47 @@ fn summary(workspace: &Workspace, summary: &RenameSummary) -> String {
 				before.version,
 				after.version
 			);
-			return text;
-		}
-		if let Some(before) = &summary.series_before {
-			let _ = writeln!(
-				text,
-				"  leave series `{}` ({}) at version {}",
-				before.name,
-				scope(workspace, &before.scope),
-				before.version
-			);
-		}
-		if let Some(after) = &summary.series_after {
-			let _ = writeln!(
-				text,
-				"  join series `{}` ({}) at version {}",
-				after.name,
-				scope(workspace, &after.scope),
-				after.version
-			);
+		} else {
+			leave_and_join(workspace, text, summary);
 		}
 	}
-	text
+	if summary.loses_credit
+		&& let Some(before) = &summary.series_before
+	{
+		let _ = writeln!(
+			text,
+			"  stop counting towards the cadence of series `{}` ({}): the window \
+			 that this document completed loses its credit",
+			before.name,
+			scope(workspace, &before.scope)
+		);
+	}
+}
+
+/// The series that the document leaves and the one that it joins.
+fn leave_and_join(
+	workspace: &Workspace,
+	text: &mut String,
+	summary: &RenameSummary,
+) {
+	if let Some(before) = &summary.series_before {
+		let _ = writeln!(
+			text,
+			"  leave series `{}` ({}) at version {}",
+			before.name,
+			scope(workspace, &before.scope),
+			before.version
+		);
+	}
+	if let Some(after) = &summary.series_after {
+		let _ = writeln!(
+			text,
+			"  join series `{}` ({}) at version {}",
+			after.name,
+			scope(workspace, &after.scope),
+			after.version
+		);
+	}
 }
 
 /// A series scope in sentence form, with directory paths displayed locally.

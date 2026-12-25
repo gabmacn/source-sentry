@@ -476,6 +476,38 @@ fn rename_previews_series_positions_and_refuses_a_sealed_head() {
 	assert_eq!(repo.read("proposals/source-sentry.lock"), before);
 }
 
+/// The plan says that a completed entry which leaves its series drops the
+/// credit for its window, in a dry run and before confirmation.
+#[test]
+fn rename_previews_the_window_credit_that_an_entry_loses() {
+	let repo = TestRepo::init();
+	repo.write(".source-sentry/source-sentry.yaml", "version: 1\nseries:\n  proposals:\n    pattern: 'proposals/v(?P<version>\\d+)\\.md'\n    version-kind: integer\n    lifecycle: living\n    schedule:\n      cadence: {dtstart: 2026-01-01, rrule: FREQ=MONTHLY}\n");
+	repo.write("proposals/v1.md", "# First\n");
+	repo.write("proposals/v2.md", "# Second\n");
+	repo.write("proposals/source-sentry.lock", r#"{"schema":1,"documents":{"v1.md":{},"v2.md":{"completed":{"at":"2026-10-01T10:00:00Z","by":"Ana"}}},"retired":{}}"#);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	let note = "stop counting towards the cadence of series `proposals` (the \
+	            project): the window that this document completed loses its credit";
+
+	repo.git(&["mv", "proposals/v2.md", "proposals/v3.md"]);
+	let within =
+		repo.run(&["rename", "proposals/v2.md", "proposals/v3.md", "--dry-run"]);
+	within.expect_code(0);
+	assert!(!within.stdout.contains(note), "{}", within.stdout);
+
+	repo.git(&["mv", "proposals/v3.md", "proposals/other.md"]);
+	for confirmation in ["--dry-run", "--yes"] {
+		let plan = repo.run(&[
+			"rename",
+			"proposals/v2.md",
+			"proposals/other.md",
+			confirmation,
+		]);
+		plan.expect_code(0);
+		assert!(plan.stdout.contains(note), "{}", plan.stdout);
+	}
+}
+
 /// Moving the only entry of a living series out of its pattern is refused
 /// whether its declaration is in a lockfile or in its own frontmatter, which
 /// has already travelled with the file; a move within the series is not.
