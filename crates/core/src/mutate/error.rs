@@ -670,12 +670,14 @@ impl MutateError {
 				"`{document}` declares no source `{declared}`; `explain` lists \
 				 the sources it declares",
 				document = context.document(document),
+				declared = escape_controls(declared),
 			),
 			Self::RepeatedSource { document, declared } => write!(
 				formatter,
 				"the source `{declared}` of `{document}` is named more than \
 				 once; name it once",
 				document = context.document(document),
+				declared = escape_controls(declared),
 			),
 			Self::Sealed { document } => write!(
 				formatter,

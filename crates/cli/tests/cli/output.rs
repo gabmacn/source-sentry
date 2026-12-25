@@ -254,7 +254,7 @@ fn refusals_escape_the_control_characters_of_a_refused_name() {
 	let outside = format!("../../{NAME}");
 	let pattern = format!("{NAME}/*");
 
-	let commands: [&[&str]; 9] = [
+	let commands: [&[&str]; 10] = [
 		&["attest", GUIDE, "--reviewer", NAME, "--yes"],
 		&["track", "abstract:video", "--remote", NAME, "--yes"],
 		&["explain", NAME],
@@ -264,6 +264,7 @@ fn refusals_escape_the_control_characters_of_a_refused_name() {
 		&["explain", &outside],
 		&["diff", GUIDE, "--source", NAME],
 		&["diff", GUIDE, "--source", &pattern],
+		&["untrack", GUIDE, "--pattern", &pattern, "--yes"],
 	];
 	for command in commands {
 		let run = repo.run(&[command, &["--color", "always"]].concat());

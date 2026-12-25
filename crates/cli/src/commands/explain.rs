@@ -455,11 +455,12 @@ fn without_subject(
 
 /// The diagnostics about `subject`, which `check` lists among all the
 /// others: those that concern its document or unclaimed file, such as a
-/// clock that could not be dated or a duplicate version, those about a file that its declaration names as a source, such
-/// as one that cannot be hashed, those that kept its deadline from being
-/// computed, wherever its schedule is written, the errors of a series' own
-/// entries, and the errors of its project that stop it being judged. They
-/// keep the order `check` gives them.
+/// clock that could not be dated or a duplicate version, those about a file
+/// that its declaration names as a source, such as one that cannot be
+/// hashed, those that kept its deadline from being computed, wherever its
+/// schedule is written, the errors of a series' own entries, and the errors
+/// of its project that stop it being judged. They keep the order `check`
+/// gives them.
 fn own_diagnostics<'a>(
 	evaluation: &'a Evaluation,
 	subject: &Subject,
