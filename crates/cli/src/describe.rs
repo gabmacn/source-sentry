@@ -13,8 +13,8 @@ use source_sentry_core::evaluate::schedule::{
 };
 use source_sentry_core::evaluate::settings::SettingOrigin;
 use source_sentry_core::evaluate::{
-	DocumentState, Evaluation, RuleOrigin, SeriesSubject, SourceReport,
-	SourceState, Subject, SubjectKind, Timing,
+	DocumentState, Evaluation, RuleOrigin, SourceReport, SourceState, Subject,
+	SubjectKind, Timing,
 };
 use source_sentry_core::model::{
 	ClassName, CommitId, DocumentId, Fact, ObjectId, RepoPath, Rule,
@@ -193,7 +193,7 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 	if subject.facts.is_empty()
 		&& subject
 			.series()
-			.is_some_and(|series| !lacks_cadence_status(series))
+			.is_some_and(|series| !series.lacks_cadence_status())
 	{
 		"none".to_owned()
 	} else if subject.facts.is_empty() {
@@ -206,15 +206,6 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 	} else {
 		phrases.join(", ")
 	}
-}
-
-/// Whether `series` has a cadence whose windows could not be computed,
-/// because of an error that a diagnostic reports.
-pub(crate) fn lacks_cadence_status(series: &SeriesSubject) -> bool {
-	series
-		.cadence
-		.as_ref()
-		.is_some_and(|cadence| cadence.status.is_none())
 }
 
 /// The phrase for `fact`, `overdue` or `reread-overdue`, whose deadline is

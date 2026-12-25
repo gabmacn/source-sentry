@@ -398,9 +398,10 @@ series:
 }
 
 /// Whether a series is due is unknown when an error keeps its cadence from
-/// being computed: `explain` does not claim that it has no facts.
+/// being computed: neither `explain` nor `check` judges it, and it does not
+/// count as passing.
 #[test]
-fn explain_does_not_judge_the_facts_of_a_series_without_windows() {
+fn a_series_without_windows_is_not_judged() {
 	for (grace, rule, code, exit) in [
 		(4_000_000, "FREQ=MONTHLY", "date-out-of-range", 4),
 		(0, "FREQ=YEARLY;INTERVAL=500", "invalid-schedule", 3),
@@ -429,6 +430,20 @@ series:
 		run.expect_code(exit);
 		assert!(run.stdout.contains(code), "{}", run.stdout);
 		assert_eq!(row(&run.stdout, "Facts"), "not judged", "{code}");
+		assert!(
+			row(&run.stdout, "Outcome").starts_with("not judged"),
+			"{}",
+			run.stdout
+		);
+
+		let check = repo.run(&["check", "--at", AT]);
+		check.expect_code(exit);
+		assert!(
+			check.stdout.contains("\nrepository: logs  not judged\n"),
+			"{}",
+			check.stdout
+		);
+		assert!(check.stdout.contains("\n0 passing"), "{}", check.stdout);
 	}
 }
 

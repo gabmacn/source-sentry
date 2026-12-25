@@ -248,7 +248,7 @@ pub struct Subject {
 	/// applied, or when an error stands in for the outcome: a record whose
 	/// seal is broken, whose file is missing, or which cannot be hashed, or a
 	/// live document that is missing or has a source that is missing or
-	/// cannot be hashed.
+	/// cannot be hashed, or a series whose cadence could not be computed.
 	pub judgement: Option<Judgement>,
 }
 
@@ -625,6 +625,19 @@ pub struct SeriesSubject {
 	pub head: Option<RepoPath>,
 	/// The cadence's evaluation, when the effective schedule has a cadence.
 	pub cadence: Option<SeriesCadence>,
+}
+
+impl SeriesSubject {
+	/// Whether the series has a cadence whose windows could not be computed,
+	/// because of an error that a diagnostic reports. Whether it is due,
+	/// overdue or has missed windows is then unknown, so it is not judged.
+	#[must_use]
+	pub fn lacks_cadence_status(&self) -> bool {
+		self
+			.cadence
+			.as_ref()
+			.is_some_and(|cadence| cadence.status.is_none())
+	}
 }
 
 /// A series' cadence, evaluated.

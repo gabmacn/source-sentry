@@ -425,3 +425,27 @@ fn every_incarnation_credits_its_own_window_even_with_identical_markers() {
 		}
 	}
 }
+
+/// A series whose cadence gives no window is not judged, and counts among no
+/// outcome, although its error leaves other series judged.
+#[test]
+fn a_series_whose_cadence_cannot_be_computed_is_not_judged() {
+	let repo = Repo::new(&[
+		(
+			REPOSITORY,
+			&config(
+				"    schedule:\n      grace: 4000000\n      cadence:\n        dtstart: \
+				 2026-01-01\n        rrule: 'FREQ=MONTHLY'\n",
+			),
+		),
+		("audits/audit-1.md", "audit 1"),
+	]);
+	let evaluation = repo.evaluate(day(1), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::DateOutOfRange]);
+
+	let audits = series(&evaluation, "audits");
+	assert!(audits.facts.is_empty());
+	assert_eq!(audits.judgement, None);
+	assert_eq!(outcome(series(&evaluation, "proposals")), Outcome::Pass);
+	assert_eq!(evaluation.summary.outcomes(Outcome::Pass), 1);
+}

@@ -448,13 +448,16 @@ fn judge_all(
 }
 
 /// Whether a subject can be judged. A document that is missing, or has an
-/// unavailable source or an invalid seal, has a diagnostic in place of a
-/// judgement.
+/// unavailable source or an invalid seal, and a series whose cadence could
+/// not be computed, have a diagnostic in place of a judgement.
 fn is_judged(subject: &Subject) -> bool {
-	match subject.document().map(|document| &document.state) {
-		Some(DocumentState::Live(live)) => !live.is_unjudgeable(),
-		Some(DocumentState::Record(record)) => record.state == RecordState::Intact,
-		None => true,
+	match &subject.kind {
+		SubjectKind::Document(document) => match &document.state {
+			DocumentState::Live(live) => !live.is_unjudgeable(),
+			DocumentState::Record(record) => record.state == RecordState::Intact,
+		},
+		SubjectKind::Unclaimed(_) => true,
+		SubjectKind::Series(series) => !series.lacks_cadence_status(),
 	}
 }
 
