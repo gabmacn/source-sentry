@@ -38,7 +38,9 @@ fn assert_credited(repo: &TestRepo) {
 	explanation.expect_code(0);
 	for date in ["2026-10-10", "2026-11-10"] {
 		assert!(
-			explanation.stdout.contains(&format!("counted from {date}")),
+			explanation
+				.stdout
+				.contains(&format!("counted from {date} UTC")),
 			"{}",
 			explanation.stdout
 		);
@@ -46,7 +48,7 @@ fn assert_credited(repo: &TestRepo) {
 	for due in ["2026-11-01", "2026-12-01"] {
 		assert!(
 			explanation.stdout.contains(&format!(
-				"cadence date {due}, last day {due}: credited to records/audit-1.md"
+				"cadence date {due} UTC, last day {due} UTC: credited to records/audit-1.md"
 			)),
 			"{}",
 			explanation.stdout
