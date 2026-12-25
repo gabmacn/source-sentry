@@ -143,6 +143,60 @@ fn a_deleted_document_is_not_judged() {
 	);
 }
 
+/// A deleted document has nothing to review, so neither its deadline nor the
+/// changes and dates behind it are shown, whether or not it was ever
+/// reviewed.
+#[test]
+fn a_deleted_document_has_no_deadline() {
+	let repo = TestRepo::init();
+	repo.write("docs/new.md", "# New\n");
+	repo.reviewed_guide();
+	repo
+		.run(&["track", "docs/new.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo.write("src/a.rs", "fn changed() {}\n");
+	repo.commit_at("2026-10-03T10:00:00Z");
+
+	let shown = repo.run(&["check", "--at", AT]).stdout;
+	assert!(shown.contains("src/a.rs changed in"), "{shown}");
+	repo.git(&["rm", "--quiet", "docs/guide.md", "docs/new.md"]);
+	repo.commit_at("2026-10-04T10:00:00Z");
+
+	let human = repo.run(&["check", "--at", AT]);
+	human.expect_code(3);
+	assert_eq!(
+		human.stdout.matches("not judged").count(),
+		2,
+		"{}",
+		human.stdout
+	);
+	assert!(!human.stdout.contains("src/a.rs"), "{}", human.stdout);
+
+	let report = repo
+		.run(&["check", "--at", AT, "--format", "json"])
+		.expect_code(3)
+		.json();
+	for file in ["docs/guide.md", "docs/new.md"] {
+		let subject = document(&report, file);
+		assert_eq!(subject["deadline"], json!(null), "{subject:#}");
+		assert_eq!(subject.get("unattested"), None, "{subject:#}");
+		assert_eq!(subject["sources"][0]["clock"], json!(null), "{subject:#}");
+
+		let explain = repo.run(&["explain", file, "--at", AT]);
+		explain.expect_code(3);
+		assert!(
+			explain.stdout.contains("none: no clock runs"),
+			"{}",
+			explain.stdout
+		);
+		assert!(
+			!explain.stdout.contains("counted from"),
+			"{}",
+			explain.stdout
+		);
+	}
+}
+
 #[test]
 fn downstream_details_name_a_due_document_through_an_unjudged_citation() {
 	let repo = TestRepo::init();

@@ -320,17 +320,18 @@ pub enum DocumentState {
 /// The evidence for a live document's facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveDocument {
-	/// Whether the document exists. A missing one has no facts and no
-	/// judgement: `missing-document` stands in for them.
+	/// Whether the document exists. A missing one has no facts, no clocks,
+	/// no deadline and no judgement: `missing-document` stands in for them.
 	pub presence: Presence,
 	/// When the document has never been reviewed, the clock of its
 	/// declaration, which started at the commit that introduced it. `None`
-	/// when the document has been reviewed.
+	/// when the document has been reviewed or is missing.
 	pub unattested: Option<Timing>,
 	/// Its reread schedule, evaluated, when one applies to it. `None` when
 	/// it has no reread schedule, when its reread schedule is invalid or its
 	/// last reread is dated in the future, which a configuration error
-	/// reports, and for a series entry awaiting its seal.
+	/// reports, for a series entry awaiting its seal, and for a missing
+	/// document.
 	pub reread: Option<Box<RereadClock>>,
 	/// Each source path, in declared order; a pattern contributes each of
 	/// its current matches and attested members, sorted by path.

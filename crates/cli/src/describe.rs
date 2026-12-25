@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
-use source_sentry_core::claims::{Diagnostic, DiagnosticKind};
+use source_sentry_core::claims::{Diagnostic, DiagnosticKind, Presence};
 use source_sentry_core::config::{Origin, Scope, project_of};
 use source_sentry_core::evaluate::schedule::{
 	Deadline, DeadlineKind, TimeZone,
@@ -485,7 +485,8 @@ fn source_changes(
 /// and were never attested, and its stale upstreams. An unattested document's
 /// sources are all unattested, which its facts already say. An upstream
 /// document that is due is named with the reason it is due, from `upstreams`,
-/// even through intermediate sources.
+/// even through intermediate sources. A missing document has nothing to
+/// review, so its sources' changes are not listed.
 pub(crate) fn changes<'a>(
 	workspace: &Workspace,
 	upstreams: &Upstreams<'a>,
@@ -497,6 +498,10 @@ pub(crate) fn changes<'a>(
 	let DocumentState::Live(live) = &document.state else {
 		return Vec::new();
 	};
+	if live.presence == Presence::Missing {
+		return Vec::new();
+	}
+
 	let mut mentioned = BTreeSet::new();
 	let sources = if live.unattested.is_none() {
 		let mut lines = source_changes(workspace, &live.sources);

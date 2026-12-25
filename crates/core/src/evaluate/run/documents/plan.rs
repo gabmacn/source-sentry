@@ -44,7 +44,8 @@ pub(in crate::evaluate::run) struct Planner<'i, 'm, 'c> {
 impl<'i> Planner<'i, '_, '_> {
 	/// Plans `claim`: resolves its settings and schedule, checks a sealed
 	/// record against its seal, and asks for every clock a live document
-	/// needs.
+	/// needs. A missing document has nothing to review or reread, so none of
+	/// its clocks count, and it gets no deadline.
 	pub(in crate::evaluate::run) fn document(
 		&mut self,
 		claim: &'i Claim,
@@ -61,8 +62,9 @@ impl<'i> Planner<'i, '_, '_> {
 				body: Body::Record(check),
 			};
 		}
+		let is_missing = claim.presence == Presence::Missing;
 		let schedule = self.scopes.schedule(&settings);
-		let reread = if self.rereads {
+		let reread = if self.rereads && !is_missing {
 			self.scopes.reread(&settings)
 		} else {
 			None
@@ -72,7 +74,7 @@ impl<'i> Planner<'i, '_, '_> {
 		// declaration, as an unattested document counts its review.
 		let never_reread = reread.is_some() && claim.declaration.reviewed.is_none();
 		let sites = sites(claim, self.inventory, self.scopes);
-		let declared = if unattested || never_reread {
+		let declared = if (unattested && !is_missing) || never_reread {
 			let slot = self.requests.start(Query {
 				project: self.inventory.project.clone(),
 				projects: self.inventory.projects.clone(),
@@ -106,6 +108,14 @@ impl<'i> Planner<'i, '_, '_> {
 				ResolvedSource::Pattern(source) => {
 					self.pattern(claim, source, &sites, unattested, &mut sources);
 				}
+			}
+		}
+		if is_missing {
+			for pending in &mut sources {
+				pending.slot = None;
+			}
+			for (_, slot) in &mut unattested_patterns {
+				*slot = None;
 			}
 		}
 		DocumentPlan {

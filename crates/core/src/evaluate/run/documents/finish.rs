@@ -181,9 +181,9 @@ impl Finisher<'_> {
 	/// awaiting its seal, it is only cited by the project evaluated, or its
 	/// last reread is dated after the instant of evaluation, which is
 	/// reported even when the document is only cited. `recurrence` is the
-	/// validated local reread schedule, or `None` for a cited document or an
-	/// invalid schedule. `declared` answers its declaration's clock when
-	/// it was never reread.
+	/// validated local reread schedule, or `None` for a cited or missing
+	/// document or an invalid schedule. `declared` answers its declaration's
+	/// clock when it was never reread.
 	///
 	/// The count starts at the stored instant of its last reread, or, for a
 	/// document never reread, at its declaration's clock. A declaration that

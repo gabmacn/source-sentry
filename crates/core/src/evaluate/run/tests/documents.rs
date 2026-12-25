@@ -11,7 +11,7 @@ use super::{
 };
 use crate::claims::{DiagnosticKind, Mode};
 use crate::config::{Origin, Scope};
-use crate::evaluate::run::{DocumentState, SourceState, Timing};
+use crate::evaluate::run::{DocumentState, Evaluation, SourceState, Timing};
 use crate::evaluate::schedule::{Deadline, DeadlineKind};
 use crate::evaluate::settings::SettingOrigin;
 use crate::model::{DocumentId, Fact, Outcome};
@@ -34,8 +34,26 @@ fn one_source(extra: &serde_json::Value) -> Repo {
 	])
 }
 
-/// A tracked document that the snapshot lacks has no fact and no outcome,
-/// whatever its sources and its schedules say, and gives its dependants no
+/// Checks that none of the live documents `files` has a clock or a deadline.
+fn assert_no_clocks(evaluation: &Evaluation, files: &[&str]) {
+	for file in files {
+		let subject = document(evaluation, file);
+		assert_eq!(subject.deadline, None, "{file}");
+		let DocumentState::Live(live) = &subject.document().unwrap().state else {
+			panic!("{file} is not a live document");
+		};
+		assert_eq!(live.unattested, None, "{file}");
+		assert_eq!(live.reread, None, "{file}");
+		assert!(
+			live.source_timings().all(|timing| *timing == Timing::Idle),
+			"{file}: {live:?}"
+		);
+	}
+}
+
+/// A tracked document that the snapshot lacks has no fact, no clock, no
+/// deadline and no outcome, whatever its sources and its schedules say, and
+/// gives its dependants no
 /// `upstream-stale`. A document that names it as a source is not judged
 /// either; one whose pattern matched it is `stale`, as for any removed
 /// member. A remote document has no file to miss, so it is judged.
@@ -102,7 +120,10 @@ fn a_missing_document_has_no_facts_and_no_outcome() {
 			&[Fact::Due, Fact::Overdue, Fact::Unattested],
 		),
 	] {
-		assert_eq!(facts(document(&present, file)), expected, "{file}");
+		let subject = document(&present, file);
+		assert_eq!(facts(subject), expected, "{file}");
+		let is_fresh = expected == [Fact::Fresh];
+		assert_eq!(subject.deadline.is_none(), is_fresh, "{file}");
 	}
 
 	let gone = [
@@ -125,6 +146,7 @@ fn a_missing_document_has_no_facts_and_no_outcome() {
 		assert_eq!(facts(subject), [], "{file}");
 		assert_eq!(subject.judgement, None, "{file}");
 	}
+	assert_no_clocks(&evaluation, &gone);
 
 	assert_eq!(
 		facts(document(&evaluation, "docs/by-pattern.md")),

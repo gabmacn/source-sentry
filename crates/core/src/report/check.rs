@@ -312,7 +312,7 @@ pub struct DocumentReport {
 	pub due_upstreams: Vec<String>,
 	/// The clock of a document that has never been reviewed, which started
 	/// at the commit that declared it. Present only for
-	/// unattested documents.
+	/// unattested documents that exist.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub unattested: Option<ClockReport>,
 }
