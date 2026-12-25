@@ -1823,6 +1823,77 @@ fn the_commits_that_changed_a_source_are_listed() {
 	assert!(app.log()[0].1.ends_with("docs/a.md · 1 source alone"));
 }
 
+/// A file that was never reviewed has no review to list commits from, not
+/// even that of its pattern: `h` lists its latest commits, those from before
+/// it became a source included.
+#[test]
+fn a_file_never_reviewed_lists_its_latest_commits() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"pattern": "/src/*.rs"}]}}));
+	repo.attest("docs/a.md");
+	let commit = |subject: &str| {
+		repo.git(&["add", "--all"]);
+		repo.git(&["commit", "--quiet", "-m", subject]);
+	};
+	commit("Record the review");
+	repo.write("src/c.rs", "first c\n");
+	commit("Add c");
+	repo.write("lib/old.rs", "first old\n");
+	commit("Add old");
+	repo.write("lib/old.rs", "second old\n");
+	commit("Change old");
+	let mut lockfile: serde_json::Value =
+		serde_json::from_str(&repo.read("source-sentry.lock")).unwrap();
+	lockfile["documents"]["docs/a.md"]["sources"]
+		.as_array_mut()
+		.unwrap()
+		.push(json!({"path": "/lib/old.rs"}));
+	repo.write("source-sentry.lock", &lockfile.to_string());
+	commit("Declare old");
+	repo.write("src/d.rs", "first d\n");
+	repo.git(&["add", "--all"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+
+	press(&mut app, &[Key::Right]);
+	let mut histories = Vec::new();
+	for _ in 0..3 {
+		press(&mut app, &[Key::Char('h')]);
+		let Some(Overlay::History(past, 0)) = app.overlay() else {
+			panic!("expected the history, not {:?}", app.overlay());
+		};
+		let subjects: Vec<_> = past
+			.commits
+			.iter()
+			.map(|commit| commit.subject.clone())
+			.collect();
+		histories.push((
+			past.path.clone(),
+			past.head.clone(),
+			subjects.join(", "),
+			past.uncommitted,
+		));
+		press(&mut app, &[Key::Escape, Key::Down]);
+	}
+	histories.sort();
+
+	let head = "It was never reviewed: its latest commits.";
+	let expected = [
+		("lib/old.rs", "Change old, Add old", false),
+		("src/c.rs", "Add c", false),
+		("src/d.rs", "", true),
+	]
+	.map(|(path, subjects, uncommitted)| {
+		(
+			path.to_owned(),
+			head.to_owned(),
+			subjects.to_owned(),
+			uncommitted,
+		)
+	});
+	assert_eq!(histories, expected);
+}
+
 /// A key acts on what is selected, and the last row offers only what
 /// applies to it: a history on a source, the list of sources and picking on
 /// a document, neither on the document's name, the header or the label of

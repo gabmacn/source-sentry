@@ -104,7 +104,7 @@ impl Listed {
 }
 
 /// What the box of a source's history shows: the commits that changed the
-/// source since its review.
+/// source since its review, or its latest ones when it was never reviewed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct Past {
 	/// The source's path.
@@ -448,7 +448,8 @@ impl App<'_> {
 
 	/// The history of the selected changed file: the commits from the one
 	/// where it came to differ from its review, as the evaluation dated it,
-	/// or its latest commits when that commit is not known.
+	/// or its latest commits when that commit is not known or the file was
+	/// never reviewed.
 	fn past(&self) -> Result<Option<Past>, Failure> {
 		let Some(shown) = &self.shown else {
 			return Ok(None);
@@ -483,12 +484,22 @@ impl App<'_> {
 						.iter()
 						.find(|report| report.path == entry.path)
 				});
-		let timing = report.map(|report| &report.timing);
+
+		// A pattern's review says nothing of a file that it matches since, and
+		// the clock of such a file runs from its declaration, not a review.
+		let never_reviewed = matches!(entry.baseline, Baseline::Unattested);
+		let timing = report
+			.map(|report| &report.timing)
+			.filter(|_| !never_reviewed);
 		let reviewed = source
 			.reviewed
 			.as_ref()
 			.map(|review| self.review_instant(&shown.id, review));
 		let (since, head) = match (timing, reviewed) {
+			_ if never_reviewed => (
+				None,
+				"It was never reviewed: its latest commits.".to_owned(),
+			),
 			(Some(Timing::Started(clock)), Some(at)) => (
 				Some(&clock.start.commit),
 				format!("The commits that changed it since its review of {at}."),
@@ -501,16 +512,12 @@ impl App<'_> {
 				None,
 				"No commit has changed it since its review.".to_owned(),
 			),
-			(_, None) => (
-				None,
-				"It was never reviewed: its latest commits.".to_owned(),
-			),
-			(Some(Timing::Unknown), Some(_)) => (
+			(Some(Timing::Unknown), _) => (
 				None,
 				"Its reviewed version is missing from first-parent history. Showing latest commits."
 					.to_owned(),
 			),
-			(_, Some(_)) => (None, "Showing latest commits.".to_owned()),
+			_ => (None, "Showing latest commits.".to_owned()),
 		};
 		let repository = &self.workspace().repository;
 		let listed = if matches!(timing, Some(Timing::NotStarted(_))) {
