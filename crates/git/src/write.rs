@@ -59,7 +59,8 @@ use std::{
 use source_sentry_core::model::RecordedPaths;
 use source_sentry_core::mutate::canonical_problem;
 use source_sentry_core::ports::{
-	BackendError, Canonical, ObjectId, Precondition, Refusal, RepoPath, WritePlan,
+	BackendError, Canonical, ObjectId, PlannedWrite, Precondition, Refusal,
+	RepoPath, WritePlan,
 };
 
 use self::{
@@ -393,14 +394,9 @@ impl GitRepository {
 		for write in &plan.writes {
 			if let Err(error) = check_sparse_path(&index, &write.path) {
 				blockers.push(error);
-			} else if write.precondition == Precondition::Absent
-				&& !index.contains_key(&write.path)
-			{
+			} else if is_new(&index, write) {
 				match inspect(work_dir, &write.path) {
-					Ok(target) if target.original.is_none() => {
-						created.push(write.path.clone());
-					}
-					Ok(_) => {}
+					Ok(_) => created.push(write.path.clone()),
 					Err(error) => blockers.push(error),
 				}
 			}
@@ -575,13 +571,15 @@ impl GitRepository {
 			.iter()
 			.map(|delete| inspect_delete(work_dir, delete))
 			.collect::<Result<Vec<_>, _>>()?;
-		let created: Vec<RepoPath> = writes
+
+		// An untracked file may already exist at a new path. Verification
+		// refuses it, but a path that git could not record is reported first:
+		// adding or moving that file would not let the plan apply.
+		let created: Vec<RepoPath> = plan
+			.writes
 			.iter()
-			.filter(|target| {
-				target.inspected.original.is_none()
-					&& !index.contains_key(&target.write.path)
-			})
-			.map(|target| target.write.path.clone())
+			.filter(|write| is_new(&index, write))
+			.map(|write| write.path.clone())
 			.collect();
 		self.check_markable(&created, Err)?;
 		self.verify(&index, &writes, &deletes)?;
@@ -704,6 +702,16 @@ impl GitRepository {
 			changed: left.changed,
 		})
 	}
+}
+
+/// Whether the plan creates a file that the index does not hold, which is
+/// then marked intent-to-add. A tracked file deleted from the working tree
+/// is recreated instead: the index already records its path.
+fn is_new(
+	index: &BTreeMap<RepoPath, IndexRecord>,
+	write: &PlannedWrite,
+) -> bool {
+	write.precondition == Precondition::Absent && !index.contains_key(&write.path)
 }
 
 /// Refuses an indexed path whose skip-worktree mark excludes it.

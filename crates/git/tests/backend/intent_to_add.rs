@@ -191,6 +191,73 @@ fn ignored_new_files_are_refused() {
 	assert!(!repo.path().join("docs").exists());
 }
 
+/// An untracked file at an ignored path is reported as ignored, both before
+/// and when the plan is applied: `git add` would refuse that file.
+#[test]
+fn ignored_files_that_exist_are_reported_as_ignored() {
+	let repo = TestRepo::init();
+	repo.write(".gitignore", "*.lock\n");
+	repo.commit_all("ignore lockfiles");
+	repo.write("docs/source-sentry.lock", "existing\n");
+
+	let plan = WritePlan {
+		writes: vec![create("docs/source-sentry.lock", "{}\n")],
+		deletes: Vec::new(),
+	};
+	let blockers = repo.open().preview_blockers(&plan).unwrap();
+	assert!(
+		matches!(
+			blockers.as_slice(),
+			[ApplyError::Unwritable {
+				reason: Unwritable::Ignored,
+				..
+			}]
+		),
+		"{blockers:?}"
+	);
+	let result = repo.open().apply(&plan);
+	assert!(
+		matches!(
+			result,
+			Err(ApplyError::Unwritable {
+				reason: Unwritable::Ignored,
+				..
+			})
+		),
+		"{result:?}"
+	);
+	assert_eq!(repo.read("docs/source-sentry.lock"), b"existing\n");
+}
+
+/// An untracked file that git could record is stale input, not a blocker.
+#[test]
+fn untracked_files_that_exist_make_the_plan_stale() {
+	let repo = TestRepo::init();
+	repo.write("a.md", "a\n");
+	repo.commit_all("add a document");
+	repo.write("source-sentry.lock", "existing\n");
+
+	let plan = WritePlan {
+		writes: vec![create("source-sentry.lock", "{}\n")],
+		deletes: Vec::new(),
+	};
+	let blockers = repo.open().preview_blockers(&plan).unwrap();
+	assert!(blockers.is_empty(), "{blockers:?}");
+	let result = repo.open().apply(&plan);
+	assert!(
+		matches!(
+			result,
+			Err(ApplyError::Stale {
+				expected: None,
+				actual: Some(_),
+				..
+			})
+		),
+		"{result:?}"
+	);
+	assert_eq!(repo.read("source-sentry.lock"), b"existing\n");
+}
+
 #[test]
 fn a_sparse_index_marks_files_inside_the_cone_only() {
 	let repo = TestRepo::init();
