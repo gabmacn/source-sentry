@@ -27,6 +27,7 @@ fn compared(changed: Option<bool>) -> DocumentDiff {
 						oid: fake_oid(now),
 						content: None,
 					},
+					unmerged: false,
 				}],
 				reviewed: None,
 			}

@@ -65,6 +65,19 @@ pub(super) enum SourceState {
 	},
 }
 
+impl SourceState {
+	/// Every file of the source: the path of a path source, or every current
+	/// match and attested member of a pattern.
+	pub(super) fn files(&self) -> BTreeSet<&RepoPath> {
+		match self {
+			Self::Path { path, .. } => BTreeSet::from([path]),
+			Self::Pattern { matches, members } => {
+				matches.keys().chain(members.keys()).collect()
+			}
+		}
+	}
+}
+
 impl Observed {
 	/// The expectations that describe the selection: each current file, and
 	/// each attested member that has left its pattern and that no other

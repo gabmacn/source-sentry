@@ -198,6 +198,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			declared: "source-sentry.lock".to_owned(),
 		},
+		MutateError::UnmergedSources {
+			document: local("a.md"),
+			paths: vec![path("a.rs"), outside()],
+		},
 		MutateError::EmptyPattern {
 			document: local("a.md"),
 			pattern: "*.none".to_owned(),
@@ -477,7 +481,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 62);
+	assert_eq!(kinds.len(), 63);
 }
 
 /// Refusals about files at the repository root.
@@ -531,6 +535,7 @@ the selection names no source of `a.md`; name at least one declared path or patt
 `a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
 the source `../src/lib.rs` of `a.md` is `src/lib.rs`, which is not tracked in this snapshot. Restore the file or correct the path; only a pattern's membership can acknowledge a removal
 the source `source-sentry.lock` of `a.md` names a Source Sentry lockfile. A lockfile cannot be a source: recording a review rewrites it and makes the document stale again. Choose a source file instead
+`a.md` cannot be attested while git lists `a.rs`, `src/lib.rs` as unmerged. Resolve the conflict and stage the resolution with `git --literal-pathspecs add -- a.rs src/lib.rs` first
 the new pattern `*.none` of `a.md` matches no tracked file, and a new pattern that matches nothing is never recorded. Correct the pattern, or add its files to git first
 the source `vendor/**` of `a.md` names `vendor/lib`, which is a submodule. Source Sentry does not support submodules: name files outside it, or narrow the pattern to leave it out
 the snapshot does not match the expectations for `a.md`:
@@ -634,6 +639,7 @@ the selection names no source of `docs/a.md`; name at least one declared path or
 `docs/a.md` declares no source `y.rs`; its sources are `x.rs`, `*.md`
 the source `../src/lib.rs` of `docs/a.md` is `src/lib.rs`, which is not tracked in this snapshot. Restore the file or correct the path; only a pattern's membership can acknowledge a removal
 the source `source-sentry.lock` of `docs/a.md` names a Source Sentry lockfile. A lockfile cannot be a source: recording a review rewrites it and makes the document stale again. Choose a source file instead
+`docs/a.md` cannot be attested while git lists `docs/a.rs`, `src/lib.rs` as unmerged. Resolve the conflict and stage the resolution with `git --literal-pathspecs add -- docs/a.rs src/lib.rs` first
 the new pattern `*.none` of `docs/a.md` matches no tracked file, and a new pattern that matches nothing is never recorded. Correct the pattern, or add its files to git first
 the source `vendor/**` of `docs/a.md` names `docs/vendor/lib`, which is a submodule. Source Sentry does not support submodules: name files outside it, or narrow the pattern to leave it out
 the snapshot does not match the expectations for `docs/a.md`:

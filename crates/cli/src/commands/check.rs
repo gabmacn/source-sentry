@@ -480,7 +480,7 @@ fn add_git_hints(workspace: &Workspace, evaluation: &mut Evaluation) {
 		) {
 			let path = &diagnostic.location.file;
 			let stage = (diagnostic.kind == DiagnosticKind::CrlfInUnmergedIndex)
-				.then(|| workspace.git_stage_resolution(path));
+				.then(|| workspace.git_stage_resolution(&[path]));
 			diagnostic.message = Diagnostic::crlf_in_index_message(
 				&workspace.display_path(path),
 				stage.as_deref(),

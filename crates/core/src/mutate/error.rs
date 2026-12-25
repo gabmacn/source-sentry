@@ -182,6 +182,14 @@ pub enum MutateError {
 		/// The source as declared.
 		declared: String,
 	},
+	/// Selected sources that git lists as unmerged, whose content is not
+	/// decided yet.
+	UnmergedSources {
+		/// The document.
+		document: DocumentId,
+		/// The unmerged files, sorted.
+		paths: Vec<RepoPath>,
+	},
 	/// A new pattern that matches nothing.
 	EmptyPattern {
 		/// The document.
@@ -697,6 +705,15 @@ impl MutateError {
 				 source file instead",
 				document = context.document(document),
 			),
+			Self::UnmergedSources { document, paths } => write!(
+				formatter,
+				"`{document}` cannot be attested while git lists {files} as \
+				 unmerged. Resolve the conflict and stage the resolution with \
+				 `{stage}` first",
+				document = context.document(document),
+				files = quoted(paths.iter().map(|path| context.path(path))),
+				stage = context.command(&Suggestion::StageResolution(paths)),
+			),
 			Self::EmptyPattern { document, pattern } => write!(
 				formatter,
 				"the new pattern `{pattern}` of `{document}` matches no tracked \
@@ -987,7 +1004,8 @@ impl MutateError {
 				 `{stage}`, or stage its deletion with `{unstage}` if its entries \
 				 are meant to go, and run the command again",
 				shown = context.path(path),
-				stage = context.command(&Suggestion::StageResolution(path)),
+				stage = context
+					.command(&Suggestion::StageResolution(std::slice::from_ref(path))),
 				unstage = context.command(&Suggestion::StageDeletion(path)),
 			),
 			Self::InvalidFrontmatter { document, error } => write!(
@@ -1229,7 +1247,7 @@ pub fn canonical_problem<C: RenderContext + ?Sized>(
 			"the conflicted index holds it with CRLF line endings although its \
 			 attributes ask git to normalize it. Resolve the conflict, stage \
 			 the resolution with `{}`, then run `{}`",
-			context.command(&Suggestion::StageResolution(path)),
+			context.command(&Suggestion::StageResolution(std::slice::from_ref(path))),
 			context.command(&Suggestion::Renormalize(path))
 		),
 		Refusal::Submodule => {

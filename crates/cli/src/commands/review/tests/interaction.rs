@@ -901,3 +901,39 @@ fn a_failed_refresh_after_a_bulk_write_reports_the_review_as_recorded() {
 	assert_eq!(script.messages, ["Recorded docs/a.md."]);
 	assert!(repo.entry("docs/a.md")["sources"][0]["oid"].is_string());
 }
+
+/// A source that git lists as unmerged is announced with the document, and an
+/// answer for it is refused without ending the session.
+#[test]
+fn an_unmerged_source_is_announced_and_not_recorded() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]}
+	}));
+	repo.conflict("src/a.rs");
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::Yes)),
+			Step::Answer(Some(Answer::Next)),
+			Step::Answer(Some(Answer::Yes)),
+		],
+	);
+
+	repo.run(&[], &mut script).unwrap_err();
+
+	assert!(
+		script.displays[0].contains("Git lists a file of `/src/a.rs` as unmerged"),
+		"{}",
+		script.displays[0]
+	);
+	assert!(
+		script.messages[0].starts_with(
+			"docs/a.md was not recorded: `docs/a.md` cannot be attested while git lists `src/a.rs` as unmerged."
+		),
+		"{}",
+		script.messages[0]
+	);
+	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_object());
+}

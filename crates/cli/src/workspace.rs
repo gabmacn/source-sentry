@@ -327,9 +327,9 @@ impl Workspace {
 		self.git_command(&["--literal-pathspecs", "add", "--renormalize"], &[path])
 	}
 
-	/// The command that stages the resolution of the conflict at `path`.
-	pub(crate) fn git_stage_resolution(&self, path: &RepoPath) -> String {
-		self.git_command(&["--literal-pathspecs", "add"], &[path])
+	/// The command that stages the resolution of the conflicts at `paths`.
+	pub(crate) fn git_stage_resolution(&self, paths: &[&RepoPath]) -> String {
+		self.git_command(&["--literal-pathspecs", "add"], paths)
 	}
 
 	/// The command that fetches the history a shallow clone lacks.

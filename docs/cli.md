@@ -561,6 +561,11 @@ whether or not anything changed.
   warning, without becoming `unattested` or regaining its declaration
   deadline. It can still be selected, and `--reconfirm` records its review
   afresh.
+- **A source in a merge conflict** cannot be attested until its resolution is
+  staged: while git lists a file of the selection as unmerged, `attest` and
+  `review` refuse to record it, and `diff` shows its changes without an
+  `attest` command. The message prints the `git add` command to run once the
+  conflict is resolved.
 - **`--source`** selects a path source by the file it resolves to from the
   current directory, from the document's project root with `/`, or from the
   repository root with `:/`. A pattern is selected by its exact declared

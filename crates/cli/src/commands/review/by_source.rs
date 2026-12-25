@@ -91,6 +91,7 @@ mod tests {
 				oid: oid('2'),
 				content: Some(vec![2]),
 			},
+			unmerged: false,
 		};
 		let first = Change::of(&entry);
 		assert!(available(&entry));

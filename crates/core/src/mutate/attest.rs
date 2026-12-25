@@ -150,6 +150,8 @@ const TOLERATED: &[DiagnosticKind] = &[DiagnosticKind::MissingSource];
 /// - for a selected pattern with no review or attested members that matches
 ///   nothing ([`MutateError::EmptyPattern`]);
 /// - for a file without a canonical oid;
+/// - when git lists a selected source, or a current or attested member of a
+///   selected pattern, as unmerged ([`MutateError::UnmergedSources`]);
 /// - when the selection is empty and `reread` is not set
 ///   ([`MutateError::NothingToAttest`]);
 /// - when expectations are given and the snapshot differs from them in any
@@ -186,6 +188,7 @@ pub fn attest_with_mode<S: Snapshot>(
 	}
 	repo.refuse_errors(&claim.document, TOLERATED)?;
 	let observed = observe(&repo, claim, &request.selection)?;
+	refuse_unmerged_sources(&repo, claim, &observed)?;
 	let expectations = observed.expectations();
 	if let Some(given) = &request.expectations {
 		let mismatches = compare(&expectations, given);
@@ -247,6 +250,36 @@ pub fn attest_with_mode<S: Snapshot>(
 			completion_check,
 		},
 	})
+}
+
+/// Refuses a selection with a file in a merge conflict whose resolution is
+/// not staged. A member that has left its pattern counts too: git may still
+/// list it as unmerged after it was deleted from disk.
+fn refuse_unmerged_sources<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	claim: &Claim,
+	observed: &Observed,
+) -> Result<(), MutateError> {
+	let files: BTreeSet<&RepoPath> = observed
+		.sources
+		.iter()
+		.flat_map(|source| source.state.files())
+		.collect();
+	let mut paths = Vec::new();
+	for file in files {
+		if repo.snapshot.is_unmerged(file)? {
+			paths.push(file.clone());
+		}
+	}
+
+	if paths.is_empty() {
+		Ok(())
+	} else {
+		Err(MutateError::UnmergedSources {
+			document: claim.document.clone(),
+			paths,
+		})
+	}
 }
 
 /// Refuses a selected pattern that was never attested and matches nothing.

@@ -1,6 +1,7 @@
 //! `diff`: each source's changes since its attestation, and the `attest`
-//! command that binds exactly what was shown, unless a selected pattern
-//! matches nothing and was never attested, which `attest` refuses.
+//! command that binds exactly what was shown, unless `attest` would refuse
+//! the selection: a pattern that matches nothing and was never attested, or a
+//! source that git lists as unmerged.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -51,10 +52,7 @@ pub(super) fn run(
 		&selection,
 	)
 	.map_err(|error| Failure::mutate(workspace, &error))?;
-	let refused = compared
-		.sources
-		.iter()
-		.any(SourceDiff::is_unrecorded_empty_pattern);
+	let refused = compared.sources.iter().any(SourceDiff::is_refused);
 	let attest = if refused {
 		None
 	} else {
@@ -254,7 +252,7 @@ fn option(command: &mut Vec<String>, flag: &str, value: String) {
 
 /// The human output: each source with its files and their diffs, then the
 /// `attest` command on its own line, last. Without a command, because a
-/// selected pattern cannot be attested, it ends by saying so.
+/// selected source cannot be attested, it ends by saying so.
 fn render(
 	workspace: &Workspace,
 	compared: &DocumentDiff,
@@ -299,11 +297,7 @@ fn render(
 			"\nNo `attest` command is given, because `attest` refuses this \
 			 selection as it stands.",
 		);
-		if !compared
-			.sources
-			.iter()
-			.all(SourceDiff::is_unrecorded_empty_pattern)
-		{
+		if !compared.sources.iter().all(SourceDiff::is_refused) {
 			text.push_str(
 				" To review the other sources alone, run `diff` again and name \
 				 each of them with `--source`.",
@@ -368,6 +362,14 @@ fn entry_text(workspace: &Workspace, text: &mut String, entry: &EntryDiff) {
 		"  {}  {status}",
 		output::bold(&workspace.display_path(&entry.path))
 	);
+	if entry.unmerged {
+		let _ = writeln!(
+			text,
+			"  git lists it as unmerged, so `attest` refuses it: resolve the \
+			 conflict and stage the resolution with `{}`",
+			workspace.git_stage_resolution(&[&entry.path])
+		);
+	}
 	if !entry.is_changed() {
 		return;
 	}
@@ -555,6 +557,7 @@ mod tests {
 			path: RepoPath::new("src/a.rs").unwrap(),
 			baseline,
 			current,
+			unmerged: false,
 		};
 		let versions = versions(&entry);
 		let texts = match versions.texts {

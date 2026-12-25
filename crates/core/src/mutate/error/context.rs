@@ -35,8 +35,8 @@ pub enum Suggestion<'a> {
 	CheckHead,
 	/// Renormalize a file in git's index.
 	Renormalize(&'a RepoPath),
-	/// Stage the working-tree resolution of a merge conflict.
-	StageResolution(&'a RepoPath),
+	/// Stage the working-tree resolution of a merge conflict in each file.
+	StageResolution(&'a [RepoPath]),
 	/// Restore a file that was deleted from the working tree from git's index.
 	Restore(&'a RepoPath),
 	/// Stage the deletion of a file that the working tree lacks.
@@ -78,8 +78,9 @@ impl RenderContext for RecordedPaths {
 		match suggestion {
 			Suggestion::CheckHead => "source-sentry check --rev HEAD".to_owned(),
 			Suggestion::Renormalize(_) => "git add --renormalize .".to_owned(),
-			Suggestion::StageResolution(path) => {
-				format!("git --literal-pathspecs add -- {path}")
+			Suggestion::StageResolution(paths) => {
+				let paths: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
+				format!("git --literal-pathspecs add -- {}", paths.join(" "))
 			}
 			Suggestion::Restore(path) => {
 				format!("git --literal-pathspecs restore -- {path}")

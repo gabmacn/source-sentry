@@ -344,3 +344,48 @@ fn a_selection_that_attest_refuses_gets_no_command() {
 		.json();
 	replay(&repo, &report).expect_code(0);
 }
+
+/// While a source is in a merge conflict, `attest` refuses it and `diff`
+/// gives no `attest` command. Both print the command that stages the
+/// resolution, after which the review is recorded.
+#[test]
+fn an_unmerged_source_is_reviewed_once_its_resolution_is_staged() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.git(&["switch", "--quiet", "--create", "topic"]);
+	repo.write("src/a.rs", "fn topic() {}\n");
+	repo.commit_at("2026-10-03T10:00:00Z");
+	repo.git(&["switch", "--quiet", "main"]);
+	repo.write("src/a.rs", "fn main() {}\n");
+	repo.commit_at("2026-10-04T10:00:00Z");
+	let ours = repo.git(&["rev-parse", "main:src/a.rs"]);
+	let theirs = repo.git(&["rev-parse", "topic:src/a.rs"]);
+	repo.git(&["rm", "--quiet", "--cached", "src/a.rs"]);
+	repo.git_input(
+		&["update-index", "--index-info"],
+		&format!("100644 {ours} 2\tsrc/a.rs\n100644 {theirs} 3\tsrc/a.rs\n"),
+	);
+	std::fs::write(repo.path().join("src/a.rs"), "fn resolved() {}\n").unwrap();
+	let stage = "git --literal-pathspecs add -- ../src/a.rs";
+
+	let refused = repo.run_in("docs", &["attest", "guide.md", "--yes"]);
+	refused.expect_code(2);
+	assert!(
+		refused.stderr.contains(&format!("`{stage}`")),
+		"{refused:?}"
+	);
+	let shown = repo.run_in("docs", &["diff", "guide.md"]);
+	shown.expect_code(0);
+	assert!(shown.stdout.contains("+fn resolved() {}"), "{shown:?}");
+	assert!(shown.stdout.contains(&format!("`{stage}`")), "{shown:?}");
+	assert!(shown.stdout.contains("No `attest` command"), "{shown:?}");
+	let report = repo.run(&["diff", "docs/guide.md", "--format", "json"]);
+	assert!(report.json()["attest"].is_null(), "{report:?}");
+
+	repo.run_shell_in("docs", stage).expect_code(0);
+	let report = repo.run(&["diff", "docs/guide.md", "--format", "json"]);
+	assert!(report.json()["attest"].is_array(), "{report:?}");
+	repo
+		.run_in("docs", &["attest", "guide.md", "--yes"])
+		.expect_code(0);
+}

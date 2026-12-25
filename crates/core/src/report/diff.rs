@@ -45,8 +45,8 @@ pub struct DiffReport {
 	pub project: String,
 	/// The arguments of the `attest` command that binds exactly what was
 	/// shown, expectations included, starting with the program's name, or
-	/// `null` when a selected pattern matches nothing and was never
-	/// attested, which `attest` refuses.
+	/// `null` when `attest` would refuse the selection: a pattern matches
+	/// nothing and was never attested, or git lists a file as unmerged.
 	pub attest: Option<Vec<String>>,
 	/// The document.
 	pub document: String,

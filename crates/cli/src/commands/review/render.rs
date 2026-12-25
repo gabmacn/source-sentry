@@ -176,6 +176,13 @@ pub(super) fn changes(
 		if changes::is_unmatched(source) {
 			text.push_str("  A source pattern matches no file and was never attested; correct it before recording a review.\n");
 		}
+		if source.entries.iter().any(|entry| entry.unmerged) {
+			let _ = writeln!(
+				text,
+				"  Git lists a file of `{}` as unmerged; resolve the conflict and stage the resolution before recording a review.",
+				source.declared
+			);
+		}
 		for entry in source.entries.iter().filter(|entry| entry.is_changed()) {
 			let previous = shared.as_ref().and_then(|shared| shared.previous(entry));
 			if pending > 0 && (previous.is_none() || !reused) {

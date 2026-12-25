@@ -154,6 +154,8 @@ with `git add`, even before it is committed.
   reported with a `git add --renormalize` command for that file, because
   hashing and adding would otherwise disagree about its content. If the
   file is in a merge conflict, resolve it and stage the resolution first.
+- A file that git still lists as **unmerged** can be compared, but `attest`
+  and `review` refuse it until its resolution is staged.
 - A **symbolic link** is compared as git stores it and is never followed.
   Declare the file it points to as a source of its own.
 - A **directory junction** on Windows is an ordinary directory to git, so the

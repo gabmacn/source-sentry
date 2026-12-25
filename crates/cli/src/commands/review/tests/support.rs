@@ -2,7 +2,8 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use source_sentry_core::model::{DocumentId, RepoPath};
@@ -102,6 +103,26 @@ impl Repo {
 			String::from_utf8_lossy(&output.stderr)
 		);
 		String::from_utf8(output.stdout).unwrap().trim().to_owned()
+	}
+
+	/// Lists a committed file as unmerged in the index, as a merge conflict
+	/// leaves it. The working tree is left alone.
+	pub(super) fn conflict(&self, path: &str) {
+		let blob = self.git(&["rev-parse", &format!("HEAD:{path}")]);
+		self.git(&["rm", "--quiet", "--cached", path]);
+
+		let mut child = Command::new("git")
+			.args(["update-index", "--index-info"])
+			.current_dir(self.directory.path())
+			.stdin(Stdio::piped())
+			.spawn()
+			.unwrap();
+		let mut stdin = child.stdin.take().unwrap();
+		for stage in [2, 3] {
+			writeln!(stdin, "100644 {blob} {stage}\t{path}").unwrap();
+		}
+		drop(stdin);
+		assert!(child.wait().unwrap().success());
 	}
 
 	/// Commits the fixture, preserving source baselines in the object database.

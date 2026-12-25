@@ -177,3 +177,64 @@ fn an_untracked_document_is_refused() {
 	.unwrap_err();
 	assert!(matches!(error, MutateError::NotTracked { .. }), "{error:?}");
 }
+
+/// `attest` refuses a selection with a file that git lists as unmerged: a
+/// path source, a match of a pattern, or an attested member that was deleted
+/// from disk. `diff` still shows it, and says that it is refused.
+#[test]
+fn unmerged_sources_are_shown_and_not_attested() {
+	let document = local("docs/guide.md");
+	for (file, source, other) in [
+		("src/a.rs", "/src/a.rs", "/db/*.sql"),
+		("db/1.sql", "/db/*.sql", "/src/a.rs"),
+		("db/0.sql", "/db/*.sql", "/src/a.rs"),
+	] {
+		let (history, tree) = setup();
+		let tree = Tree::of(tree.snapshot.with_conflict(file));
+		let compare = |selection: &Selection| {
+			diff(
+				&tree.snapshot,
+				&history,
+				&tree.inventory,
+				&document,
+				selection,
+			)
+			.unwrap()
+		};
+		let review = |selection: Selection, expectations| {
+			attest(
+				&tree.snapshot,
+				&tree.inventory,
+				&AttestRequest {
+					document: document.clone(),
+					selection,
+					expectations,
+					reviewer: Some(REVIEWER.to_owned()),
+					at: at(),
+					reread: false,
+				},
+			)
+		};
+
+		let shown = compare(&Selection::All);
+		let refused: Vec<&str> = shown
+			.sources
+			.iter()
+			.filter(|source| source.is_refused())
+			.map(|source| source.declared.as_str())
+			.collect();
+		assert_eq!(refused, [source]);
+		for expectations in [None, Some(shown.expectations)] {
+			let result = review(Selection::All, expectations);
+			assert!(
+				matches!(&result, Err(MutateError::UnmergedSources { paths, .. })
+					if paths == &[path(file)]),
+				"{file}: {result:?}"
+			);
+		}
+
+		let selection = Selection::Sources(vec![other.to_owned()]);
+		assert!(!compare(&selection).sources[0].is_refused());
+		review(selection, None).unwrap();
+	}
+}

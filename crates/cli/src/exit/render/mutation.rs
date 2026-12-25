@@ -124,9 +124,9 @@ impl RenderContext for WorkspaceContext<'_> {
 				format!("{} check --rev HEAD", self.workspace.command_prefix())
 			}
 			Suggestion::Renormalize(path) => self.workspace.git_renormalize(path),
-			Suggestion::StageResolution(path) => {
-				self.workspace.git_stage_resolution(path)
-			}
+			Suggestion::StageResolution(paths) => self
+				.workspace
+				.git_stage_resolution(&paths.iter().collect::<Vec<_>>()),
 			Suggestion::Restore(path) => self.workspace.git_restore(path),
 			Suggestion::StageDeletion(path) => {
 				self.workspace.git_stage_deletion(path)

@@ -3,8 +3,6 @@
 //!
 //! `diff` returns data only. Rendering text diffs belongs to the CLI.
 
-use std::collections::BTreeSet;
-
 use super::expectation::Expectation;
 use super::repo::Repo;
 use super::select::{SourceState, observe};
@@ -48,6 +46,16 @@ impl SourceDiff {
 	pub fn is_unrecorded_empty_pattern(&self) -> bool {
 		self.pattern && self.entries.is_empty() && self.reviewed.is_none()
 	}
+
+	/// Whether `attest` refuses every selection that includes this source, as
+	/// it stands: an unrecorded empty pattern
+	/// ([`SourceDiff::is_unrecorded_empty_pattern`]), or a source with an
+	/// unmerged file ([`MutateError::UnmergedSources`]).
+	#[must_use]
+	pub fn is_refused(&self) -> bool {
+		self.is_unrecorded_empty_pattern()
+			|| self.entries.iter().any(|entry| entry.unmerged)
+	}
 }
 
 /// One file, as attested and as it is now.
@@ -59,6 +67,9 @@ pub struct EntryDiff {
 	pub baseline: Baseline,
 	/// What the snapshot holds.
 	pub current: Current,
+	/// Whether git lists the file as unmerged: in a merge conflict whose
+	/// resolution is not staged.
+	pub unmerged: bool,
 }
 
 impl EntryDiff {
@@ -126,8 +137,8 @@ const TOLERATED: &[DiagnosticKind] = &[DiagnosticKind::MissingSource];
 /// The returned expectations are exactly those `attest` compares for the
 /// same selection, so passing them to `attest` binds the attestation to
 /// what was reviewed. `attest` still refuses a selection with a source that
-/// [`SourceDiff::is_unrecorded_empty_pattern`] describes, which `diff`
-/// shows so that it can be corrected.
+/// [`SourceDiff::is_refused`] describes, which `diff` shows so that it can
+/// be corrected.
 ///
 /// # Errors
 ///
@@ -171,9 +182,9 @@ pub fn diff<S: Snapshot, H: History>(
 				)?],
 			),
 			SourceState::Pattern { matches, members } => {
-				let paths: BTreeSet<&RepoPath> =
-					matches.keys().chain(members.keys()).collect();
-				let entries = paths
+				let entries = source
+					.state
+					.files()
 					.into_iter()
 					.map(|path| {
 						compare(
@@ -241,5 +252,6 @@ fn compare<S: Snapshot, H: History>(
 		path: path.clone(),
 		baseline,
 		current,
+		unmerged: snapshot.is_unmerged(path)?,
 	})
 }
