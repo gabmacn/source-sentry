@@ -37,7 +37,7 @@ For user-facing command documentation, see [`../cli.md`](../cli.md). For workspa
 | `records.rs` | `seal` and `retire` commands (`SealRequest`, `RetireRequest`). |
 | `track.rs` | Document registration (`track`), placement relocation (`track --from --to`), and schedule parsing. |
 | `untrack.rs` | Selective source/pattern removal (`UntrackRequest`). |
-| `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`exists_exactly`). |
+| `rename.rs` | Post-`git mv` declaration updates (`RenameRequest`) with case-exact disk verification (`find_exactly`). |
 | `moved.rs` | What moving a document changes, as `rename` and `track --from` both preview it: the effective settings that change (`settings_preview`) and the rewritten sources and reviewed members (`source_changes`). |
 | `init.rs` | Adoption preview and candidate registration (`init`), with fresh discovery to recheck the approved plan before applying it. Without roots, `Inventory::first_root_document` supplies an example for `track` outside the registration plan. |
 | `migrate.rs` | Schema validation and lockfile migration (`migrate`). |
@@ -177,7 +177,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 ## Notable design choices
 
 - **One set of mutation messages (`exit/render/mutation.rs`).** Core mutation errors carry repository-root-relative `RepoPath`s, whereas CLI users expect paths relative to their working directory (and `-C`). The core writes each message once against a `RenderContext`; the CLI's `WorkspaceContext` supplies workspace-relative paths and commands, so a message cannot drift between the two. The core's match over `MutateError` has no wildcard, so a new variant fails to compile until its message is written.
-- **Case-exact disk check in `rename` (`exists_exactly`).** On case-insensitive filesystems (Windows and macOS), `Path::exists()` reports true for both the old and new spelling during a case-only `git mv`. Walking `fs::read_dir` and comparing exact `OsStr` component names distinguishes genuine renames from unmoved files.
+- **Case-exact disk check in `rename` (`find_exactly`).** On case-insensitive filesystems (Windows and macOS), `Path::exists()` reports true for both the old and new spelling during a case-only `git mv`. Walking `fs::read_dir` and comparing exact `OsStr` component names distinguishes genuine renames from unmoved files.
 - **PowerShell pipe guard in `impact -z`.** Windows PowerShell 5.1 converts piped native-command stdout into text lines and appends `\r\n`. `parse_paths` rejects a trailing line ending after the final NUL byte with a specific diagnostic rather than silently corrupting filenames. With `$OutputEncoding` set to UTF-8, the same shell also starts the stream with a byte order mark: line input drops one leading mark, `-z` refuses it when names follow, and the mark alone is empty input.
 - **Safe external editor/pager invocation (`external.rs`).** File paths are never interpolated into shell command strings: Unix passes the path as `$1` to `sh -c`, and Windows passes it via `SOURCE_SENTRY_REVIEW_FILE` to `cmd /D /V:OFF /S /C`. A Windows command whose program is in single quotation marks, the form git documents for `core.editor`, is requoted for `cmd` first (`for_cmd`); every other command reaches `cmd` as written. Temporary pager files close their handles (`into_temp_path()`) before launching so Windows file locks do not block the viewer.
 

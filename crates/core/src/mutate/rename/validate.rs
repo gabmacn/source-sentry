@@ -202,13 +202,17 @@ pub(super) fn paths<'a, S: Snapshot>(
 	if tracked.contains(old) {
 		return Err(super::refused(
 			request,
-			"the old file still exists; move the file first with `git mv <old> <new>`",
+			if tracked.contains(new) {
+				"git tracks both files, and a rename needs the old file to be gone; remove it if the new file replaces it, or name another new path"
+			} else {
+				"the old file still exists; move the file first with `git mv <old> <new>`"
+			},
 		));
 	}
 	if !tracked.contains(new) {
 		return Err(super::refused(
 			request,
-			"the new file is absent or not tracked by git; move the file first with `git mv`, or add its path with `git add -N`",
+			"the new file is absent or not tracked by git; name the path the file was moved to, and add it with `git add -N` if git does not track it",
 		));
 	}
 	if crate::claims::is_source_sentry_file(new) {

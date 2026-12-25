@@ -1,9 +1,12 @@
 //! `rename`: update records after a document has been moved in git.
 
-use std::{fmt::Write as _, fs, io};
+use std::fs::{self, FileType};
+use std::path::Path;
+use std::{fmt::Write as _, io};
 
-use source_sentry_core::model::DocumentId;
+use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::mutate::{RenameRequest, RenameSummary, rename};
+use source_sentry_core::ports::Snapshot as _;
 
 use super::apply::{
 	confirm_checked, recheck_load, recheck_mutation, same_plan, stale_decision,
@@ -88,41 +91,94 @@ fn check_files(
 	let root = workspace.repository.work_dir().ok_or_else(|| {
 		Failure::new(exit::OPERATIONAL, "rename requires a working tree")
 	})?;
-	for (path, should_exist) in [(old, false), (new, true)] {
-		let exists = match exists_exactly(root, path) {
-			Ok(exists) => exists,
-			Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-			Err(error) => {
-				return Err(Failure::new(
-					exit::OPERATIONAL,
-					format!("cannot inspect `{}`: {error}", workspace.display_path(path)),
-				));
-			}
-		};
-		if exists != should_exist {
-			return Err(Failure::new(
-				exit::REFUSED,
-				format!(
-					"{}; move the file first with `{}`",
-					if should_exist {
-						"the new file does not exist"
-					} else {
-						"the old file still exists"
-					},
-					workspace.git_command(&["mv"], &[old, new])
-				),
-			));
-		}
-	}
-	Ok(())
+	let old_exists = is_file(entry_type(workspace, root, old)?);
+	let new_type = entry_type(workspace, root, new)?;
+	let reason = match (old_exists, is_file(new_type)) {
+		(false, true) => return Ok(()),
+		_ if old == new => format!(
+			"`{}` is both the old and the new path; name the path the file was \
+			 moved to",
+			workspace.display_path(new),
+		),
+		(true, true) => format!(
+			"both `{}` and `{}` exist, and a rename needs the old file to be gone; \
+			 remove it if the new file replaces it, or name another new path",
+			workspace.display_path(old),
+			workspace.display_path(new),
+		),
+		(_, false) if new_type.is_some_and(|kind| kind.is_dir()) => format!(
+			"`{}` is a directory; name the new path of the file itself",
+			workspace.display_path(new),
+		),
+		(true, false) => not_moved(workspace, root, old, new)?,
+		(false, false) => format!(
+			"the new file `{}` does not exist, and neither does the old one; name \
+			 the path the file was moved to",
+			workspace.display_path(new),
+		),
+	};
+
+	Err(Failure::new(exit::REFUSED, reason))
 }
 
-/// Checks for a file or link with the exact directory-entry spelling,
-/// including every parent, to distinguish case-only git renames.
-fn exists_exactly(
-	root: &std::path::Path,
-	path: &source_sentry_core::model::RepoPath,
-) -> io::Result<bool> {
+/// The refusal for an old file that has not been moved to `new`, where
+/// nothing exists. It offers `git mv` only when git would accept it: the old
+/// file is tracked and the new directory exists.
+fn not_moved(
+	workspace: &Workspace,
+	root: &Path,
+	old: &RepoPath,
+	new: &RepoPath,
+) -> Result<String, Failure> {
+	let directory = new.parent().unwrap_or(RepoPath::ROOT);
+	let has_directory = directory.is_root()
+		|| entry_type(workspace, root, &directory)?
+			.is_some_and(|kind| kind.is_dir());
+	let tracked = workspace
+		.repository
+		.working_tree_snapshot()
+		.and_then(|snapshot| snapshot.paths())
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
+
+	Ok(if has_directory && tracked.contains(old) {
+		format!(
+			"the old file still exists; move the file first with `{}`",
+			workspace.git_command(&["mv"], &[old, new]),
+		)
+	} else {
+		format!(
+			"the old file still exists; move it to the new path first, then add \
+			 that path with `{}`",
+			workspace.git_command(&["add", "-N"], &[new]),
+		)
+	})
+}
+
+/// Whether a directory entry can hold a document: a file or a link.
+fn is_file(kind: Option<FileType>) -> bool {
+	kind.is_some_and(|kind| kind.is_file() || kind.is_symlink())
+}
+
+/// The type of the entry at `path`, or `None` when there is none with that
+/// exact spelling.
+fn entry_type(
+	workspace: &Workspace,
+	root: &Path,
+	path: &RepoPath,
+) -> Result<Option<FileType>, Failure> {
+	match find_exactly(root, path) {
+		Ok(kind) => Ok(kind),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(Failure::new(
+			exit::OPERATIONAL,
+			format!("cannot inspect `{}`: {error}", workspace.display_path(path)),
+		)),
+	}
+}
+
+/// Finds an entry with the exact directory-entry spelling, including every
+/// parent, to distinguish case-only git renames.
+fn find_exactly(root: &Path, path: &RepoPath) -> io::Result<Option<FileType>> {
 	let mut directory = root.to_path_buf();
 	let mut components = path.components().peekable();
 	while let Some(component) = components.next() {
@@ -135,17 +191,17 @@ fn exists_exactly(
 			}
 		}
 		let Some(kind) = kind else {
-			return Ok(false);
+			return Ok(None);
 		};
 		if components.peek().is_none() {
-			return Ok(kind.is_file() || kind.is_symlink());
+			return Ok(Some(kind));
 		}
 		if !kind.is_dir() {
-			return Ok(false);
+			return Ok(None);
 		}
 		directory.push(component);
 	}
-	Ok(false)
+	Ok(None)
 }
 
 /// The declaration move, preserved metadata, source rewrites and series

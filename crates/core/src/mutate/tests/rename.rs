@@ -1030,6 +1030,13 @@ fn invalid_rename_preconditions_are_refused() {
 			.is_err()
 		);
 	}
+	let both = plan(&tree, "docs/existing.md", "archive/deep/guide.md")
+		.unwrap_err()
+		.to_string();
+	assert!(
+		both.contains("git tracks both files") && !both.contains("git mv"),
+		"{both}"
+	);
 	let claimed = moved(
 		"{}",
 		&[(

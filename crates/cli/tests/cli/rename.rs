@@ -132,7 +132,11 @@ fn rename_precondition_refusals_are_actionable() {
 	let before = repo.read("docs/source-sentry.lock");
 	let existing = repo.run(&["rename", "docs/guide.md", "docs/new.md", "--yes"]);
 	existing.expect_code(2);
-	assert!(existing.stderr.contains("git mv"));
+	assert!(
+		existing.stderr.contains("both") && !existing.stderr.contains("git mv"),
+		"{}",
+		existing.stderr
+	);
 	for args in [
 		["abstract:guide", "docs/new.md"],
 		["docs/missing.md", "docs/new.md"],
@@ -163,6 +167,68 @@ fn rename_precondition_refusals_are_actionable() {
 	repo
 		.run(&["rename", "docs/guide.md", "docs/new.md", "--yes"])
 		.expect_code(2);
+}
+
+/// `git mv` is offered only where git accepts it: for a tracked old file and
+/// a new path that is free, in a directory that exists.
+#[test]
+fn rename_offers_git_mv_only_where_git_accepts_it() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	fs::write(repo.path().join("docs/untracked.md"), "# Untracked\n").unwrap();
+	let refusal = |old: &str, new: &str| {
+		let result = repo.run(&["rename", old, new, "--dry-run"]);
+		result.expect_code(2);
+		result.stderr
+	};
+
+	let offered = refusal("docs/guide.md", "docs/new.md");
+	assert!(
+		offered.contains("`git mv -- docs/guide.md docs/new.md`"),
+		"{offered}"
+	);
+	for (old, new, advice) in [
+		(
+			"docs/guide.md",
+			"archive/new.md",
+			"`git add -N -- archive/new.md`",
+		),
+		(
+			"docs/untracked.md",
+			"docs/new.md",
+			"`git add -N -- docs/new.md`",
+		),
+		("docs/guide.md", "docs/untracked.md", "remove it"),
+		("docs/guide.md", "src", "`src` is a directory"),
+		(
+			"docs/guide.md",
+			"docs/guide.md",
+			"both the old and the new path",
+		),
+	] {
+		let refused = refusal(old, new);
+		assert!(
+			refused.contains(advice) && !refused.contains("git mv"),
+			"{old} to {new}: {refused}"
+		);
+	}
+
+	repo.git(&["mv", "--", "docs/guide.md", "docs/new.md"]);
+	let mistyped = refusal("docs/guide.md", "docs/nwe.md");
+	assert!(
+		mistyped.contains("`docs/nwe.md` does not exist")
+			&& !mistyped.contains("git mv"),
+		"{mistyped}"
+	);
+	fs::write(repo.path().join("docs/copy.md"), "# Guide\n").unwrap();
+	let untracked = refusal("docs/guide.md", "docs/copy.md");
+	assert!(
+		untracked.contains("git add -N") && !untracked.contains("git mv"),
+		"{untracked}"
+	);
+	repo
+		.run(&["rename", "docs/guide.md", "docs/new.md", "--yes"])
+		.expect_code(0);
 }
 
 /// Intent-to-add is sufficient after a filesystem move.
