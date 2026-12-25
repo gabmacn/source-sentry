@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use source_sentry_core::claims::Claim;
 use source_sentry_core::evaluate::SourceState as State;
-use source_sentry_core::model::{ObjectId, Outcome, RepoPath};
+use source_sentry_core::model::{ObjectId, Outcome, RepoPath, Review};
 
 use super::super::super::by_source::Change;
 use super::super::super::changes::{self, Entry};
@@ -16,6 +16,7 @@ use super::super::super::state::{
 };
 use super::App;
 use super::browser::Browser;
+use crate::describe;
 use crate::workspace::Workspace;
 
 /// The document on display.
@@ -88,7 +89,7 @@ pub(in super::super) struct Compared {
 	/// How many files its sources hold, changed or not.
 	pub(in super::super) total: usize,
 	/// When a source was last reviewed, and by whom.
-	pub(in super::super) reviewed: Option<String>,
+	pub(in super::super) reviewed: Option<Review>,
 }
 
 /// A changed file of the document on display.
@@ -136,13 +137,7 @@ impl Compared {
 			.iter()
 			.filter_map(|source| source.reviewed.as_ref())
 			.max_by_key(|review| review.at)
-			.map(|review| {
-				format!(
-					"{} by {}",
-					review.at.strftime("%Y-%m-%d %H:%M"),
-					review.by.as_deref().unwrap_or("nobody named")
-				)
-			});
+			.cloned();
 		Self {
 			comparison,
 			files,
@@ -260,8 +255,8 @@ impl Shown {
 	}
 
 	/// When a source was last reviewed, and by whom.
-	pub(in super::super) fn reviewed(&self) -> Option<&str> {
-		self.compared()?.reviewed.as_deref()
+	pub(in super::super) fn reviewed(&self) -> Option<&Review> {
+		self.compared()?.reviewed.as_ref()
 	}
 }
 
@@ -312,6 +307,23 @@ fn text_lines(text: &DocumentText) -> Result<Vec<String>, String> {
 }
 
 impl App<'_> {
+	/// When `review` was made, in the time zone of the project of `id`.
+	pub(super) fn review_instant(&self, id: &Id, review: &Review) -> String {
+		describe::review_instant(
+			review.at,
+			self.session.state.time_zone(&id.project),
+		)
+	}
+
+	/// When `review` of the document `id` was made, and by whom.
+	pub(in super::super) fn signed(&self, id: &Id, review: &Review) -> String {
+		format!(
+			"{} by {}",
+			self.review_instant(id, review),
+			review.by.as_deref().unwrap_or("nobody named")
+		)
+	}
+
 	/// The loaded document, read once per evaluation.
 	pub(super) fn cached(&mut self, id: &Id) -> Rc<Shown> {
 		if let Some(shown) = self.cache.get(id) {

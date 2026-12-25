@@ -423,7 +423,9 @@ fn sources_box(app: &App, at: usize, pen: &mut Pen, area: Rect) {
 		head_width,
 	);
 	// The detail of a file takes the room its longest one needs, up to that
-	// of a clock's start, and a narrow box drops it: the paths come first.
+	// of a clock's start, or of a review where the paths keep as much room as
+	// in the narrowest box that has the detail. A narrower box drops it: the
+	// paths come first.
 	let detail = rows
 		.iter()
 		.filter_map(|row| match row {
@@ -432,7 +434,7 @@ fn sources_box(app: &App, at: usize, pen: &mut Pen, area: Rect) {
 		})
 		.max()
 		.filter(|_| inside.width >= 90)
-		.map_or(0, |longest| longest.min(36));
+		.map_or(0, |longest| longest.min(36 + (inside.width - 90).min(8)));
 	for (y, (index, row)) in
 		(inside.y + 2..).zip(rows.iter().enumerate().skip(first).take(room))
 	{
@@ -574,6 +576,7 @@ fn log_box(app: &App, said: Option<&str>, pen: &mut Pen, area: Rect) {
 		inside.height.saturating_sub(4),
 	);
 	let rows: Vec<_> = answers.iter().enumerate().collect();
+	let times = answers.iter().map(|(at, _)| width(at)).max().unwrap_or(0);
 	scrolled(app, pen, list, &rows, |pen, (index, (at, label)), line| {
 		let style = if *index == 0 {
 			pen.fill(line, selected());
@@ -581,9 +584,9 @@ fn log_box(app: &App, said: Option<&str>, pen: &mut Pen, area: Rect) {
 		} else {
 			dim()
 		};
-		pen.text(line.x + 1, line.y, at, style, 5);
-		let room = line.width.saturating_sub(9);
-		pen.text(line.x + 8, line.y, &fit(label, room), style, room);
+		pen.text(line.x + 1, line.y, at, style, times);
+		let room = line.width.saturating_sub(times + 4);
+		pen.text(line.x + times + 3, line.y, &fit(label, room), style, room);
 	});
 	pen.keys(
 		inside.x,

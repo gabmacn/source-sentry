@@ -1462,7 +1462,7 @@ fn every_source_is_listed_changed_or_not() {
 	assert!(
 		row("src/a.rs")
 			.detail()
-			.starts_with("reviewed 2026-10-02 10:00 by Earlier Reviewer"),
+			.starts_with("reviewed 2026-10-02 10:00 UTC by Earlier Reviewer"),
 		"{:?}",
 		row("src/a.rs")
 	);
@@ -1654,6 +1654,95 @@ fn a_shared_answer_is_taken_back_whole_and_a_changed_file_refuses() {
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
 }
 
+/// Every review time is shown in the time zone of the document's project and
+/// names that zone, so its date can differ from the one in UTC. An answer
+/// that covers projects in different zones is timed in UTC.
+#[test]
+fn review_times_are_shown_in_the_time_zone_of_their_project() {
+	let repo = Repo::new(
+		json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}, {"path": "/src/b.rs"}]}}),
+	);
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ntime-zone: Pacific/Kiritimati\n",
+	);
+	repo.attest("docs/a.md");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Record the review"]);
+	repo.write("src/a.rs", "second a\n");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Change a"]);
+	repo.write(
+		"service/.source-sentry/source-sentry.yaml",
+		"version: 1\ntime-zone: Asia/Kathmandu\n",
+	);
+	repo.write("service/docs/s.md", "# Service\n");
+	repo.write(
+		"service/source-sentry.lock",
+		&json!({"schema": 1, "retired": {}, "documents": {"docs/s.md": {}}})
+			.to_string(),
+	);
+	repo.git(&["add", "--all"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	let first = &app.shown.as_ref().unwrap().id;
+	if !first.project.is_root() {
+		press(&mut app, &[Key::Down]);
+	}
+
+	let rows = drawn(&mut app, 160, 30);
+	assert!(
+		shows(&rows, "Reviewed 2026-10-03 00:00 +14 by Earlier Reviewer"),
+		"{}",
+		rows.join("\n")
+	);
+	press(&mut app, &[Key::Char('s')]);
+	assert_eq!(
+		app
+			.every_source()
+			.iter()
+			.find(|row| row.name() == "src/b.rs")
+			.unwrap()
+			.detail(),
+		"reviewed 2026-10-03 00:00 +14 by Earlier Reviewer"
+	);
+	press(&mut app, &[Key::Escape, Key::Right, Key::Char('h')]);
+	let Some(Overlay::History(past, _)) = app.overlay() else {
+		panic!("expected the history, not {:?}", app.overlay());
+	};
+	assert_eq!(
+		past.head,
+		"The commits that changed it since its review of 2026-10-03 00:00 +14."
+	);
+
+	// An answer for one document has the zone of its project.
+	press(&mut app, &[Key::Escape, Key::Char('y'), Key::Enter]);
+	let (at, label) = app.log().remove(0);
+	assert!(at.ends_with(" +14"), "{at}");
+	press(&mut app, &[Key::Char('u')]);
+	let rows = drawn(&mut app, 160, 30);
+	assert!(
+		shows(&rows, &format!(" {at}  {label}")),
+		"{}",
+		rows.join("\n")
+	);
+
+	// One answer for both documents has no zone in common.
+	press(
+		&mut app,
+		&[
+			Key::Char('u'),
+			Key::Char('a'),
+			Key::Char('r'),
+			Key::Char('y'),
+		],
+	);
+	let log = app.log();
+	assert_eq!(log.len(), 1);
+	assert!(log[0].1.starts_with("2 documents"), "{log:?}");
+	assert!(log[0].0.ends_with(" UTC"), "{log:?}");
+}
+
 /// `h` lists the commits that changed the selected source since its review,
 /// newest first, and says when the working tree changes it further.
 #[test]
@@ -1700,7 +1789,7 @@ fn the_commits_that_changed_a_source_are_listed() {
 	assert_eq!((past.uncommitted, past.more, past.rows()), (true, false, 3));
 	assert_eq!(
 		past.head,
-		"The commits that changed it since its review of 2026-10-02 10:00."
+		"The commits that changed it since its review of 2026-10-02 10:00 UTC."
 	);
 	let rows = drawn(&mut app, 120, 30);
 	for text in [

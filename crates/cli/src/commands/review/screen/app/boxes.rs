@@ -297,13 +297,7 @@ impl App<'_> {
 		for source in &compared.diff.sources {
 			let reviewed = source.reviewed.as_ref().map_or_else(
 				|| "never reviewed".to_owned(),
-				|review| {
-					format!(
-						"reviewed {} by {}",
-						review.at.strftime("%Y-%m-%d %H:%M"),
-						review.by.as_deref().unwrap_or("nobody named")
-					)
-				},
+				|review| format!("reviewed {}", self.signed(&shown.id, review)),
 			);
 			if source.pattern {
 				rows.push(Listed::Pattern {
@@ -370,7 +364,7 @@ impl App<'_> {
 	}
 
 	/// The answers this session recorded that still stand, newest first: when
-	/// each was recorded, and what it covers.
+	/// each was recorded, in the time zone of its project, and what it covers.
 	pub(in super::super) fn log(&self) -> Vec<(String, String)> {
 		let workspace = self.workspace();
 		self
@@ -404,7 +398,19 @@ impl App<'_> {
 							.join(", ")
 					),
 				};
-				(step.at.strftime("%H:%M").to_string(), label)
+
+				// Documents of projects in different zones share no local time.
+				let mut zones = step
+					.reviews
+					.iter()
+					.map(|(id, _)| self.session.state.time_zone(&id.project));
+				let first = zones.next().unwrap_or("UTC");
+				let zone = if zones.all(|zone| zone == first) {
+					first
+				} else {
+					"UTC"
+				};
+				(describe::review_time(step.at, zone), label)
 			})
 			.collect()
 	}
@@ -481,7 +487,7 @@ impl App<'_> {
 		let reviewed = source
 			.reviewed
 			.as_ref()
-			.map(|review| review.at.strftime("%Y-%m-%d %H:%M").to_string());
+			.map(|review| self.review_instant(&shown.id, review));
 		let (since, head) = match (timing, reviewed) {
 			(Some(Timing::Started(clock)), Some(at)) => (
 				Some(&clock.start.commit),

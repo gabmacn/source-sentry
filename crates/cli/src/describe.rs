@@ -58,6 +58,13 @@ pub(crate) fn review_instant(at: Timestamp, zone: &str) -> String {
 	local.strftime(format).to_string()
 }
 
+/// The time of day of a recorded review in `zone`, without its date:
+/// `18:00 CET`.
+pub(crate) fn review_time(at: Timestamp, zone: &str) -> String {
+	let zone = TimeZone::new(zone).unwrap_or_default();
+	zone.local_time(at).strftime("%H:%M %Z").to_string()
+}
+
 /// The date of an instant, in UTC.
 pub(crate) fn date(at: Timestamp) -> String {
 	at.strftime("%Y-%m-%d").to_string()

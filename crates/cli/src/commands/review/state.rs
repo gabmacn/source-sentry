@@ -85,6 +85,8 @@ pub(super) struct State {
 	pub(super) contexts: BTreeSet<String>,
 	/// Each traversed project's inventory, as the evaluation discovered it.
 	pub(super) inventories: BTreeMap<RepoPath, Inventory>,
+	/// Each traversed project's configured time zone, by its IANA name.
+	time_zones: BTreeMap<RepoPath, String>,
 	/// Fatal diagnostics deferred during a confirmed batch.
 	problems: BTreeMap<RepoPath, ProjectProblems>,
 }
@@ -145,6 +147,7 @@ impl State {
 			projects: Vec::new(),
 			contexts: BTreeSet::new(),
 			inventories: BTreeMap::new(),
+			time_zones: BTreeMap::new(),
 			problems: BTreeMap::new(),
 		};
 		for project in roots.iter().filter(|project| project.starts_with(&start)) {
@@ -165,6 +168,7 @@ impl State {
 			state.projects.extend(one.projects);
 			state.contexts.extend(one.contexts);
 			state.inventories.extend(one.inventories);
+			state.time_zones.extend(one.time_zones);
 			state.problems.extend(one.problems);
 		}
 		review::close(&mut state.documents);
@@ -257,6 +261,10 @@ impl State {
 			projects: vec![project.clone()],
 			contexts: configs.contexts().keys().cloned().collect(),
 			inventories: BTreeMap::from([(project.clone(), inventory)]),
+			time_zones: BTreeMap::from([(
+				project.clone(),
+				configs.time_zone().value.clone(),
+			)]),
 			problems,
 		})
 	}
@@ -311,6 +319,12 @@ impl State {
 				.err(),
 			}
 		})
+	}
+
+	/// The time zone in which the review times of `project` are shown: the
+	/// configured one, or UTC when this evaluation could not load the project.
+	pub(super) fn time_zone(&self, project: &RepoPath) -> &str {
+		self.time_zones.get(project).map_or("UTC", String::as_str)
 	}
 
 	/// How many of `queue`'s documents have each outcome, worst first.

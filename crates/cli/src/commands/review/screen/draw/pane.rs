@@ -58,7 +58,13 @@ pub(super) fn pane(
 	}
 	let mut x = area.x;
 	for (label, value) in [
-		("Reviewed", shown.reviewed().unwrap_or("never").to_owned()),
+		(
+			"Reviewed",
+			shown.reviewed().map_or_else(
+				|| "never".to_owned(),
+				|review| app.signed(&shown.id, review),
+			),
+		),
 		("Project", app.workspace().display_path(&shown.id.project)),
 		(
 			"Waits on",
