@@ -1,7 +1,7 @@
 //! The question about what is selected, and the buttons below it.
 
 use super::super::app::{App, Cursor, Focus, Pane, Shown};
-use super::super::text::width;
+use super::super::text::{width, wrap_words};
 use super::{Pen, button, dim, strong, text};
 
 /// One form of a key's label: its cap, its full label and its short one.
@@ -103,9 +103,43 @@ fn asked(app: &App) -> (String, &'static str, &'static [Answer<'static>]) {
 	}
 }
 
+/// The notice in rows that fit a screen `columns` wide, broken between its
+/// words, with each of its lines on a row of its own; none without a notice.
+/// Of one that takes more than `most` rows, the start and the end stay,
+/// since they say what was done and what came of it, around an ellipsis.
+pub(super) fn notice_rows(app: &App, columns: u16, most: u16) -> Vec<String> {
+	// The row keeps two cells of the rule and a space on each side.
+	let room = columns.saturating_sub(6);
+	let mut rows: Vec<String> = app
+		.notice
+		.iter()
+		.flat_map(|notice| notice.lines())
+		.map(str::trim_end)
+		.filter(|line| !line.is_empty())
+		.flat_map(|line| wrap_words(line, room))
+		.collect();
+
+	let most = usize::from(most.max(1));
+	if rows.len() > most {
+		let start = most / 2;
+		let end = rows.len() - (most - start - 1);
+		rows.splice(start..end, ["…".to_owned()]);
+	}
+	rows
+}
+
+/// Writes the notice from row `y`. Its first row sits in the rule above the
+/// question and the others below it, so that the question, its keys and the
+/// buttons stay in place, in reach of the mouse.
+pub(super) fn notice(rows: &[String], pen: &mut Pen, y: u16, columns: u16) {
+	for (y, row) in (y..).zip(rows) {
+		pen.text(2, y, &format!(" {row} "), text(), columns.saturating_sub(4));
+	}
+}
+
 /// The question about the document on display, with its keys, and below it
-/// either a notice or the keys that move around. A narrow screen gets the
-/// short form of the question, then of the labels.
+/// the buttons. A narrow screen gets the short form of the question, then of
+/// the labels.
 pub(super) fn question(app: &App, pen: &mut Pen, y: u16, columns: u16) {
 	let (long, short, keys) = asked(app);
 	let needs = |sentence: &str, brief: bool| {
@@ -128,17 +162,6 @@ pub(super) fn question(app: &App, pen: &mut Pen, y: u16, columns: u16) {
 		.collect();
 	let x = pen.text(1, y, sentence, strong(), columns.saturating_sub(2)) + 4;
 	pen.keys(x, y, &labels);
-	// A notice sits in the rule above the question, so that the buttons
-	// below stay in reach of the mouse.
-	if let Some(notice) = &app.notice {
-		pen.text(
-			2,
-			y - 1,
-			&format!(" {notice} "),
-			text(),
-			columns.saturating_sub(4),
-		);
-	}
 	buttons(app, pen, y + 1, columns);
 }
 

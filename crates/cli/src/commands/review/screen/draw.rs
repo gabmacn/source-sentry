@@ -21,7 +21,7 @@ use self::header::header;
 #[cfg(test)]
 pub(super) use self::pane::joint;
 use self::pane::pane;
-use self::question::question;
+use self::question::{notice, notice_rows, question};
 use self::sidebar::sidebar;
 use super::app::{App, Area, Drawing, Key, Target};
 use super::geometry::{MINIMUM, SIDEBAR, WIDE, pane_width};
@@ -31,6 +31,9 @@ use super::text::{fit, width};
 const HEADER: u16 = 2;
 /// The rows of the question: a rule, the question and the keys' line.
 const QUESTION: u16 = 3;
+/// The rows that the body keeps however long a notice is: enough for the
+/// document's heading, its selected file and a row of that file's changes.
+const BODY: u16 = 8;
 
 const INK: Color = Color::Rgb(22, 19, 14);
 const CREAM: Color = Color::Rgb(241, 230, 208);
@@ -321,10 +324,16 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 			fits,
 			columns: None,
 			extent: None,
+			taken: 0,
 		};
 	}
 
-	let body = Rect::new(0, HEADER, area.width, area.height - HEADER - QUESTION);
+	// The first row of a notice sits in the rule; the body gives up the rows
+	// that the others take.
+	let whole = area.height - HEADER - QUESTION;
+	let said = notice_rows(app, area.width, whole - BODY + 1);
+	let more = u16::try_from(said.len().saturating_sub(1)).unwrap_or(u16::MAX);
+	let body = Rect::new(0, HEADER, area.width, whole.saturating_sub(more));
 	header(app, &mut pen, area.width);
 	pen.rule(0, HEADER - 1, area.width, "─", faint());
 	pen.rule(0, body.bottom(), area.width, "─", faint());
@@ -342,7 +351,8 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 		pen.text(right.x, right.y, empty_message(app), dim(), right.width);
 		false
 	};
-	question(app, &mut pen, body.bottom() + 1, area.width);
+	notice(&said, &mut pen, body.bottom(), area.width);
+	question(app, &mut pen, area.bottom() - QUESTION + 1, area.width);
 	if let Some(overlay) = app.overlay() {
 		step_back(pen.buffer);
 		// Under a box, only the box takes clicks; one around it closes it.
@@ -357,5 +367,6 @@ pub(super) fn draw(app: &App, buffer: &mut Buffer) -> Drawing {
 		fits,
 		columns: Some(area.width),
 		extent: pen.extent,
+		taken: more,
 	}
 }

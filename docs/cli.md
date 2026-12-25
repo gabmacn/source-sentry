@@ -710,7 +710,8 @@ The screen has four parts:
   it shows both, side by side.
 - **The question** about that document, in the last rows, with the keys
   that answer it. Below it is a row of buttons for the other actions, and
-  a notice is written into the rule above it.
+  a notice is written into the rule above it. A notice longer than a row
+  takes more rows from the sidebar and the pane until the next key.
 
 The order is the reviewer's. The queue's order is only where the cursor
 starts, and any document may be opened at any time.

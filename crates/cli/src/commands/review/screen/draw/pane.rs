@@ -190,19 +190,21 @@ fn changes(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) -> bool {
 }
 
 /// The changed files with their counts and object names: at most five at
-/// once, around the selected one, which is marked strongly while the
-/// sources have the focus. A bracket in the margin joins the files of one
-/// pattern, and gives way to the bar when they are picked. Returns the row
-/// after the last.
+/// once, and fewer where a long notice leaves less room, around the selected
+/// one, which is marked strongly while the sources have the focus. A bracket
+/// in the margin joins the files of one pattern, and gives way to the bar
+/// when they are picked. Returns the row after the last.
 fn files(app: &App, shown: &Shown, pen: &mut Pen, area: Rect) -> u16 {
 	let mut y = area.y + 1;
 	let owners = shown.owners();
+	// The heading, the rule below the files and a row of changes keep theirs.
+	let room = usize::from(area.height.saturating_sub(3)).clamp(1, 5);
 	for (index, file) in shown
 		.files()
 		.iter()
 		.enumerate()
-		.skip(app.file.saturating_sub(4))
-		.take(5)
+		.skip(app.file.saturating_sub(room - 1))
+		.take(room)
 	{
 		let row = Rect::new(area.x, y, area.width, 1);
 		let picked = owners

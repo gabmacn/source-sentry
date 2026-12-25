@@ -4,9 +4,9 @@
 
 use std::rc::Rc;
 
-use super::super::app::{App, Area, Key, Pane, pane_rows};
+use super::super::app::{App, Area, Key, Pane, Target, pane_rows};
 use super::super::{geometry, text};
-use super::{Repo, drawn, fixture, json, press, shows};
+use super::{Repo, drawn, fixture, json, press, show, shows};
 
 /// Forty-eight different ideographs, each two cells wide.
 fn ideographs() -> String {
@@ -197,5 +197,173 @@ fn the_screen_draws_at_its_smallest_size_and_below() {
 			}
 		}
 		press(&mut app, &[Key::Char('v')]);
+	}
+}
+
+/// The words of the notice on `screen`, which is `columns` wide, with one
+/// space between them, and the first row it takes: the row of the rule. The
+/// rows below it, down to the question, are its own.
+fn noticed(screen: &[String], columns: usize) -> (String, usize) {
+	let question = screen.len() - 2;
+	let rule = (0..question)
+		.rev()
+		.find(|row| screen[*row].starts_with("──"))
+		.expect("a rule above the question");
+	let words: Vec<String> = screen[rule..question]
+		.iter()
+		.map(|row| {
+			let row: String = row.chars().skip(3).take(columns - 6).collect();
+			row.trim_end_matches(['─', '┴', ' ']).to_owned()
+		})
+		.collect();
+	(words.join(" "), rule)
+}
+
+/// The refusal to take an answer back is whole on the smallest screen: its
+/// end says that the answer stands.
+#[test]
+fn the_refusal_to_take_an_answer_back_is_whole() {
+	let repo = fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+	repo.attest("docs/b.md");
+	press(&mut app, &[Key::Char('u'), Key::Char('u')]);
+	for (columns, rows) in [(80, 20), (120, 30)] {
+		let screen = drawn(&mut app, columns, rows);
+		let (said, _) = noticed(&screen, usize::from(columns));
+		assert_eq!(
+			said,
+			"source-sentry.lock is no longer as that answer left it, so the answer was not taken back.",
+			"{}",
+			screen.join("\n")
+		);
+	}
+}
+
+/// A notice longer than a row takes more rows from the panes: the question,
+/// its keys and the buttons stay where they are, and what the panes still
+/// show is drawn, and takes clicks, above the notice. The selected file and
+/// a row of its changes stay in sight.
+#[test]
+fn a_long_notice_takes_its_rows_from_the_panes() {
+	let sources: Vec<_> = (0..7)
+		.map(|index| json!({"path": format!("/src/{index}.rs")}))
+		.collect();
+	let mut entries = json!({"docs/a.md": {"sources": sources}});
+	for index in 0..9 {
+		entries[format!("docs/z{index}.md")] = json!({});
+	}
+	let repo = Repo::new(entries);
+	for index in 0..7 {
+		repo.write(&format!("src/{index}.rs"), "source\n");
+	}
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Sources"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Right]);
+	press(&mut app, &[Key::Down; 6]);
+	assert_eq!(app.file, 6);
+
+	let path = "a-long-directory/".repeat(6);
+	let long = "a long directory/".repeat(26);
+	for message in [
+		"A source changed after it was shown; this review was not recorded. Showing the current changes again.".to_owned(),
+		format!("Another program changed {path} while that answer was being written, so the answer was not taken back."),
+		format!("Reviews are recorded as Somebody in this session; the name could not be remembered: {path} is locked."),
+		format!("cannot read {long}: access is denied."),
+	] {
+		for (columns, rows) in [(80, 20), (120, 30)] {
+			app.notice = None;
+			let before = drawn(&mut app, columns, rows);
+			app.notice = Some(message.clone());
+			show(&mut app, columns, rows);
+			let screen = drawn(&mut app, columns, rows);
+			let whole = screen.join("\n");
+
+			let (said, rule) = noticed(&screen, usize::from(columns));
+			// A path longer than a row is broken within it.
+			assert_eq!(said.replace(' ', ""), message.replace(' ', ""), "{whole}");
+			let question = screen.len() - 2;
+			assert_eq!(screen[question..], before[question..], "{whole}");
+			assert_eq!(screen[..2], before[..2], "{whole}");
+			for row in &screen[2..rule] {
+				assert_eq!(row.chars().nth(30), Some('│'), "{whole}");
+			}
+
+			let mut selected = false;
+			for (area, target) in &app.layout.hits {
+				let y = usize::from(area.y);
+				if let Target::Source(file) = target {
+					assert!(screen[y].contains(&format!("src/{file}.rs")), "{whole}");
+					selected |= *file == 6;
+				}
+				if matches!(target, Target::Source(_) | Target::Row(_)) {
+					assert!(usize::from(area.bottom()) <= rule, "{target:?}\n{whole}");
+				}
+			}
+			assert!(selected, "{whole}");
+			assert!(
+				screen[..rule].iter().any(|row| row.contains("from line 1")),
+				"{whole}"
+			);
+		}
+	}
+}
+
+/// A page is shorter by the rows that a long notice takes from the pane, so
+/// that the next page starts within what was in sight or right after it.
+#[test]
+fn a_page_after_a_long_notice_jumps_over_no_row() {
+	let repo = fixture();
+	repo.write("src/a.rs", &"line\n".repeat(60));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	app.layout.page = 6;
+	app.notice = Some(["word"; 75].join(" "));
+	let screen = drawn(&mut app, 80, 20);
+	let (_, rule) = noticed(&screen, 80);
+	assert_eq!(rule, 13, "{}", screen.join("\n"));
+	// The rule below the files, then the changes.
+	let top = (0..rule)
+		.rev()
+		.find(|row| screen[*row].contains("│ ───"))
+		.expect("a rule below the files");
+	let in_sight = rule - top - 1;
+	press(&mut app, &[Key::PageDown]);
+	assert!(app.scroll.0 > 0);
+	assert!(app.scroll.0 <= in_sight, "{:?}, {in_sight}", app.scroll);
+
+	// Without the notice the page is whole again.
+	drawn(&mut app, 80, 20);
+	let before = app.scroll.0;
+	press(&mut app, &[Key::PageDown]);
+	assert_eq!(app.scroll.0, before + 6);
+}
+
+/// Each line of an error that has several starts a row of the notice, and
+/// an error that would leave the panes no room keeps its start and its end.
+#[test]
+fn a_notice_keeps_its_lines_apart_and_leaves_the_panes_room() {
+	let repo = fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	app.notice = Some("git failed:\n\nfatal: no such object\n".to_owned());
+	let screen = drawn(&mut app, 80, 20);
+	assert!(screen[16].contains("─ git failed: ─"), "{}", screen[16]);
+	assert_eq!(screen[17], "   fatal: no such object");
+
+	app.notice =
+		Some(format!("The start {}the end.", "of an error ".repeat(200)));
+	for (columns, rows) in [(80, 20), (120, 30)] {
+		let screen = drawn(&mut app, columns, rows);
+		let (said, rule) = noticed(&screen, usize::from(columns));
+		assert_eq!(rule, 10, "{}", screen.join("\n"));
+		assert!(said.starts_with("The start of an error"), "{said}");
+		assert!(said.contains(" … "), "{said}");
+		assert!(said.ends_with("the end."), "{said}");
+		let question = &screen[screen.len() - 2];
+		assert!(question.contains("yes, "), "{question}");
 	}
 }

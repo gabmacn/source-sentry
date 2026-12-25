@@ -764,7 +764,7 @@ impl App<'_> {
 	}
 
 	/// The notice that the session's reviewer must be changed before a review
-	/// can be recorded, short enough for the row it has.
+	/// can be recorded.
 	pub(super) fn unusable_reviewer(&self) -> String {
 		format!(
 			"Change the reviewer in the header: no review can be recorded as {}.",

@@ -359,9 +359,16 @@ impl App<'_> {
 		}
 	}
 
-	/// Scrolls what the pane shows by one page.
+	/// Scrolls what the pane shows by one page. A long notice left the pane
+	/// fewer rows, and the page is as much shorter, so that no row is jumped
+	/// over unseen.
 	pub(super) fn scroll_by(&mut self, down: bool) {
-		self.scroll_rows(self.pane(), down, self.layout.page.max(1));
+		let page = self
+			.layout
+			.page
+			.saturating_sub(usize::from(self.layout.taken))
+			.max(1);
+		self.scroll_rows(self.pane(), down, page);
 	}
 
 	/// Turns the wheel over a part of the screen: the documents move under

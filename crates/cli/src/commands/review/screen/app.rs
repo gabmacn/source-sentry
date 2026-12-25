@@ -276,6 +276,8 @@ pub(super) struct Layout {
 	pub(super) fits: bool,
 	/// How many rows a page of the pane holds.
 	pub(super) page: usize,
+	/// How many of those rows a long notice took.
+	pub(super) taken: u16,
 	/// What a click acts on, and where. Later entries lie over earlier ones.
 	pub(super) hits: Vec<(Rect, Target)>,
 }
@@ -294,6 +296,8 @@ pub(super) struct Drawing {
 	/// How far the open box's content scrolls at most, and how many of its
 	/// rows are in sight, when a box that scrolls inside itself was drawn.
 	pub(super) extent: Option<(usize, usize)>,
+	/// How many rows a long notice took from the panes.
+	pub(super) taken: u16,
 	/// Whether the entire selected comparison fitted in the visible pane.
 	pub(super) complete: bool,
 }
@@ -376,6 +380,7 @@ impl<'a> App<'a> {
 				columns: super::geometry::MINIMUM.0,
 				fits: true,
 				page: 10,
+				taken: 0,
 				hits: Vec::new(),
 			},
 			pointer: Pointer::default(),
@@ -383,7 +388,7 @@ impl<'a> App<'a> {
 		app.rebuild()?;
 		app.select(app.sidebar.first());
 		// Nothing can be recorded until the name is changed, so that comes
-		// first in the one row a notice has.
+		// first in the notice.
 		if app.reviewer_refusal().is_some() {
 			let mut notice = app.unusable_reviewer();
 			if let Some(other) = app.notice.take() {
@@ -709,6 +714,7 @@ impl<'a> App<'a> {
 		}
 		self.layout.hits = drawing.hits;
 		self.layout.fits = drawing.fits;
+		self.layout.taken = drawing.taken;
 		if let Some(columns) = drawing.columns {
 			self.layout.columns = columns;
 		}
