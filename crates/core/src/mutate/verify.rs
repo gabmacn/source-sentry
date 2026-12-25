@@ -387,27 +387,25 @@ fn key(diagnostic: &Diagnostic) -> Key {
 	}
 }
 
-/// Whether the files with a duplicate version were already among those that
-/// one of the duplicates in `before` names. A group that only loses files
-/// stays the same problem, though it may then concern another document.
+/// Whether one of the duplicate versions in `before` already concerned every
+/// document that this one does. A group that only loses members stays the
+/// same problem, though it is then about another document when it loses its
+/// first.
 fn known_duplicate(before: &[Diagnostic], diagnostic: &Diagnostic) -> bool {
-	let files = |diagnostic: &Diagnostic| -> BTreeSet<RepoPath> {
-		std::iter::once(&diagnostic.location)
-			.chain(&diagnostic.related)
-			.map(|location| location.file.clone())
-			.collect()
-	};
-
 	diagnostic.kind == DiagnosticKind::DuplicateVersion
 		&& before
 			.iter()
 			.filter(|known| known.kind == DiagnosticKind::DuplicateVersion)
-			.any(|known| files(diagnostic).is_subset(&files(known)))
+			.any(|known| {
+				diagnostic
+					.documents()
+					.all(|document| known.concerns(&document))
+			})
 }
 
 /// The new fatal diagnostics, counting repeats. Cycle diagnostics are
 /// compared separately using the dependency edges that can form cycles, and
-/// duplicate versions by the files that share them. The source errors of a
+/// duplicate versions by the documents that share them. The source errors of a
 /// `renamed` document are compared with those it had under its old path.
 fn introduced(
 	before: &[Diagnostic],

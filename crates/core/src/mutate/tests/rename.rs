@@ -5,7 +5,7 @@ use super::{
 	oid, path, remote, seal_of, series_config,
 };
 use crate::adapters::frontmatter;
-use crate::claims::DiagnosticKind;
+use crate::claims::{Diagnostic, DiagnosticKind};
 use crate::model::SourceDecl;
 use crate::model::SourceGlob;
 use crate::mutate::{
@@ -33,6 +33,14 @@ fn plan(
 			new: local(new),
 		},
 	)
+}
+
+/// The kind of each diagnostic, in order.
+fn kinds(diagnostics: &[Diagnostic]) -> Vec<DiagnosticKind> {
+	diagnostics
+		.iter()
+		.map(|diagnostic| diagnostic.kind)
+		.collect()
 }
 
 /// A missing lockfile document and its already moved destination.
@@ -1320,12 +1328,7 @@ fn duplicate_versions_refuse_even_if_the_destination_was_already_unclaimed() {
 		panic!("the duplicate version must refuse: {result:?}");
 	};
 	assert_eq!(document, local("proposals/v01.md"));
-	assert!(
-		diagnostics
-			.iter()
-			.all(|diagnostic| diagnostic.kind == DiagnosticKind::DuplicateVersion),
-		"{diagnostics:?}"
-	);
+	assert_eq!(kinds(&diagnostics), [DiagnosticKind::DuplicateVersion]);
 }
 
 /// Two series whose patterns overlap at `proposals/v<digits>-x.md`. The
@@ -1335,7 +1338,8 @@ const LOOSE_SERIES: &str = "series:\n  proposals:\n    pattern: 'proposals/v(?P<
 /// `check` advises renaming a file whose version is invalid or shared, or
 /// that matches two series, so the rename that resolves the error is
 /// accepted. One after which the document still has such an error is
-/// refused, and names the new path.
+/// refused, names the new path, and gives the error once, however many
+/// members it concerns.
 #[test]
 fn a_rename_resolves_a_series_error_of_the_old_path() {
 	let config = format!("{BASE}{LOOSE_SERIES}");
@@ -1395,6 +1399,12 @@ fn a_rename_resolves_a_series_error_of_the_old_path() {
 			&["proposals/v02.md"],
 			DiagnosticKind::DuplicateVersion,
 		),
+		(
+			"proposals/v3.md",
+			"proposals/v2.md",
+			&["proposals/v002.md", "proposals/v02.md"],
+			DiagnosticKind::DuplicateVersion,
+		),
 	] {
 		let (_, result) = plan_beside(old, new, others);
 		let Err(MutateError::DocumentHasErrors {
@@ -1405,10 +1415,7 @@ fn a_rename_resolves_a_series_error_of_the_old_path() {
 			panic!("{old} to {new} must refuse: {result:?}");
 		};
 		assert_eq!(document, local(new));
-		assert!(
-			diagnostics.iter().all(|diagnostic| diagnostic.kind == kind),
-			"{old} to {new}: {diagnostics:?}"
-		);
+		assert_eq!(kinds(&diagnostics), [kind], "{old} to {new}");
 	}
 }
 

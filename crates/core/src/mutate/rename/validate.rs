@@ -30,19 +30,8 @@ pub(super) fn integrity<S: Snapshot>(
 	new: &RepoPath,
 ) -> Result<(), MutateError> {
 	let existing: Vec<_> = after
-		.diagnostics
-		.iter()
-		.filter(|diagnostic| {
-			diagnostic.severity().is_fatal()
-				&& !CARRIED.contains(&diagnostic.kind)
-				&& (diagnostic.document.as_ref() == Some(&renamed.document)
-					|| (diagnostic.kind == DiagnosticKind::DuplicateVersion
-						&& (diagnostic.location.file == *new
-							|| diagnostic
-								.related
-								.iter()
-								.any(|location| location.file == *new))))
-		})
+		.errors_of(&renamed.document)
+		.filter(|diagnostic| !CARRIED.contains(&diagnostic.kind))
 		.cloned()
 		.collect();
 	if !existing.is_empty() {
