@@ -110,3 +110,33 @@ fn a_reread_only_upstream_in_another_project_comes_first() {
 			.all(|show| show.contains("reread-overdue"))
 	);
 }
+
+/// A declaration left outside its project stops the review with the advice
+/// that `check` gives, once: a command that runs where it was printed.
+#[test]
+fn a_stranded_declaration_stops_the_review_with_a_runnable_command() {
+	let repo = Repo::new(json!({"app/a guide.md": {}}));
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write(
+		"app/source-sentry.lock",
+		r#"{"schema":1,"documents":{},"retired":{}}"#,
+	);
+	repo.commit();
+
+	let mut script = Script::answers(&repo, &[]);
+	let error = repo.run(&[], &mut script).unwrap_err();
+
+	assert_eq!(error.code, 3);
+	assert_eq!(
+		error.message.matches("outside-authority").count(),
+		1,
+		"{}",
+		error.message
+	);
+	let arguments = format!(
+		"track {} --from lockfile:. --to lockfile:app`",
+		crate::quote::shell_word("app/a guide.md")
+	);
+	assert!(error.message.contains(&arguments), "{}", error.message);
+	assert_eq!(script.shown, []);
+}

@@ -462,7 +462,7 @@ fn summary(evaluation: &Evaluation, threshold: Threshold) -> String {
 }
 
 /// Makes recovery commands relative to the effective directory and preserves `-C`.
-fn add_hints(
+pub(super) fn add_hints(
 	workspace: &Workspace,
 	configs: &ConfigSet,
 	evaluation: &mut Evaluation,
@@ -493,46 +493,10 @@ fn add_hints(
 				workspace.command_prefix(),
 				crate::quote::shell_word(&argument)
 			);
-		} else if diagnostic.kind == DiagnosticKind::OutsideAuthority
-			&& diagnostic
-				.location
-				.field
-				.as_deref()
-				.is_some_and(|field| field.starts_with("documents["))
+		} else if let Some(message) =
+			describe::stranded_declaration(workspace, configs.projects(), diagnostic)
 		{
-			let project =
-				source_sentry_core::config::project_of(configs.projects(), path);
-			if source_sentry_core::config::project_of(
-				configs.projects(),
-				&diagnostic.location.file,
-			) == project
-			{
-				continue;
-			}
-			let from = diagnostic.location.file.parent().unwrap_or(RepoPath::ROOT);
-			// Both authority checks record the nearest lockfile when they find
-			// one. A move across projects can only use one in the destination.
-			let to = diagnostic
-				.related
-				.iter()
-				.filter_map(|location| location.file.parent())
-				.find(|directory| directory.starts_with(&project))
-				.unwrap_or(project);
-
-			diagnostic.message = format!(
-				"`{}` is declared outside its project. Run `{} track {} --from {} --to {}` to move the declaration into its project",
-				workspace.display_path(path),
-				workspace.command_prefix(),
-				crate::quote::shell_word(&argument),
-				crate::quote::shell_word(&format!(
-					"lockfile:{}",
-					workspace.display_path(&from)
-				)),
-				crate::quote::shell_word(&format!(
-					"lockfile:{}",
-					workspace.display_path(&to)
-				))
-			);
+			diagnostic.message = message;
 		}
 	}
 }

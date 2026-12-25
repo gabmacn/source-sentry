@@ -105,10 +105,16 @@ impl RenderContext for WorkspaceContext<'_> {
 	}
 
 	fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
+		let stranded = crate::describe::stranded_declaration(
+			self.workspace,
+			&self.workspace.projects,
+			diagnostic,
+		);
+
 		format!(
 			"{}: {}",
 			crate::workspace::location(self.workspace, &diagnostic.location),
-			diagnostic.message
+			stranded.as_deref().unwrap_or(&diagnostic.message)
 		)
 	}
 

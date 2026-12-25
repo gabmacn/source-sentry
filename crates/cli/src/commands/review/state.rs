@@ -3,7 +3,6 @@
 //! live in [`source_sentry_core::review`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use source_sentry_core::claims::{Diagnostic, Inventory, Severity};
 use source_sentry_core::evaluate::check;
@@ -11,7 +10,8 @@ use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
 use source_sentry_core::review::{self, Checkpoint};
 use source_sentry_git::WorkingTreeSnapshot;
 
-use crate::commands::load_project;
+use crate::commands::check::add_hints;
+use crate::commands::{load_project, unique};
 use crate::exit::{self, Failure};
 use crate::workspace::Workspace;
 use source_sentry_core::config::{project_of, project_roots};
@@ -195,6 +195,7 @@ impl State {
 			Some(context),
 		)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
+		add_hints(workspace, &configs, &mut evaluation);
 		let fatal = evaluation
 			.diagnostics
 			.iter()
@@ -362,28 +363,30 @@ fn valid<'a>(
 	diagnostics: impl Iterator<Item = &'a Diagnostic>,
 ) -> Result<(), Failure> {
 	let mut code = exit::SUCCESS;
-	let mut details = String::new();
+	let mut details = Vec::new();
 	for diagnostic in diagnostics {
 		code = code.max(if diagnostic.severity() == Severity::Operational {
 			exit::OPERATIONAL
 		} else {
 			exit::CONFIGURATION
 		});
-		let _ = write!(
-			details,
+		details.push(format!(
 			"\n  {}:{}: {}: {}",
 			workspace.display_path(&diagnostic.location.file),
 			diagnostic.location.line.unwrap_or(1),
 			diagnostic.kind.code(),
 			diagnostic.message
-		);
+		));
 	}
 	if code == exit::SUCCESS {
 		Ok(())
 	} else {
 		Err(Failure::new(
 			code,
-			format!("cannot review this working tree:{details}"),
+			format!(
+				"cannot review this working tree:{}",
+				unique(details).concat()
+			),
 		))
 	}
 }

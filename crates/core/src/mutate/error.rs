@@ -1200,11 +1200,17 @@ fn list<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 		.join(", ")
 }
 
-/// Items on lines of their own, each indented and bulleted.
+/// Items on lines of their own, each indented and bulleted. Items that read
+/// the same, such as two authority failures that lead to the same advice,
+/// share one line.
 fn lines<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
-	items
-		.into_iter()
-		.map(|item| format!("  - {item}"))
-		.collect::<Vec<_>>()
-		.join("\n")
+	let mut kept: Vec<String> = Vec::new();
+	for item in items {
+		let line = format!("  - {item}");
+		if !kept.contains(&line) {
+			kept.push(line);
+		}
+	}
+
+	kept.join("\n")
 }

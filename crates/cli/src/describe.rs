@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
-use source_sentry_core::config::{Origin, Scope};
+use source_sentry_core::claims::{Diagnostic, DiagnosticKind};
+use source_sentry_core::config::{Origin, Scope, project_of};
 use source_sentry_core::evaluate::schedule::{
 	Deadline, DeadlineKind, TimeZone,
 };
@@ -751,6 +752,59 @@ pub(crate) fn scope(workspace: &Workspace, value: &Scope) -> String {
 		}
 		other => report::scope(other),
 	}
+}
+
+/// What `diagnostic` says when it reports an entry declared outside its
+/// project, with the `track` command that moves it written to run where the
+/// user started. `None` for every other diagnostic, whose own message
+/// stands.
+pub(crate) fn stranded_declaration(
+	workspace: &Workspace,
+	projects: &BTreeSet<RepoPath>,
+	diagnostic: &Diagnostic,
+) -> Option<String> {
+	let Some(DocumentId::Local(path)) = &diagnostic.document else {
+		return None;
+	};
+	let is_entry = diagnostic
+		.location
+		.field
+		.as_deref()
+		.is_some_and(|field| field.starts_with("documents["));
+	if diagnostic.kind != DiagnosticKind::OutsideAuthority || !is_entry {
+		return None;
+	}
+
+	let project = project_of(projects, path);
+	if project_of(projects, &diagnostic.location.file) == project {
+		return None;
+	}
+
+	let from = diagnostic.location.file.parent().unwrap_or(RepoPath::ROOT);
+	// Both authority checks record the nearest lockfile when they find
+	// one. A move across projects can only use one in the destination.
+	let to = diagnostic
+		.related
+		.iter()
+		.filter_map(|location| location.file.parent())
+		.find(|directory| directory.starts_with(&project))
+		.unwrap_or(project);
+	let placement = |directory: &RepoPath| {
+		crate::quote::shell_word(&format!(
+			"lockfile:{}",
+			workspace.display_path(directory)
+		))
+	};
+
+	Some(format!(
+		"`{}` is declared outside its project. Run `{} track {} --from {} --to {}` \
+		 to move the declaration into its project",
+		workspace.display_path(path),
+		workspace.command_prefix(),
+		crate::quote::shell_word(&workspace.document_argument(path)),
+		placement(&from),
+		placement(&to)
+	))
 }
 
 #[cfg(test)]

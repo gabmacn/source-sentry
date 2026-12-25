@@ -365,3 +365,56 @@ fn the_assume_unchanged_advice_runs_where_it_was_printed() {
 	repo.run_shell_in("src", command).expect_code(0);
 	assert_ne!(repo.run_in("src", &check).code, 4);
 }
+
+/// A command refused because the document is declared outside its project
+/// gives the advice that `check` gives, once: a `track` command that runs
+/// where it was printed, whether or not the project has a lockfile to
+/// receive the declaration.
+#[test]
+fn a_refused_mutation_suggests_moving_a_stranded_declaration() {
+	for receives in [false, true] {
+		let repo = TestRepo::init();
+		let document = "p/my docs/it's guide.md";
+		repo.write(document, "# Guide\n");
+		repo
+			.run(&["track", document, "--lockfile", ".", "--yes"])
+			.expect_code(0);
+		repo.write("p/.source-sentry/source-sentry.yaml", "version: 1\n");
+		if receives {
+			repo.write(
+				"p/source-sentry.lock",
+				"{\"schema\":1,\"documents\":{},\"retired\":{}}",
+			);
+		}
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let attest = [
+			"-C",
+			"../p",
+			"attest",
+			"my docs/it's guide.md",
+			"--reread",
+			"--yes",
+		];
+		let refused = repo.run_in("src", &attest);
+		refused.expect_code(3);
+		assert_eq!(
+			refused
+				.stderr
+				.matches("is declared outside its project")
+				.count(),
+			1,
+			"{}",
+			refused.stderr
+		);
+		let command = quoted(&refused.stderr, "source-sentry ");
+		let check = ["-C", "../p", "check", "--at", crate::support::AT];
+		let report = repo.run_in("src", &check);
+		assert_eq!(command, quoted(&report.stdout, "source-sentry "));
+
+		repo
+			.run_shell_in("src", &format!("{command} --yes"))
+			.expect_code(0);
+		repo.run_in("src", &attest).expect_code(0);
+	}
+}
