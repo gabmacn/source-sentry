@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use source_sentry_core::model::{DocumentId, SourceDecl};
+use source_sentry_core::model::SourceDecl;
 use source_sentry_core::mutate::{self, UntrackRequest, UntrackSummary};
 
 use super::apply::{
@@ -95,7 +95,9 @@ fn summary(workspace: &Workspace, summary: &UntrackSummary) -> String {
 				text,
 				"  pattern  `{}`{}",
 				pattern.pattern,
-				resolved(workspace, &summary.document, &pattern.pattern)
+				workspace
+					.rooted_pattern(&summary.document, &pattern.pattern)
+					.map_or_else(String::new, |rooted| format!(" (`{rooted}`)"))
 			),
 		};
 	}
@@ -104,24 +106,6 @@ fn summary(workspace: &Workspace, summary: &UntrackSummary) -> String {
 		text.push_str("This completes the series entry.\n");
 	}
 	text
-}
-
-/// The rooted form of a relative pattern of `document`, in parentheses, so
-/// that the plan shows which files it stands for whatever directory the
-/// command runs in. Empty for a pattern that is rooted already or invalid.
-fn resolved(
-	workspace: &Workspace,
-	document: &DocumentId,
-	declared: &str,
-) -> String {
-	if declared.starts_with('/') || declared.starts_with(":/") {
-		return String::new();
-	}
-
-	workspace
-		.pattern_spellings(document, declared)
-		.get(1)
-		.map_or_else(String::new, |rooted| format!(" (`{rooted}`)"))
 }
 
 /// How many sources the declaration keeps, with the verb agreeing.

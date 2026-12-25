@@ -47,8 +47,9 @@ argument.
 Source spellings, given to `--source` of `track`, `untrack`, `diff` and
 `attest`, to `--pattern` of `track` and `untrack`, and the path of `--expect`,
 start in the current directory when relative.
-`diff` and `attest` select declared patterns through `--source`, by their
-declared or rooted spelling and never from the current directory.
+`diff` and `attest` select declared patterns through `--source`. These two
+and `untrack` also accept a relative pattern by its declared spelling, when
+the document declares no such pattern from the current directory.
 In source spellings, `/` means the document's
 project root and `:/` means the repository root: `/src/a.rs` names
 `src/a.rs` inside that project, while `:/src/a.rs` names the repository's
@@ -605,9 +606,13 @@ whether or not anything changed.
   the document itself on-file, and otherwise its lockfile.
 - **`--source`** selects a path source by the file it resolves to from the
   current directory, from the document's project root with `/`, or from the
-  repository root with `:/`. A pattern is selected by its exact declared
-  spelling or its `/`- or `:/`-rooted form. A value
-  that selects both a path and a pattern is refused, naming both.
+  repository root with `:/`. A relative pattern is read from the current
+  directory, as `track` reads it, and by its declared spelling only when the
+  document declares no such pattern; a rooted one is matched by its `/`- or
+  `:/`-rooted form. A value that names a declared path selects that path,
+  and is refused, naming both, when it is also the exact declared or rooted
+  spelling of a pattern. The plan of `attest` shows each pattern as declared,
+  with the rooted form of a relative one.
 - **`--expect`** takes a path from the current directory, or a `/`- or
   `:/`-rooted path, followed by `@oid` or `@absent`. Parent components are accepted;
   the last `@` separates the path from its state.

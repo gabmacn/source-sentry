@@ -385,8 +385,8 @@ pub(crate) struct DiffArgs {
 	/// identity such as `abstract:onboarding-video`.
 	#[arg(value_name = "DOCUMENT", value_parser = parse_document)]
 	pub(crate) document: DocumentArg,
-	/// A source file from the current directory, `/` or `:/`, or a pattern as
-	/// declared or `/`-rooted. By default, every source.
+	/// A source file or declared pattern from the current directory, `/` or
+	/// `:/`, or a pattern as declared. By default, every source.
 	#[arg(long = "source", value_name = "PATH-OR-PATTERN")]
 	pub(crate) sources: Vec<String>,
 	/// The output format. The JSON `attest` array runs from the document's
@@ -436,8 +436,8 @@ pub(crate) struct AttestArgs {
 	/// identity.
 	#[arg(value_name = "DOCUMENT", value_parser = parse_document)]
 	pub(crate) document: DocumentArg,
-	/// A source file from the current directory, `/` or `:/`, or a pattern as
-	/// declared or `/`-rooted. By default, every source.
+	/// A source file or declared pattern from the current directory, `/` or
+	/// `:/`, or a pattern as declared. By default, every source.
 	#[arg(long = "source", value_name = "PATH-OR-PATTERN")]
 	pub(crate) sources: Vec<String>,
 	/// What the reviewer approved: a path from the current directory, `/` or `:/`,

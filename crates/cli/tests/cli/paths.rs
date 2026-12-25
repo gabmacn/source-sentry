@@ -405,6 +405,193 @@ fn untrack_finds_a_rooted_pattern_from_the_current_directory() {
 	);
 }
 
+/// Declares `*.rs`, the files beside the guide, and `../*.rs`, those of the
+/// root, whose spellings differ in what they mean from each directory.
+fn guide_with_two_patterns() -> TestRepo {
+	let repo = TestRepo::init();
+	repo.write("root.rs", "fn root() {}\n");
+	repo.write("docs/inner.rs", "fn inner() {}\n");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--pattern",
+			"*.rs",
+			"--pattern",
+			"docs/*.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	repo
+}
+
+/// The declared spelling of the only source that `diff` compares.
+fn compared(report: &Value) -> &str {
+	let sources = report["sources"].as_array().unwrap();
+	assert_eq!(sources.len(), 1, "{report}");
+	sources[0]["declared"].as_str().unwrap()
+}
+
+/// `diff` and `attest` read a relative pattern from the current directory,
+/// as `track` and `untrack` do, and the plan of `attest` shows which declared
+/// pattern that is, also when it has nothing to review.
+#[test]
+fn review_selectors_read_a_relative_pattern_from_the_current_directory_first() {
+	let repo = guide_with_two_patterns();
+
+	for (directory, document, selector, declared, rooted, member) in [
+		(".", "docs/guide.md", "*.rs", "../*.rs", "/*.rs", "root.rs"),
+		("docs", "guide.md", "*.rs", "*.rs", "/docs/*.rs", "inner.rs"),
+	] {
+		let diff =
+			repo.run_in(directory, &["diff", document, "--source", selector]);
+		diff.expect_code(0);
+		assert!(
+			diff
+				.stdout
+				.contains(&format!("\n`{declared}` (pattern)\n  {member}  ")),
+			"{}",
+			diff.stdout
+		);
+
+		let attest = ["attest", document, "--source", selector, "--yes"];
+		let named = format!("  `{declared}` (pattern `{rooted}`)");
+		let first = repo.run_in(directory, &attest);
+		first.expect_code(0);
+		assert!(
+			first.stdout.contains(&format!("{named}\n    {member}  ")),
+			"{}",
+			first.stdout
+		);
+		let again = repo.run_in(directory, &attest);
+		again.expect_code(0);
+		assert!(
+			again.stdout.contains(&format!("{named}  unchanged\n")),
+			"{}",
+			again.stdout
+		);
+	}
+}
+
+/// Each `--source` is read on its own: one that names no declared pattern
+/// from the current directory selects by its declared spelling. The printed
+/// command selects the same sources where `diff` ran.
+#[test]
+fn review_selectors_fall_back_to_the_declared_spelling_one_by_one() {
+	let repo = guide_with_two_patterns();
+	let run = repo.run(&[
+		"diff",
+		"docs/guide.md",
+		"--source",
+		"*.rs",
+		"--source",
+		"../*.rs",
+	]);
+	run.expect_code(0);
+	// The second leaves the repository from here, so it is read as declared.
+	assert!(
+		run.stdout.contains("1 file changed since attested"),
+		"{}",
+		run.stdout
+	);
+
+	repo
+		.run(&["untrack", "docs/guide.md", "--pattern", "/*.rs", "--yes"])
+		.expect_code(0);
+	repo
+		.run(&["track", "docs/guide.md", "--pattern", "src/*.rs", "--yes"])
+		.expect_code(0);
+	let both = repo.run(&[
+		"diff",
+		"docs/guide.md",
+		"--source",
+		"src/*.rs",
+		"--source",
+		"*.rs",
+	]);
+	both.expect_code(0);
+	assert!(
+		both.stdout.contains("2 files changed since attested"),
+		"{}",
+		both.stdout
+	);
+	run_printed_attest(&repo, ".", &both.stdout);
+	repo.run(&["check", "--at", AT]).expect_code(0);
+}
+
+/// The `attest` command in JSON runs from the project root, where a relative
+/// spelling can stand for another declared pattern than where `diff` ran.
+#[test]
+fn json_attest_commands_select_the_pattern_that_was_shown() {
+	let repo = guide_with_two_patterns();
+
+	for (directory, document, selector, declared, written) in [
+		("docs", "guide.md", "*.rs", "*.rs", "/docs/*.rs"),
+		("docs", "guide.md", "../*.rs", "../*.rs", "../*.rs"),
+		(".", "docs/guide.md", "*.rs", "../*.rs", "*.rs"),
+		(
+			"src",
+			"../docs/guide.md",
+			"../docs/*.rs",
+			"*.rs",
+			"/docs/*.rs",
+		),
+	] {
+		let run = repo.run_in(
+			directory,
+			&["diff", document, "--source", selector, "--format", "json"],
+		);
+		run.expect_code(0);
+		let report = run.json();
+		assert_eq!(compared(&report), declared, "{directory} {selector}");
+
+		let command: Vec<_> = report["attest"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.skip(1)
+			.map(|word| word.as_str().unwrap())
+			.chain(["--dry-run"])
+			.collect();
+		assert_eq!(command[2..4], ["--source", written]);
+		repo.run(&command).expect_code(0);
+	}
+}
+
+/// A pattern stored rooted, as a remote document's always is, is selected by
+/// the relative spelling that `track` was given. A file that only matches a
+/// pattern is no source of its own.
+#[test]
+fn review_selectors_find_a_rooted_pattern_but_no_member() {
+	let repo = TestRepo::init();
+	repo
+		.run_in(
+			"src",
+			&[
+				"track",
+				"abstract:video",
+				"--remote",
+				"team",
+				"--pattern",
+				"*.rs",
+				"--yes",
+			],
+		)
+		.expect_code(0);
+
+	let member =
+		repo.run_in("src", &["diff", "abstract:video", "--source", "a.rs"]);
+	member.expect_code(2);
+	assert!(
+		member.stderr.contains("declares no source `a.rs`"),
+		"{}",
+		member.stderr
+	);
+	let run = repo.run_in("src", &["diff", "abstract:video", "--source", "*.rs"]);
+	run.expect_code(0);
+	run_printed_attest(&repo, "src", &run.stdout);
+}
+
 /// A selector that names both kinds is refused with both declarations named.
 #[test]
 fn an_ambiguous_path_and_pattern_are_never_guessed() {
@@ -431,6 +618,12 @@ fn an_ambiguous_path_and_pattern_are_never_guessed() {
 			run.stderr
 		);
 	}
+	// A relative spelling of the file that is not the pattern's own selects
+	// the path alone, although `track --pattern` would read it as the pattern.
+	let path = repo.run(&["diff", "docs/guide.md", "--source", "src/a.rs"]);
+	path.expect_code(0);
+	assert!(path.stdout.contains("\n`/src/a.rs`\n"), "{}", path.stdout);
+	assert!(!path.stdout.contains("(pattern)"), "{}", path.stdout);
 	// At the root this spelling selects only the declared pattern. Its kind
 	// must remain explicit when the core receives the selection.
 	let run = repo.run(&[

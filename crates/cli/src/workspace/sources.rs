@@ -24,6 +24,17 @@ impl Workspace {
 		document: &DocumentId,
 		spec: &SourceSpec,
 	) -> Result<SourceSpec, Failure> {
+		self.source_spec_from(self.start(), project, document, spec)
+	}
+
+	/// [`Workspace::source_spec`], for a command line that starts in `start`.
+	fn source_spec_from(
+		&self,
+		start: &Path,
+		project: &RepoPath,
+		document: &DocumentId,
+		spec: &SourceSpec,
+	) -> Result<SourceSpec, Failure> {
 		let to = match document {
 			DocumentId::Local(path) => path.parent().unwrap_or(RepoPath::ROOT),
 			DocumentId::Remote(_) => RepoPath::ROOT,
@@ -46,7 +57,7 @@ impl Workspace {
 			let split = declared[..first].rfind('/').map_or(0, |index| index + 1);
 			let (prefix, suffix) = declared.split_at(split);
 			let base = self.source_path_in(
-				self.start(),
+				start,
 				Path::new(if prefix.is_empty() { "." } else { prefix }),
 				project,
 			)?;
@@ -86,8 +97,7 @@ impl Workspace {
 				}
 			}
 		} else {
-			let path =
-				self.source_path_in(self.start(), Path::new(declared), project)?;
+			let path = self.source_path_in(start, Path::new(declared), project)?;
 			if declared.starts_with('/') || declared.starts_with(":/") {
 				declared.clone()
 			} else {
@@ -148,7 +158,13 @@ impl Workspace {
 		Ok(Selection::Declared(sources))
 	}
 
-	/// Selects one path by its resolved file or one pattern by its spelling.
+	/// Selects one path by its resolved file or one pattern, as
+	/// [`Workspace::selected_pattern`] reads it.
+	///
+	/// A name that resolves to a declared path is not also read as a pattern
+	/// from `start`: only a pattern of exactly that declared or rooted spelling
+	/// competes with the path. A path therefore stays selectable beside a
+	/// pattern without glob characters that stands for the same file.
 	fn selected_source(
 		&self,
 		start: &Path,
@@ -169,29 +185,21 @@ impl Workspace {
 				}),
 				SourceDecl::Pattern(_) => false,
 			});
-		let pattern =
-			claim
-				.declaration
-				.sources
-				.iter()
-				.find(|source| match source {
-					SourceDecl::Pattern(source) => {
-						pattern_matches(&project, &claim.document, &source.pattern, name)
-					}
-					SourceDecl::Path(_) => false,
-				});
+		let pattern = if path.is_some() {
+			declared_pattern(&project, claim, name)
+		} else {
+			self.selected_pattern(start, &project, claim, name)
+		};
+
 		match (path, pattern) {
 			(Some(path), Some(pattern)) => Err(Failure::usage(format!(
-				"`{name}` selects both path `{}` and pattern `{}`; use an unambiguous spelling",
-				path.declared(),
-				pattern.declared()
+				"`{name}` selects both path `{}` and pattern `{pattern}`; use an unambiguous spelling",
+				path.declared()
 			))),
 			(Some(source), None) => {
 				Ok(SourceSpec::Path(source.declared().to_owned()))
 			}
-			(None, Some(source)) => {
-				Ok(SourceSpec::Pattern(source.declared().to_owned()))
-			}
+			(None, Some(pattern)) => Ok(SourceSpec::Pattern(pattern)),
 			(None, None) => {
 				resolved?;
 				Err(Failure::mutate(
@@ -224,6 +232,24 @@ impl Workspace {
 		std::iter::once(declared.to_owned())
 			.chain(rooted_spellings(&project, document, declared))
 			.collect()
+	}
+
+	/// The rooted form of the relative pattern `declared` of `document`, so
+	/// that a plan shows which files the pattern stands for whatever directory
+	/// the command runs in. None when it is rooted already or invalid.
+	pub(crate) fn rooted_pattern(
+		&self,
+		document: &DocumentId,
+		declared: &str,
+	) -> Option<String> {
+		if is_rooted(declared) {
+			return None;
+		}
+
+		self
+			.pattern_spellings(document, declared)
+			.into_iter()
+			.nth(1)
 	}
 
 	/// Converts typed removals without treating pattern spellings as paths.
@@ -260,9 +286,7 @@ impl Workspace {
 			SourceSpec::Pattern(pattern) => {
 				let declared = claim
 					.and_then(|claim| {
-						self
-							.pattern_from_start(project, claim, pattern)
-							.or_else(|| declared_pattern(project, claim, pattern))
+						self.selected_pattern(self.start(), project, claim, pattern)
 					})
 					.unwrap_or_else(|| pattern.clone());
 				Ok(SourceSpec::Pattern(declared))
@@ -270,22 +294,38 @@ impl Workspace {
 		}
 	}
 
-	/// The pattern of `claim`, as declared, that the relative pattern `name`
-	/// means when it is read from the current directory, as `track` reads it.
-	/// None when `name` is rooted, or `track` could not store it.
-	fn pattern_from_start(
+	/// The pattern of `claim`, as declared, that `name` selects on a command
+	/// line that starts in `start`: a relative one is read from there first,
+	/// and by its declared spelling only if that names no declared pattern.
+	fn selected_pattern(
 		&self,
+		start: &Path,
 		project: &RepoPath,
 		claim: &Claim,
 		name: &str,
 	) -> Option<String> {
-		if name.starts_with('/') || name.starts_with(":/") {
+		self
+			.pattern_from(start, project, claim, name)
+			.or_else(|| declared_pattern(project, claim, name))
+	}
+
+	/// The pattern of `claim`, as declared, that the relative pattern `name`
+	/// means when it is read from `start`, as `track` reads it there. None
+	/// when `name` is rooted, or `track` could not store it.
+	fn pattern_from(
+		&self,
+		start: &Path,
+		project: &RepoPath,
+		claim: &Claim,
+		name: &str,
+	) -> Option<String> {
+		if is_rooted(name) {
 			return None;
 		}
 
 		let typed = SourceSpec::Pattern(name.to_owned());
 		let Ok(SourceSpec::Pattern(stored)) =
-			self.source_spec(project, &claim.document, &typed)
+			self.source_spec_from(start, project, &claim.document, &typed)
 		else {
 			return None;
 		};
@@ -330,6 +370,11 @@ impl Workspace {
 			Expectation::Absent { .. } => format!("{path}@absent"),
 		}
 	}
+}
+
+/// Whether a source spelling starts at the project or repository root.
+fn is_rooted(spelling: &str) -> bool {
+	spelling.starts_with('/') || spelling.starts_with(":/")
 }
 
 /// The patterns that `claim` declares, as written.
@@ -381,7 +426,7 @@ fn pattern_matches(
 	name: &str,
 ) -> bool {
 	declared == name
-		|| ((name.starts_with('/') || name.starts_with(":/"))
+		|| (is_rooted(name)
 			&& rooted_spellings(project, document, declared)
 				.iter()
 				.any(|spelling| spelling == name))

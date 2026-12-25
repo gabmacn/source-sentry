@@ -73,6 +73,7 @@ pub(super) fn run(
 		workspace,
 		&planned,
 		mode,
+		!args.sources.is_empty(),
 		!args.expectations.is_empty(),
 		&TimeZone::for_display(&configs.time_zone().value),
 	);
@@ -193,11 +194,14 @@ fn sources_still_match(
 	Ok(paths.is_empty() || snapshot.canonical_oids(&paths)? == expected)
 }
 
-/// What the attestation records.
+/// What the attestation records. When sources were `named` with `--source`,
+/// a selected pattern without changes is listed too, so that the plan always
+/// shows which declared pattern a spelling selected.
 fn summary(
 	workspace: &Workspace,
 	planned: &Planned<AttestSummary>,
 	mode: AttestMode,
+	named: bool,
 	expected: bool,
 	zone: &TimeZone,
 ) -> String {
@@ -221,11 +225,23 @@ fn summary(
 			.iter()
 			.filter(|entry| mode.reviews(entry))
 			.peekable();
-		if mode == AttestMode::Changes && entries.peek().is_none() {
+		let unchanged = mode == AttestMode::Changes && entries.peek().is_none();
+		if unchanged && !(named && source.pattern) {
 			continue;
 		}
-		let kind = if source.pattern { " (pattern)" } else { "" };
-		let _ = writeln!(text, "  `{}`{kind}", source.declared);
+
+		let kind = if source.pattern {
+			workspace
+				.rooted_pattern(&summary.document, &source.declared)
+				.map_or_else(
+					|| " (pattern)".to_owned(),
+					|rooted| format!(" (pattern `{rooted}`)"),
+				)
+		} else {
+			String::new()
+		};
+		let state = if unchanged { "  unchanged" } else { "" };
+		let _ = writeln!(text, "  `{}`{kind}{state}", source.declared);
 		for entry in entries {
 			shown.insert(&entry.path);
 			let previous = entry
