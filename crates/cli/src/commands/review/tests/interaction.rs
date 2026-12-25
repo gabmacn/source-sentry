@@ -712,27 +712,53 @@ fn a_corrected_document_is_recorded_after_its_refusal() {
 	assert!(repo.entry("docs/a.md")["sources"][0]["reviewed"].is_object());
 }
 
-/// A write that fails, and a reviewer under whose name nothing can be
-/// recorded, concern more than one document, so they end the session.
+/// A write that fails concerns more than one document, so it ends the
+/// session.
 #[test]
-fn a_failed_write_or_an_invalid_reviewer_ends_the_session() {
-	let documents = json!({"docs/a.md": {}, "docs/b.md": {}});
-
-	let repo = Repo::new(documents.clone());
+fn a_failed_write_ends_the_session() {
+	let repo = Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}}));
 	repo.git(&["update-index", "--skip-worktree", "source-sentry.lock"]);
 	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Quit]);
 	let failure = repo.run(&[], &mut script).unwrap_err();
 	assert_eq!(failure.code, exit::OPERATIONAL);
 	assert_eq!(script.shown, [local("docs/a.md")]);
+}
 
-	let repo = Repo::new(documents);
-	let mut args = repo.args(&[]);
-	args.reviewer = Some("test@example.com".to_owned());
-	let mut script = Script::answers(&repo, &[Answer::Yes, Answer::Quit]);
-	let failure =
-		session::run(&repo.workspace(), &args, &mut script).unwrap_err();
-	assert_eq!(failure.code, exit::REFUSED);
-	assert_eq!(script.shown, [local("docs/a.md")]);
+/// A reviewer under whose name nothing can be recorded, named or taken from
+/// git's configuration, is refused before the first question, with the
+/// reason `attest` gives.
+#[test]
+fn an_invalid_reviewer_is_refused_before_the_first_question() {
+	let repo = Repo::new(json!({"docs/a.md": {}}));
+	let refused = |given: Option<&str>, reason: &str| {
+		let mut args = repo.args(&[]);
+		args.reviewer = given.map(str::to_owned);
+		let mut script = Script::answers(&repo, &[Answer::Yes]);
+		let failure =
+			session::run(&repo.workspace(), &args, &mut script).unwrap_err();
+
+		assert_eq!(failure.code, exit::REFUSED);
+		assert_eq!(failure.message, reason);
+		assert_eq!(script.shown, []);
+	};
+
+	refused(
+		Some("person@example.com"),
+		"the reviewer `person@example.com` cannot be written: only names are recorded, never email addresses",
+	);
+	refused(
+		Some(" "),
+		"the reviewer ` ` cannot be written: it is blank; omit it to record an unknown reviewer",
+	);
+
+	for key in ["user.name", "source-sentry.reviewer"] {
+		repo.git(&["config", key, "person@host"]);
+		refused(
+			None,
+			"the reviewer `person@host` cannot be written: only names are recorded, never email addresses",
+		);
+		repo.git(&["config", key, "Test Reviewer"]);
+	}
 }
 
 /// A failed batch names its own successful writes, the failure, and the

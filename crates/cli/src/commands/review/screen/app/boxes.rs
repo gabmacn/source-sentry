@@ -10,7 +10,7 @@ use source_sentry_core::ports::History as _;
 use source_sentry_git::PathCommit;
 
 use super::super::super::Batch;
-use super::super::super::session::Comparison;
+use super::super::super::session::{Comparison, check_reviewer};
 use super::super::super::state::{Key as Id, Named as _};
 use super::record::RecordAnyway;
 use super::{App, Cursor, Field, Flow, Focus, Key};
@@ -706,10 +706,9 @@ impl App<'_> {
 	/// adopted, with the reason a review would give.
 	fn set_reviewer(&mut self, name: &str) -> Result<(), Failure> {
 		if !name.is_empty()
-			&& let Err(error) =
-				source_sentry_core::mutate::checked_reviewer(Some(name))
+			&& let Err(failure) = check_reviewer(self.workspace(), Some(name))
 		{
-			self.notice = Some(Failure::mutate(self.workspace(), &error).message);
+			self.notice = Some(failure.message);
 			return Ok(());
 		}
 		let repository = &self.workspace().repository;
@@ -723,6 +722,10 @@ impl App<'_> {
 		};
 		let recorded = self.session.reviewer.as_deref().unwrap_or("nobody");
 		self.notice = Some(match remembered {
+			Ok(()) if self.reviewer_refusal().is_some() => format!(
+				"The remembered name is forgotten. {}",
+				self.unusable_reviewer()
+			),
 			Ok(()) if name.is_empty() => format!(
 				"The remembered name is forgotten; reviews are recorded as {recorded}, as git's configuration gives it."
 			),
@@ -735,5 +738,33 @@ impl App<'_> {
 			),
 		});
 		Ok(())
+	}
+
+	/// Why no review can be recorded under the session's reviewer, when the
+	/// name that git's configuration gives is one that `attest` refuses.
+	pub(super) fn reviewer_refusal(&self) -> Option<Failure> {
+		check_reviewer(self.workspace(), self.session.reviewer.as_deref()).err()
+	}
+
+	/// The notice that the session's reviewer must be changed before a review
+	/// can be recorded, short enough for the row it has.
+	pub(super) fn unusable_reviewer(&self) -> String {
+		format!(
+			"Change the reviewer in the header: no review can be recorded as {}.",
+			self.session.reviewer.as_deref().unwrap_or("nobody")
+		)
+	}
+
+	/// Opens a box with the reason when no review can be recorded under the
+	/// session's reviewer, and says whether it did.
+	pub(super) fn refuses_reviewer(&mut self) -> bool {
+		let Some(failure) = self.reviewer_refusal() else {
+			return false;
+		};
+		self.open_box(Overlay::NotRecorded(format!(
+			"{}\nChange the reviewer in the header, above the first document, then answer again.",
+			failure.message
+		)));
+		true
 	}
 }

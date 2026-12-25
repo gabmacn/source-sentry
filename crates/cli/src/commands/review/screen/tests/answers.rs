@@ -737,6 +737,72 @@ fn a_reviewer_name_is_checked_before_it_is_remembered() {
 	assert!(notice.contains("never email addresses"), "{notice}");
 }
 
+/// A name that `--reviewer` gives and no review could be recorded under
+/// refuses the full screen before it opens.
+#[test]
+fn an_invalid_reviewer_argument_refuses_the_screen() {
+	let repo = Repo::new(json!({"docs/a.md": {}}));
+	let (workspace, mut args) = (repo.workspace(), repo.args(&[]));
+	args.reviewer = Some("person@example.com".to_owned());
+
+	let Err(failure) = App::new(&workspace, &args) else {
+		panic!("the screen opened");
+	};
+	assert_eq!(failure.code, crate::exit::REFUSED);
+	assert!(
+		failure.message.contains("never email addresses"),
+		"{}",
+		failure.message
+	);
+}
+
+/// When git's configuration gives a name that no review could be recorded
+/// under, the screen opens and says so, since the header can change the
+/// name. Until then every answer is refused with the reason and the screen
+/// stays open; forgetting the new name brings the refusal back.
+#[test]
+fn an_unusable_configured_reviewer_is_changed_in_the_header() {
+	let repo = Repo::new(json!({"docs/a.md": {}, "docs/b.md": {}}));
+	repo.git(&["config", "user.name", "person@host"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	assert!(shows(
+		&drawn(&mut app, 80, 30),
+		"Change the reviewer in the header"
+	));
+
+	for answer in ['y', 'r', 'a'] {
+		press(&mut app, &[Key::Char(answer)]);
+		let rows = drawn(&mut app, 120, 30);
+		assert!(shows(&rows, "Review not recorded"), "{answer}");
+		assert!(shows(&rows, "`person@host` cannot be written"), "{answer}");
+		press(&mut app, &[Key::Escape]);
+		assert_eq!((app.held(), app.overlay()), (None, None));
+	}
+	press(&mut app, &[Key::Char(' '), Key::Char('y')]);
+	assert!(matches!(app.overlay(), Some(Overlay::NotRecorded(_))));
+	press(&mut app, &[Key::Escape, Key::Escape]);
+	assert_eq!(app.session.recorded, []);
+
+	press(&mut app, &[Key::Up, Key::Enter]);
+	press(&mut app, &[Key::Backspace; 11]);
+	press(
+		&mut app,
+		&[Key::Char('A'), Key::Char('n'), Key::Char('n'), Key::Enter],
+	);
+	press(&mut app, &[Key::Down, Key::Char('y'), Key::Enter]);
+	assert_eq!(repo.entry("docs/a.md")["reviewed"]["by"], "Ann");
+
+	press(&mut app, &[Key::Up, Key::Enter]);
+	press(&mut app, &[Key::Backspace; 3]);
+	press(&mut app, &[Key::Enter]);
+	let notice = app.notice.clone().unwrap_or_default();
+	assert!(notice.contains("is forgotten"), "{notice}");
+	assert!(notice.contains("no review can be recorded"), "{notice}");
+	press(&mut app, &[Key::Down, Key::Char('y')]);
+	assert!(matches!(app.overlay(), Some(Overlay::NotRecorded(_))));
+}
+
 /// An answer given to several documents writes their lockfile once for
 /// each. Another program that changes the lockfile between two of those
 /// writes leaves the batch unable to restore it: taking the batch back would

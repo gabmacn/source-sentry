@@ -21,7 +21,7 @@ use source_sentry_core::model::{
 };
 use source_sentry_core::mutate::{
 	AttestRequest, AttestSummary, Baseline, Current, DocumentDiff, Expectation,
-	MutateError, Placement, Planned, Selection, attest, diff,
+	MutateError, Placement, Planned, Selection, attest, checked_reviewer, diff,
 };
 use source_sentry_core::ports::{BytesHash, RepoPath};
 
@@ -331,7 +331,10 @@ pub(super) struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-	/// Loads and validates the starting evaluation and document selection.
+	/// Loads and validates the starting evaluation, the reviewer named in
+	/// `args` and the document selection. A name that git's configuration
+	/// gives is left to each mode: the full screen lets the reviewer change
+	/// it.
 	pub(super) fn new(
 		workspace: &'a Workspace,
 		args: &'a ReviewArgs,
@@ -346,6 +349,10 @@ impl<'a> Session<'a> {
 				})
 			})
 			.collect::<Result<_, _>>()?;
+		let reviewer = super::super::person(workspace, args.reviewer.as_deref())?;
+		if args.reviewer.is_some() {
+			check_reviewer(workspace, reviewer.as_deref())?;
+		}
 		for id in &selected {
 			if !state.tracked.contains(id) {
 				return Err(Failure::new(
@@ -367,7 +374,7 @@ impl<'a> Session<'a> {
 			all: args.all,
 			by_source: args.by_source,
 			force: args.force,
-			reviewer: super::super::person(workspace, args.reviewer.as_deref())?,
+			reviewer,
 			state,
 			snapshot,
 			initial,
@@ -1687,14 +1694,32 @@ fn batch_names(mut names: impl Iterator<Item = String>) -> String {
 	list
 }
 
-/// Runs the session through `ui`. A final evaluation precedes both an empty
-/// queue's completion and a quit summary; answers never stand in for freshness.
+/// Refuses a reviewer under whose name no review can be recorded, as
+/// `attest` does. An unknown reviewer is accepted.
+///
+/// # Errors
+///
+/// Exit 2, with the reason, when the name cannot be recorded.
+pub(super) fn check_reviewer(
+	workspace: &Workspace,
+	reviewer: Option<&str>,
+) -> Result<(), Failure> {
+	checked_reviewer(reviewer)
+		.map(|_| ())
+		.map_err(|error| Failure::mutate(workspace, &error))
+}
+
+/// Runs the session through `ui`, unless its reviewer cannot be recorded:
+/// the line mode has no way to change the name. A final evaluation precedes
+/// both an empty queue's completion and a quit summary; answers never stand in
+/// for freshness.
 pub(super) fn run(
 	workspace: &Workspace,
 	args: &ReviewArgs,
 	ui: &mut impl Interface,
 ) -> Result<(), Failure> {
 	let mut session = Session::new(workspace, args)?;
+	check_reviewer(workspace, session.reviewer.as_deref())?;
 	let starting = session.queue()?;
 	if !starting.is_empty() {
 		ui.open(&session.opening(&starting));

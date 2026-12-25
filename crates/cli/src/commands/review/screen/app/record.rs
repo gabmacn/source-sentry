@@ -93,8 +93,12 @@ impl App<'_> {
 	/// that answer. A plain yes to the whole document holds a reread when
 	/// its reread is due and none of its sources changed, since nothing else
 	/// is left to confirm, and when it has no sources, since it takes no
-	/// other review; its question then says so.
+	/// other review; its question then says so. No answer is held while the
+	/// reviewer's name cannot be recorded.
 	pub(super) fn arm(&mut self, reread: bool) {
+		if self.refuses_reviewer() {
+			return;
+		}
 		// Several documents are confirmed in a box that lists them.
 		if !self.picks.documents.is_empty() {
 			self.ask_picked(reread);
@@ -298,10 +302,14 @@ impl App<'_> {
 	/// a reread only when the reviewer includes them with `r`, which says
 	/// that each is then recorded as reread. Each write checks its comparison
 	/// against the working tree again. A document that cannot be compared
-	/// cannot be recorded, so it is left out.
+	/// cannot be recorded, so it is left out. Nothing is asked while the
+	/// reviewer's name cannot be recorded.
 	pub(super) fn ask_all(&mut self) {
 		if self.sidebar.open.is_empty() {
 			self.notice = Some("Nothing needs review.".to_owned());
+			return;
+		}
+		if self.refuses_reviewer() {
 			return;
 		}
 		let comparisons: Vec<_> = self

@@ -150,7 +150,8 @@ The command checks that the plan was written and flushed before asking for confi
 
 > **Why `review` writes immediately and exits `0` on completion or quit, unless an answer could not be recorded.** Interactive review is a human workflow rather than a CI gate. Persisting each confirmed answer immediately ensures Ctrl-C, quitting, or a crash never loses completed reviews, while the in-session undo log provides safe local reversal.
 
-- If the planner refuses a single answer for its document alone (`Written::ItemFailed`), such as a new pattern that matches nothing, the session shows the reason and continues. `Session` keeps the answer until a later one records what it covered; `Session::finish` returns the answers still kept as a failure after the closing, so the exit code reports them. A failed write or an unusable reviewer name ends the session.
+- If the planner refuses a single answer for its document alone (`Written::ItemFailed`), such as a new pattern that matches nothing, the session shows the reason and continues. `Session` keeps the answer until a later one records what it covered; `Session::finish` returns the answers still kept as a failure after the closing, so the exit code reports them. A failed write ends the session.
+- **Reviewer check:** `Session::new` refuses an invalid `--reviewer` as `attest` does, through `check_reviewer`. For an invalid name from git's configuration, line mode refuses to start. The full screen opens, because its header can change the name, and holds no answer (`App::refuses_reviewer`) until the name is usable.
 - If a source changed between rendering and confirmation (`ExpectationMismatch`), the write is refused (`Written::Changed`), state reloads, and the updated diff is presented.
 - After every write or external editor session (`e`), `Session::reload` re-evaluates all traversed projects so downstream cascades appear immediately with explanatory `reasons`.
 

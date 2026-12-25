@@ -382,6 +382,16 @@ impl<'a> App<'a> {
 		};
 		app.rebuild()?;
 		app.select(app.sidebar.first());
+		// Nothing can be recorded until the name is changed, so that comes
+		// first in the one row a notice has.
+		if app.reviewer_refusal().is_some() {
+			let mut notice = app.unusable_reviewer();
+			if let Some(other) = app.notice.take() {
+				notice.push(' ');
+				notice.push_str(&other);
+			}
+			app.notice = Some(notice);
+		}
 		Ok(app)
 	}
 
