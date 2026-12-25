@@ -5,7 +5,7 @@ use std::iter;
 
 use super::{
 	Claim, Diagnostic, DiagnosticKind, Directories, Location, MemberState,
-	Presence, SeriesMember, SeriesMembers, Tombstone, Version,
+	Presence, SeriesMember, SeriesMembers, Tombstone, Version, VersionError,
 	is_source_sentry_file,
 };
 use crate::config::{ConfigSet, Scope, Series};
@@ -72,19 +72,9 @@ pub(super) fn membership(
 								state,
 							});
 					}
-					Err(error) => diagnostics.push(
-						Diagnostic::new(
-							DiagnosticKind::InvalidVersion,
-							Location::file(path.clone()),
-							format!(
-								"the series `{}` reads a version from this file's path, but \
-								 {error}. Rename the file, or correct the series' pattern",
-								definition.name
-							),
-						)
-						.with_related(definition_location(definition).into_iter().collect())
-						.about(DocumentId::Local(path)),
-					),
+					Err(error) => {
+						diagnostics.push(invalid_version(path, state, definition, &error));
+					}
 				}
 			}
 			[_, _, ..] => diagnostics.push(overlap(&path, &matches)),
@@ -176,6 +166,37 @@ fn definition_location(series: &Series) -> Option<Location> {
 		position.map(|position| position.line),
 		position.map(|position| position.column),
 	))
+}
+
+/// The diagnostic for a path whose version does not parse. A retired
+/// document leaves no file to rename, so only the pattern can be corrected.
+fn invalid_version(
+	path: RepoPath,
+	state: MemberState,
+	series: &Series,
+	error: &VersionError,
+) -> Diagnostic {
+	let (subject, remedy) = match state {
+		MemberState::Retired => (
+			"this retired document's path",
+			"Its file is gone, so correct the series' pattern",
+		),
+		MemberState::Present | MemberState::Missing => (
+			"this file's path",
+			"Rename the file, or correct the series' pattern",
+		),
+	};
+
+	Diagnostic::new(
+		DiagnosticKind::InvalidVersion,
+		Location::file(path.clone()),
+		format!(
+			"the series `{}` reads a version from {subject}, but {error}. {remedy}",
+			series.name
+		),
+	)
+	.with_related(definition_location(series).into_iter().collect())
+	.about(DocumentId::Local(path))
 }
 
 /// The diagnostic for a path that matches more than one series.

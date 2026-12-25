@@ -411,3 +411,29 @@ fn an_entry_that_registration_refuses_names_no_predecessor() {
 		);
 	}
 }
+
+/// A retired entry has no file to rename, so the advice for its version names
+/// only the pattern, which can be corrected.
+#[test]
+fn a_retired_version_that_does_not_parse_is_not_to_be_renamed() {
+	let files = |pattern: &str| {
+		inventory(&[
+			(REPOSITORY, &config("audits", pattern, "integer")),
+			(
+				"source-sentry.lock",
+				&lockfile(&[], &[("audit-draft.md", &tombstone())]),
+			),
+		])
+	};
+	let found = files(r"audit-(?P<version>.+)\.md");
+	let diagnostic = only(&found, DiagnosticKind::InvalidVersion);
+	assert_eq!(diagnostic.document, Some(local("audit-draft.md")));
+	assert!(
+		diagnostic
+			.message
+			.ends_with("Its file is gone, so correct the series' pattern"),
+		"{}",
+		diagnostic.message
+	);
+	assert_clean(&files(r"audit-(?P<version>\d+)\.md"));
+}
