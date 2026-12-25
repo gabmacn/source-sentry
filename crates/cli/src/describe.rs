@@ -150,6 +150,8 @@ pub(crate) fn inheritance_hint(
 /// `overdue, timing unknown`, whatever deadline its other sources set.
 /// `due` and `overdue` name the deadline of a change, and `reread-due` and
 /// `reread-overdue` that of a reread: `reread-due (reread by 2026-12-01)`.
+///
+/// A series is never `fresh`, so one with nothing to report reads `none`.
 pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 	let has = |fact: Fact| subject.facts.contains(&fact);
 	let change = change_deadline(subject);
@@ -185,9 +187,11 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 		};
 		phrases.push(phrase);
 	}
-	if subject.facts.is_empty() {
-		// No fact at all: a source or a record could not be checked, and an
-		// error says why.
+	if subject.facts.is_empty() && subject.series().is_some() {
+		"none".to_owned()
+	} else if subject.facts.is_empty() {
+		// A document with no fact at all: a source or a record could not be
+		// checked, and an error says why.
 		"not judged".to_owned()
 	} else if phrases.is_empty() {
 		"fresh".to_owned()

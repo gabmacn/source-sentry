@@ -360,6 +360,42 @@ fn explain_shows_a_series_cadence_without_a_due_date() {
 	assert_no_deadline_error(&repo, "notes");
 }
 
+/// A series has a fact only when something is wrong, so a series that passes
+/// has none: `explain` says so, and does not call it unjudged.
+#[test]
+fn explain_gives_a_passing_series_no_facts() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		r"version: 1
+series:
+  logs:
+    pattern: 'logs-(?P<version>\d+)\.md'
+    version-kind: integer
+    lifecycle: records-only
+    schedule:
+      cadence:
+        dtstart: 2030-01-01
+        rrule: FREQ=YEARLY
+",
+	);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	let run = repo.run(&["explain", "logs", "--at", AT]);
+	run.expect_code(0);
+	let row = |name: &str| {
+		run
+			.stdout
+			.lines()
+			.find_map(|line| line.trim_start().strip_prefix(name))
+			.unwrap_or_else(|| panic!("no {name} row in:\n{}", run.stdout))
+			.trim()
+	};
+	assert_eq!(row("Outcome"), "pass");
+	assert_eq!(row("Facts"), "none");
+	assert!(!run.stdout.contains("not judged"), "{}", run.stdout);
+}
+
 /// A context the project does not declare stops every subject in it being
 /// judged: `explain` shows that error under a document, an unclaimed file
 /// and a series, and exits 3 as `check` does.
