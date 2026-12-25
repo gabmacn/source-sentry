@@ -512,7 +512,7 @@ struct RawDefine<C> {
 	contexts: Field<C>,
 }
 
-type RawRules = BTreeMap<String, Item<Vec<Item<RawRule>>>>;
+type RawRules = BTreeMap<String, Item<Option<Vec<Item<RawRule>>>>>;
 type RawContexts = BTreeMap<String, Item<RawContext>>;
 
 /// A context as written, keeping each rule's position.
@@ -529,20 +529,9 @@ struct RawContext {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct RawRule {
 	#[serde(default)]
-	classes: Vec<ClassName>,
+	classes: Field<Vec<ClassName>>,
 	facts: Vec<EnumName<Fact>>,
 	outcome: EnumName<Outcome>,
-}
-
-impl RawRule {
-	/// Unwraps the typed names into the model's rule.
-	fn into_rule(self) -> Rule {
-		Rule {
-			classes: self.classes,
-			facts: self.facts.into_iter().map(|fact| fact.0).collect(),
-			outcome: self.outcome.0,
-		}
-	}
 }
 
 #[derive(Debug, Deserialize)]
@@ -625,19 +614,24 @@ impl Converter<'_> {
 		match field {
 			Field::Absent => None,
 			Field::Null(position) => {
-				self.report(
-					ConfigErrorKind::EmptyValue,
-					setting,
-					position,
-					Some(format!(
-						"Remove `{setting}`, or give it a value; an empty value resets \
-						 nothing, because settings inherit one by one"
-					)),
-				);
+				self.empty_value(setting, position);
 				None
 			}
 			Field::Value(value) => Some(value),
 		}
+	}
+
+	/// Reports that `setting` has an empty value.
+	fn empty_value(&mut self, setting: &str, position: Position) {
+		self.report(
+			ConfigErrorKind::EmptyValue,
+			setting,
+			position,
+			Some(format!(
+				"Remove `{setting}`, or give it a value; an empty value resets \
+				 nothing, because settings inherit one by one"
+			)),
+		);
 	}
 
 	/// The value of the top-level setting `key`, reporting it instead when
@@ -895,7 +889,7 @@ impl Converter<'_> {
 			let mut rules = Vec::with_capacity(written_rules.len());
 			let mut positions = Vec::with_capacity(written_rules.len());
 			for (index, Item(rule)) in written_rules.into_iter().enumerate() {
-				let value = rule.value.into_rule();
+				let value = self.rule(rule.value, &format!("{setting}.rules[{index}]"));
 				if value.facts.contains(&Fact::Fresh) {
 					let field = format!("{setting}.rules[{index}].facts");
 					let position = self.position_of(&field).unwrap_or(rule.position);
@@ -1061,18 +1055,53 @@ impl Converter<'_> {
 		}
 	}
 
+	/// Unwraps the rule at `setting` into the model's rule. A rule without
+	/// `classes` applies to every document, so an empty value is an error
+	/// rather than a silent widening of the rule.
+	fn rule(&mut self, rule: RawRule, setting: &str) -> Rule {
+		let classes = match rule.classes {
+			Field::Absent => Vec::new(),
+			Field::Null(position) => {
+				self.report(
+					ConfigErrorKind::EmptyValue,
+					&format!("{setting}.classes"),
+					position,
+					Some(
+						"List the classes the rule applies to, or remove `classes` to \
+						 apply the rule to every document"
+							.to_owned(),
+					),
+				);
+				Vec::new()
+			}
+			Field::Value(classes) => classes.value,
+		};
+
+		Rule {
+			classes,
+			facts: rule.facts.into_iter().map(|fact| fact.0).collect(),
+			outcome: rule.outcome.0,
+		}
+	}
+
 	fn rules(&mut self, rules: RawRules) -> RuleMap {
 		let mut checked = BTreeMap::new();
 		for (context, Item(list)) in rules {
 			let setting = format!("rules.{context}");
 			self.name(&context, "context name", &setting, list.position);
-			let mut kept = Vec::with_capacity(list.value.len());
+
+			let Some(written) = list.value else {
+				self.empty_value(&setting, list.position);
+				continue;
+			};
+
+			let mut kept = Vec::with_capacity(written.len());
 			for (index, Item(Located { position, value })) in
-				list.value.into_iter().enumerate()
+				written.into_iter().enumerate()
 			{
 				let rule = Located {
 					position,
-					value: value.into_rule(),
+					value: self.rule(value, &format!("{setting}[{index}]")),
 				};
 				if rule.value.facts.contains(&Fact::Fresh) {
 					let field = format!("{setting}[{index}].facts");

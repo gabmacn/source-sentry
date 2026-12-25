@@ -565,6 +565,54 @@ fn an_empty_value_is_rejected_but_an_empty_file_is_not() {
 }
 
 #[test]
+fn an_empty_value_in_scoped_rules_is_rejected() {
+	for value in ["", " ~", " null", " !!null ''"] {
+		let context = repository_error(&format!("rules:\n  default:{value}\n"));
+		assert_eq!(context.kind, ConfigErrorKind::EmptyValue, "{value}");
+		assert_eq!(context.setting.as_deref(), Some("rules.default"));
+
+		let classes = repository_error(&format!(
+			"rules:\n  default:\n    - facts: ['stale']\n      outcome: pass\n      \
+			 classes:{value}\n"
+		));
+		assert_eq!(classes.kind, ConfigErrorKind::EmptyValue, "{value}");
+		assert_eq!(classes.setting.as_deref(), Some("rules.default[0].classes"));
+		assert_eq!(
+			classes.correction.as_deref(),
+			Some(
+				"List the classes the rule applies to, or remove `classes` to apply \
+				 the rule to every document"
+			)
+		);
+	}
+}
+
+#[test]
+fn an_empty_classes_value_in_a_defined_context_is_rejected() {
+	let written = "version: 1\ndefine:\n  contexts:\n    production:\n      \
+	               fallback: warn\n      rules:\n        - facts: ['stale']\n          \
+	               outcome: pass\n        - classes:\n          facts: ['stale']\n          \
+	               outcome: pass\n";
+	let error = only_error(&[(REPOSITORY, written)]);
+
+	assert_eq!(error.kind, ConfigErrorKind::EmptyValue);
+	assert_eq!(
+		error.setting.as_deref(),
+		Some("define.contexts.production.rules[1].classes")
+	);
+}
+
+#[test]
+fn an_empty_list_is_a_value_in_rules() {
+	load(&[(
+		REPOSITORY,
+		"version: 1\ndefine: {contexts: {production: {fallback: warn, rules: \
+		 [{classes: [], facts: ['stale'], outcome: pass}]}}}\nrules: {default: [], \
+		 production: [{classes: [], facts: ['stale'], outcome: pass}]}\n",
+	)]);
+}
+
+#[test]
 fn errors_inside_model_types_name_the_full_setting() {
 	let error = directory_error(
 		"rules:\n  production:\n    - facts: ['stale', 'bogus']\n      outcome: warn\n",
