@@ -418,3 +418,55 @@ fn a_refused_mutation_suggests_moving_a_stranded_declaration() {
 		repo.run_in("src", &attest).expect_code(0);
 	}
 }
+
+/// The advice for a shallow clone names the command that completes the
+/// clone `-C` selected, from the directory the user is in, both when a clock
+/// reaches the boundary and when an object is missing.
+#[test]
+fn the_shallow_clone_advice_reaches_the_repository_selected_by_c() {
+	let origin = TestRepo::init();
+	origin.reviewed_guide();
+	origin.write("src/a.rs", "fn changed() {}\n");
+	origin.commit_at("2026-10-03T10:00:00Z");
+	origin.write("notes.md", "# Notes\n");
+	origin.commit_at("2026-10-04T10:00:00Z");
+	let outer = origin.outer();
+	let from = origin.path().to_string_lossy().replace('\\', "/");
+	let url = format!("file:///{}", from.trim_start_matches('/'));
+	origin
+		.git_at(
+			outer,
+			&["clone", "--quiet", "--depth=1", &url, "shallow clone"],
+			&[],
+		)
+		.expect_code(0);
+	let expected = "git -C 'shallow clone' fetch --unshallow";
+	let at = crate::support::AT;
+	let check = ["-C", "shallow clone", "check", "--at", at];
+
+	let refused = origin.run_at(outer, &check, &[]);
+	refused.expect_code(4);
+	assert_eq!(quoted(&refused.stdout, "git "), expected);
+	let explain = ["-C", "shallow clone", "explain", "docs/guide.md"];
+	let explained =
+		origin.run_at(outer, &[&explain[..], &["--at", at]].concat(), &[]);
+	let printed = format!("{}{}", explained.stdout, explained.stderr);
+	assert_eq!(quoted(&printed, "git "), expected);
+	let json =
+		origin.run_at(outer, &[&check[..], &["--format", "json"]].concat(), &[]);
+	json.expect_code(4);
+	assert!(json.stdout.contains(expected), "{}", json.stdout);
+
+	// Without the record of its boundary, the clone lacks an object.
+	let boundary = outer.join("shallow clone/.git/shallow");
+	let recorded = std::fs::read(&boundary).unwrap();
+	std::fs::remove_file(&boundary).unwrap();
+	let missing = origin.run_at(outer, &check, &[]);
+	missing.expect_code(4);
+	assert_eq!(quoted(&missing.stderr, "git "), expected);
+	std::fs::write(&boundary, recorded).unwrap();
+
+	origin.run_shell_at(outer, expected, &[]).expect_code(0);
+	assert!(!boundary.exists());
+	assert_ne!(origin.run_at(outer, &check, &[]).code, 4);
+}

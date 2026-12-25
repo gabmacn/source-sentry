@@ -159,3 +159,24 @@ fn a_named_document_is_presented_before_its_review_day() {
 	assert_eq!(script.shown, [local("docs/later.md")]);
 	assert!(script.displays[0].contains("unattested"));
 }
+
+/// A session that needs history the clone lacks says how to fetch it, in the
+/// repository that `-C` selected.
+#[test]
+fn a_shallow_clone_names_the_command_that_completes_it() {
+	let repo = Repo::new(json!({"docs/a.md": {}}));
+	repo.commit();
+	let head = repo.git(&["rev-parse", "HEAD"]);
+	repo.write(".git/shallow", &format!("{head}\n"));
+
+	let workspace = repo.workspace();
+	let error = State::load(&workspace, "default").err().unwrap();
+	assert_eq!(error.code, 4);
+	let command = workspace.git_unshallow();
+	assert!(command.starts_with("git -C "), "{command}");
+	assert!(
+		error.message.contains(&format!("`{command}`")),
+		"{}",
+		error.message
+	);
+}

@@ -267,9 +267,9 @@ impl Workspace {
 
 	/// A git command for a hint, to be pasted into the shell the user
 	/// started in: `git`, then `-C` as given when it was, then `arguments`,
-	/// then `--` and `paths`. The paths are displayed from the effective
-	/// directory, which is where `-C` makes git resolve them, and `--` keeps
-	/// a path that begins with `-` from reading as an option.
+	/// then `--` and `paths` when there are any. The paths are displayed from
+	/// the effective directory, which is where `-C` makes git resolve them,
+	/// and `--` keeps a path that begins with `-` from reading as an option.
 	pub(crate) fn git_command(
 		&self,
 		arguments: &[&str],
@@ -307,6 +307,11 @@ impl Workspace {
 	/// The command that stages the resolution of the conflict at `path`.
 	pub(crate) fn git_stage_resolution(&self, path: &RepoPath) -> String {
 		self.git_command(&["--literal-pathspecs", "add"], &[path])
+	}
+
+	/// The command that fetches the history a shallow clone lacks.
+	pub(crate) fn git_unshallow(&self) -> String {
+		self.git_command(&["fetch", "--unshallow"], &[])
 	}
 
 	/// A local document as a Source Sentry command argument, displayed from
@@ -396,8 +401,8 @@ fn relative_path(
 }
 
 /// A git command for a hint: `git`, then the `-C` options when
-/// given, then `arguments`, then `--` and the displayed `paths`, each word
-/// quoted for the shell.
+/// given, then `arguments`, then `--` and the displayed `paths` when there
+/// are any, each word quoted for the shell.
 fn git_command_line(
 	repo_arguments: &[PathBuf],
 	arguments: &[&str],
@@ -409,8 +414,13 @@ fn git_command_line(
 		words.push(repo.display().to_string());
 	}
 	words.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-	words.push("--".to_owned());
-	words.extend(paths);
+
+	let mut paths = paths.peekable();
+	if paths.peek().is_some() {
+		words.push("--".to_owned());
+		words.extend(paths);
+	}
+
 	words
 		.iter()
 		.map(|word| crate::quote::shell_word(word))

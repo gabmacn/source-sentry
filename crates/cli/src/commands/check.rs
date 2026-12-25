@@ -200,11 +200,13 @@ pub(super) fn evaluate_loaded<S: Snapshot>(
 	.map_err(|error| {
 		let mut failure = Failure::backend_in(workspace, &error);
 		if error.kind == BackendErrorKind::MissingObject {
-			failure.message.push_str(concat!(
-				". Fetch the full history with `git fetch --unshallow` in a ",
-				"shallow clone, set `fetch-depth: 0` in CI, or make a fresh ",
-				"full clone; `check` never fetches",
-			));
+			let _ = write!(
+				failure.message,
+				". Fetch the full history with `{}` in a shallow clone, set \
+				 `fetch-depth: 0` in CI, or make a fresh full clone; `check` never \
+				 fetches",
+				workspace.git_unshallow()
+			);
 		}
 		failure
 	})?;
@@ -461,10 +463,10 @@ fn summary(evaluation: &Evaluation, threshold: Threshold) -> String {
 	parts.join(" · ")
 }
 
-/// Makes recovery commands relative to the effective directory and preserves `-C`.
-pub(super) fn add_hints(
+/// Gives the diagnostics that git resolves its recovery commands, relative
+/// to the effective directory and with `-C` as given.
+fn add_git_hints(
 	workspace: &Workspace,
-	configs: &ConfigSet,
 	evaluation: &mut Evaluation,
 ) {
 	for diagnostic in &mut evaluation.diagnostics {
@@ -480,8 +482,26 @@ pub(super) fn add_hints(
 				stage.as_deref(),
 				&workspace.git_renormalize(path),
 			);
+		} else if diagnostic.kind == DiagnosticKind::ShallowHistory {
+			let _ = write!(
+				diagnostic.message,
+				". Fetch the full history, for example with `fetch-depth: 0` or \
+				 `{}`; `check` never fetches",
+				workspace.git_unshallow()
+			);
 		}
+	}
+}
 
+/// Makes recovery commands relative to the effective directory and preserves `-C`.
+pub(super) fn add_hints(
+	workspace: &Workspace,
+	configs: &ConfigSet,
+	evaluation: &mut Evaluation,
+) {
+	add_git_hints(workspace, evaluation);
+
+	for diagnostic in &mut evaluation.diagnostics {
 		let Some(DocumentId::Local(path)) = &diagnostic.document else {
 			continue;
 		};

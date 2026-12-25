@@ -196,6 +196,7 @@ impl State {
 		)
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
 		add_hints(workspace, &configs, &mut evaluation);
+
 		let fatal = evaluation
 			.diagnostics
 			.iter()

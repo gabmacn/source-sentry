@@ -193,7 +193,7 @@ pub enum Run {
 /// A walk reached a shallow clone's boundary while a predicate still held, so
 /// its run could not be concluded.
 ///
-/// It is an operational error (exit 4) for that predicate alone. The report
+/// It is an operational error (exit 4) for that predicate alone. The CLI
 /// pairs it with a recipe such as `fetch-depth: 0` or `git fetch
 /// --unshallow`; `check` never fetches.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

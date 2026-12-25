@@ -352,7 +352,11 @@ fn a_shallow_history_is_an_operational_error() {
 	repo.history.make_shallow_at(&head);
 	let evaluation = repo.evaluate(day(4), None);
 	assert_eq!(kinds(&evaluation), [DiagnosticKind::ShallowHistory]);
-	assert!(evaluation.diagnostics[0].message.contains("--unshallow"));
+	assert!(
+		evaluation.diagnostics[0]
+			.message
+			.contains("the history is shallow")
+	);
 	assert_eq!(
 		timing(&evaluation, "docs/privacy.md", "src/a.rs"),
 		&Timing::Failed

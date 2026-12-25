@@ -335,6 +335,8 @@ impl ClockContext<'_> {
 }
 
 /// The diagnostic for a clock that could not be dated: an operational error.
+/// How to fetch a missing history is left to the caller, which knows from
+/// where its commands run.
 pub(super) fn clock_diagnostic(
 	error: &ClockError,
 	location: Location,
@@ -344,11 +346,7 @@ pub(super) fn clock_diagnostic(
 	let (kind, message) = match error {
 		ClockError::Shallow(shallow) => (
 			DiagnosticKind::ShallowHistory,
-			format!(
-				"the clock of {what} cannot be dated: {shallow}. Fetch the full \
-				 history, for example with `fetch-depth: 0` or `git fetch \
-				 --unshallow`; `check` never fetches"
-			),
+			format!("the clock of {what} cannot be dated: {shallow}"),
 		),
 		ClockError::FutureDated(future) => (
 			DiagnosticKind::FutureDated,
