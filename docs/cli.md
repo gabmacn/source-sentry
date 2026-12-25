@@ -594,6 +594,10 @@ whether or not anything changed.
   `review` refuse to record it, and `diff` shows its changes without an
   `attest` command. The message prints the `git add` command to run once the
   conflict is resolved.
+- **When the declaration cannot be written,** `attest` refuses every review of
+  the document, so `diff` gives no command and prints the reason. This happens
+  when an unsupported git filter covers the file that holds the declaration:
+  the document itself on-file, and otherwise its lockfile.
 - **`--source`** selects a path source by the file it resolves to from the
   current directory, from the document's project root with `/`, or from the
   repository root with `:/`. A pattern is selected by its exact declared

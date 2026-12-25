@@ -389,3 +389,59 @@ fn an_unmerged_source_is_reviewed_once_its_resolution_is_staged() {
 		.run_in("docs", &["attest", "guide.md", "--yes"])
 		.expect_code(0);
 }
+
+/// `attest` cannot replace a file that an unsupported git filter converts.
+/// When that file holds the declaration, `diff` still shows the changes, and
+/// it gives no command. A filter on a document whose lockfile holds the
+/// declaration does not matter.
+#[test]
+fn a_declaration_that_cannot_be_written_gets_no_command() {
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/on-file.md",
+		"---\nsource-sentry:\n  sources:\n    - path: \"/src/a.rs\"\n---\n# Page\n",
+	);
+	repo
+		.run(&["track", "docs/guide.md", "--source", "/src/a.rs", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.write(".gitattributes", "docs/*.md filter=secret\n");
+
+	let run = repo.run(&["diff", "docs/on-file.md"]);
+	run.expect_code(0);
+	let text = &run.stdout;
+	assert!(text.contains("never attested; now"), "{text}");
+	assert!(!text.contains("source-sentry attest"), "{text}");
+	assert!(!text.contains("To review the other sources"), "{text}");
+	assert!(text.contains("No `attest` command is given"), "{text}");
+	assert!(
+		text.contains("unsupported clean filter secret (.gitattributes:1)"),
+		"{text}"
+	);
+	let report = repo
+		.run(&["diff", "docs/on-file.md", "--format", "json"])
+		.expect_code(0)
+		.json();
+	let command = report.as_object().unwrap().get("attest");
+	assert_eq!(command, Some(&serde_json::Value::Null), "{report:#}");
+	repo
+		.run(&["attest", "docs/on-file.md", "--yes"])
+		.expect_code(4);
+
+	let report = repo
+		.run(&["diff", "docs/guide.md", "--format", "json"])
+		.expect_code(0)
+		.json();
+	replay(&repo, &report).expect_code(0);
+
+	repo.write("src/a.rs", "fn changed() {}\n");
+	repo.write(".gitattributes", "docs/source-sentry.lock filter=secret\n");
+	let report = repo
+		.run(&["diff", "docs/guide.md", "--format", "json"])
+		.expect_code(0)
+		.json();
+	assert!(report["attest"].is_null(), "{report:#}");
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(4);
+}

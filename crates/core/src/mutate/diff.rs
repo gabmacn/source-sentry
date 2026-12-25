@@ -221,6 +221,33 @@ pub fn diff<S: Snapshot, H: History>(
 	})
 }
 
+/// Why `attest` refuses to write the file that holds the declaration of
+/// `document`, whatever the selection, or `None` when it can write it.
+///
+/// `attest` compares that file's canonical oid before it replaces the file.
+/// A file without one, such as a document with its declaration on-file under
+/// an unsupported clean filter, is therefore refused
+/// ([`MutateError::NotCanonical`]).
+///
+/// # Errors
+///
+/// Refuses, as [`diff`] does, when the document is untracked or claimed
+/// twice. Fails when the backend fails.
+pub fn recording_refusal<S: Snapshot>(
+	snapshot: &S,
+	inventory: &Inventory,
+	document: &DocumentId,
+) -> Result<Option<MutateError>, MutateError> {
+	let repo = Repo::new(snapshot, inventory)?;
+	let claim = repo.claim(document)?;
+
+	match repo.oid(&claim.declared_in) {
+		Ok(_) => Ok(None),
+		Err(error @ MutateError::NotCanonical { .. }) => Ok(Some(error)),
+		Err(error) => Err(error),
+	}
+}
+
 /// One file's baseline and current state.
 fn compare<S: Snapshot, H: History>(
 	snapshot: &S,

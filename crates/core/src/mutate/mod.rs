@@ -79,7 +79,10 @@ pub use attest::{
 	CompletionCheck, attest, attest_with_mode,
 };
 pub use declare::SourceSpec;
-pub use diff::{Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff};
+pub use diff::{
+	Baseline, Current, DocumentDiff, EntryDiff, SourceDiff, diff,
+	recording_refusal,
+};
 pub use error::{
 	Mismatch, MutateError, RenderContext, Suggestion, canonical_problem,
 };

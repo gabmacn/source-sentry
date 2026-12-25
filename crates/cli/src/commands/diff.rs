@@ -1,7 +1,8 @@
 //! `diff`: each source's changes since its attestation, and the `attest`
 //! command that binds exactly what was shown, unless `attest` would refuse
-//! the selection: a pattern that matches nothing and was never attested, or a
-//! source that git lists as unmerged.
+//! it: for a pattern that matches nothing and was never attested, for a
+//! source that git lists as unmerged, or because it cannot write the file
+//! that holds the declaration.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -10,7 +11,7 @@ use similar::{ChangeTag, TextDiff};
 use source_sentry_core::claims::Inventory;
 use source_sentry_core::mutate::{
 	Baseline, Current, DocumentDiff, EntryDiff, Selection, SourceDiff,
-	SourceSpec, diff,
+	SourceSpec, diff, recording_refusal,
 };
 use source_sentry_core::ports::Snapshot as _;
 use source_sentry_core::report::{DiffReport, to_project_json};
@@ -53,7 +54,10 @@ pub(super) fn run(
 	)
 	.map_err(|error| Failure::mutate(workspace, &error))?;
 	let refused = compared.sources.iter().any(SourceDiff::is_refused);
-	let attest = if refused {
+	let unwritable = recording_refusal(&snapshot, &inventory, &document)
+		.map_err(|error| Failure::mutate(workspace, &error))?
+		.map(|error| Failure::mutate(workspace, &error).message);
+	let attest = if refused || unwritable.is_some() {
 		None
 	} else {
 		Some(attest_command(workspace, args, &inventory, &compared)?)
@@ -74,7 +78,12 @@ pub(super) fn run(
 			output::data(&json);
 		}
 		Format::Human => {
-			printer.print(&render(workspace, &compared, attest.as_deref()));
+			printer.print(&render(
+				workspace,
+				&compared,
+				attest.as_deref(),
+				unwritable.as_deref(),
+			));
 		}
 	}
 	Ok(exit::SUCCESS)
@@ -252,11 +261,13 @@ fn option(command: &mut Vec<String>, flag: &str, value: String) {
 
 /// The human output: each source with its files and their diffs, then the
 /// `attest` command on its own line, last. Without a command, because a
-/// selected source cannot be attested, it ends by saying so.
+/// selected source cannot be attested or because the declaration's file
+/// cannot be written, which `unwritable` explains, it ends by saying so.
 fn render(
 	workspace: &Workspace,
 	compared: &DocumentDiff,
 	attest: Option<&[String]>,
+	unwritable: Option<&str>,
 ) -> String {
 	let changed = compared
 		.sources
@@ -292,6 +303,14 @@ fn render(
 		}
 	}
 
+	if let Some(reason) = unwritable {
+		let _ = write!(
+			text,
+			"\nNo `attest` command is given, because `attest` would refuse to \
+			 record a review: {reason}"
+		);
+		return text;
+	}
 	let Some(attest) = attest else {
 		text.push_str(
 			"\nNo `attest` command is given, because `attest` refuses this \

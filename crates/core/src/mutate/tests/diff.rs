@@ -6,8 +6,9 @@ use super::{
 };
 use crate::mutate::{
 	AttestRequest, Baseline, Current, Expectation, MutateError, Selection,
-	SourceSpec, attest, diff,
+	SourceSpec, attest, diff, recording_refusal,
 };
+use crate::ports::{Canonical, Refusal};
 use crate::testing::{FakeHistory, FakeSnapshot};
 
 /// A history whose only commit holds `src/a.rs` as `v1` and `db/0.sql`, and
@@ -236,5 +237,46 @@ fn unmerged_sources_are_shown_and_not_attested() {
 		let selection = Selection::Sources(vec![other.to_owned()]);
 		assert!(!compare(&selection).sources[0].is_refused());
 		review(selection, None).unwrap();
+	}
+}
+
+/// `attest` replaces the file that holds the declaration, so it refuses one
+/// without a canonical oid, and `recording_refusal` says so with the same
+/// error. Another file's filter does not matter to it.
+#[test]
+fn a_declaration_file_without_an_oid_cannot_record_a_review() {
+	let document = local("docs/guide.md");
+	for (file, is_refused) in
+		[("docs/source-sentry.lock", true), ("docs/guide.md", false)]
+	{
+		let (_, tree) = setup();
+		let tree = Tree::of(tree.snapshot.with_canonical(
+			file,
+			Canonical::Refused(Refusal::UnsupportedFilter {
+				filter: "secret".to_owned(),
+				attribute_origin: ".gitattributes:1".to_owned(),
+			}),
+		));
+
+		let refusal =
+			recording_refusal(&tree.snapshot, &tree.inventory, &document).unwrap();
+		assert_eq!(refusal.is_some(), is_refused, "{file}: {refusal:?}");
+		let result = attest(
+			&tree.snapshot,
+			&tree.inventory,
+			&AttestRequest {
+				document: document.clone(),
+				selection: Selection::All,
+				expectations: None,
+				reviewer: Some(REVIEWER.to_owned()),
+				at: at(),
+				reread: false,
+			},
+		);
+		assert_eq!(
+			result.err().map(|error| error.to_string()),
+			refusal.map(|error| error.to_string()),
+			"{file}"
+		);
 	}
 }

@@ -130,7 +130,7 @@ The command checks that the plan was written and flushed before asking for confi
 
 ### Round-trip `diff` to `attest` binding
 
-`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). `quote::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths. When a selected source is an unrecorded empty pattern (`SourceDiff::is_unrecorded_empty_pattern`), which `attest` always refuses, `diff` emits no command, and the JSON `attest` is `null`.
+`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). `quote::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths. When a selected source is an unrecorded empty pattern (`SourceDiff::is_unrecorded_empty_pattern`), which `attest` always refuses, or when `attest` cannot write the file that holds the declaration (`recording_refusal`), `diff` emits no command, and the JSON `attest` is `null`.
 
 ## Interactive review architecture
 
