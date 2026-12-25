@@ -372,8 +372,8 @@ fn source(
 }
 
 /// The diagnostics about `subject`, which `check` lists among all the
-/// others: those about its document, such as a clock that could not be
-/// dated, those about a file that its declaration names as a source, such
+/// others: those that concern its document or unclaimed file, such as a
+/// clock that could not be dated or a duplicate version, those about a file that its declaration names as a source, such
 /// as one that cannot be hashed, those that kept its deadline from being
 /// computed, wherever its schedule is written, series completion clock
 /// errors, and the errors of its project that stop it being judged. They
@@ -383,6 +383,11 @@ fn own_diagnostics<'a>(
 	subject: &Subject,
 ) -> Vec<&'a Diagnostic> {
 	let document = subject.document();
+	let identity = match &subject.kind {
+		SubjectKind::Document(document) => Some(document.document.clone()),
+		SubjectKind::Unclaimed(file) => Some(DocumentId::Local(file.path.clone())),
+		SubjectKind::Series(_) => None,
+	};
 	let series = subject.series();
 	let no_context = evaluation.context.is_none();
 
@@ -390,10 +395,12 @@ fn own_diagnostics<'a>(
 		.diagnostics
 		.iter()
 		.filter(|diagnostic| {
-			document.is_some_and(|document| {
-				diagnostic.document.as_ref() == Some(&document.document)
-					|| names_declaration_or_source(diagnostic, document)
-			}) || series
+			identity
+				.as_ref()
+				.is_some_and(|identity| diagnostic.concerns(identity))
+				|| document.is_some_and(|document| {
+					names_declaration_or_source(diagnostic, document)
+				}) || series
 				.is_some_and(|series| names_completion_clock(diagnostic, series))
 				|| subject
 					.deadline_errors

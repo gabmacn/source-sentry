@@ -663,3 +663,53 @@ fn explain_names_a_pattern_as_declared() {
 		assert!(line.ends_with(", from /src/*.rs"), "{document}: {line}");
 	}
 }
+
+/// A repository with the living series `plan`, whose entries are
+/// `docs/plan-<version>.md`, and the lockfile `docs/source-sentry.lock`.
+fn plans(entries: &[&str], lockfile: &str) -> TestRepo {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		r"version: 1
+series:
+  plan:
+    pattern: 'docs/plan-(?P<version>.+)\.md'
+    version-kind: integer
+    lifecycle: living
+",
+	);
+	for entry in entries {
+		repo.write(entry, "# Plan\n");
+	}
+	repo.write("docs/source-sentry.lock", lockfile);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+}
+
+/// Entries with the same version all have the error, whichever of them comes
+/// first, and whether or not they are tracked.
+#[test]
+fn a_duplicate_version_is_shown_for_every_entry_that_has_it() {
+	let repo = plans(
+		&["docs/plan-02.md", "docs/plan-002.md", "docs/plan-2.md"],
+		r#"{"schema":1,"documents":{"plan-02.md":{},"plan-2.md":{}},"retired":{}}"#,
+	);
+	let error = "duplicate-version  docs/plan-002.md  `docs/plan-002.md`, \
+	             `docs/plan-02.md`, `docs/plan-2.md` all have version 2";
+
+	for entry in ["docs/plan-002.md", "docs/plan-02.md", "docs/plan-2.md"] {
+		let run = repo.run(&["explain", entry, "--at", AT]);
+		run.expect_code(3);
+		assert!(run.stdout.contains(error), "{}", run.stdout);
+	}
+
+	// `check` shows it under each tracked entry, and counts it once.
+	let check = repo.run(&["check", "--at", AT]);
+	check.expect_code(3);
+	assert_eq!(check.stdout.matches(error).count(), 2, "{}", check.stdout);
+	assert!(
+		check.stdout.contains("1 configuration error ·"),
+		"{}",
+		check.stdout
+	);
+}

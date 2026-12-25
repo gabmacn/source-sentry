@@ -392,8 +392,8 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 	}
 
 	/// Refuses when discovery reports a configuration or integrity error
-	/// about `document`, other than the kinds in `tolerated`. Warnings never
-	/// refuse.
+	/// that concerns `document`, other than the kinds in `tolerated`. Warnings
+	/// never refuse.
 	///
 	/// # Errors
 	///
@@ -409,7 +409,7 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 			.iter()
 			.filter(|diagnostic| {
 				diagnostic.severity().is_fatal()
-					&& diagnostic.document.as_ref() == Some(document)
+					&& diagnostic.concerns(document)
 					&& !tolerated.contains(&diagnostic.kind)
 			})
 			.cloned()

@@ -369,7 +369,9 @@ pub struct Diagnostic {
 	/// Other places involved, such as the other declarations of a double
 	/// claim, sorted.
 	pub related: Vec<Location>,
-	/// The document the problem concerns, when it concerns one.
+	/// The document the problem is about, when it is about one. A duplicate
+	/// version is about the first member of its group;
+	/// [`Diagnostic::documents`] gives them all.
 	pub document: Option<DocumentId>,
 }
 
@@ -486,6 +488,28 @@ impl Diagnostic {
 		related.dedup();
 		self.related = related;
 		self
+	}
+
+	/// Every document the problem concerns. That is the one it is about and,
+	/// for a duplicate version, every other member with that version, which
+	/// `related` names as whole files beside the series' definition.
+	pub fn documents(&self) -> impl Iterator<Item = DocumentId> + '_ {
+		let others = self
+			.related
+			.iter()
+			.filter(|location| {
+				self.kind == DiagnosticKind::DuplicateVersion
+					&& location.field.is_none()
+			})
+			.map(|location| DocumentId::Local(location.file.clone()));
+
+		self.document.iter().cloned().chain(others)
+	}
+
+	/// Whether the problem concerns `document`; see [`Self::documents`].
+	#[must_use]
+	pub fn concerns(&self, document: &DocumentId) -> bool {
+		self.documents().any(|concerned| &concerned == document)
 	}
 
 	/// The severity, which the kind fixes.

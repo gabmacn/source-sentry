@@ -143,6 +143,16 @@ fn equal_versions_are_a_configuration_error() {
 		.map(|location| location.file.to_string())
 		.collect();
 	assert_eq!(related, [REPOSITORY, "v0.3.pdf"]);
+	// It concerns both members alike, and neither the config that defines the
+	// series nor another member.
+	for (file, concerned) in [
+		("v0.3.0.pdf", true),
+		("v0.3.pdf", true),
+		("v0.4.pdf", false),
+		(REPOSITORY, false),
+	] {
+		assert_eq!(diagnostic.concerns(&local(file)), concerned, "{file}");
+	}
 	assert!(diagnostic.message.contains("version 0.3"));
 	// Both are kept, so evaluation can see the conflict.
 	assert_eq!(series(&inventory, "proposals").members.len(), 3);

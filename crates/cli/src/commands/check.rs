@@ -236,9 +236,11 @@ pub(super) fn render(
 		let mut own = Vec::new();
 		if let SubjectKind::Document(document) = &subject.kind {
 			for (index, diagnostic) in evaluation.diagnostics.iter().enumerate() {
-				if !shown[index]
-					&& diagnostic.document.as_ref() == Some(&document.document)
-				{
+				// A document claimed twice shows its diagnostics once, under its
+				// first claim, but each entry with a duplicate version shows it.
+				let is_repeated =
+					shown[index] && diagnostic.kind != DiagnosticKind::DuplicateVersion;
+				if !is_repeated && diagnostic.concerns(&document.document) {
 					shown[index] = true;
 					own.push(diagnostic);
 				}

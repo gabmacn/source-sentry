@@ -4,6 +4,7 @@ use super::{
 	BASE, REPOSITORY, REVIEW, REVIEWER, SOURCE, Tree, at, attested, local,
 	lockfile, markdown, oid, path, present, review, seal_of, series_config,
 };
+use crate::claims::DiagnosticKind;
 use crate::model::{
 	Attestation, DocumentId, Member, PathSource, PatternSource, Review,
 	SourceDecl,
@@ -867,5 +868,35 @@ fn consecutive_attestations_are_each_planned_from_a_fresh_read() {
 			panic!("expected one path source of {document}");
 		};
 		assert_eq!(reviewed(source), Some(review()), "{document}");
+	}
+}
+
+/// Two entries with the same version are refused alike, whichever of them
+/// the error is about.
+#[test]
+fn every_entry_with_a_duplicate_version_is_refused() {
+	let tree = Tree::new(&[
+		(REPOSITORY, &series_config("living")),
+		("proposals/v02.md", "# Two\n"),
+		("proposals/v2.md", "# Two\n"),
+		(
+			"proposals/source-sentry.lock",
+			&lockfile(&[("v02.md", "{}"), ("v2.md", "{}")], &[]),
+		),
+	]);
+	for document in ["proposals/v02.md", "proposals/v2.md"] {
+		let result = attest(
+			&tree.snapshot,
+			&tree.inventory,
+			&AttestRequest {
+				reread: true,
+				..request(local(document))
+			},
+		);
+		let Err(MutateError::DocumentHasErrors { diagnostics, .. }) = result else {
+			panic!("{document} must be refused: {result:?}");
+		};
+		assert_eq!(diagnostics.len(), 1, "{document}");
+		assert_eq!(diagnostics[0].kind, DiagnosticKind::DuplicateVersion);
 	}
 }

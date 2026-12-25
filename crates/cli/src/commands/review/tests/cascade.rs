@@ -621,3 +621,43 @@ fn a_batch_reports_the_document_with_the_missing_source() {
 	assert!(repo.entry("docs/d.md")["sources"][0]["reviewed"].is_object());
 	assert_eq!(script.messages.len(), 3);
 }
+
+/// A duplicate version that appears during a batch stops every entry that
+/// has it, not only the first one.
+#[test]
+fn a_batch_refuses_every_entry_with_a_duplicate_version() {
+	let source = json!({"sources": [{"path": "/src/a.rs"}]});
+	let repo = Repo::new(json!({
+		"docs/a.md": source,
+		"docs/v02.md": source,
+		"docs/v2.md": source,
+	}));
+	repo.write(".source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.commit();
+	let series = "version: 1\nseries:\n  versions:\n    pattern: \
+	              'docs/v(?P<version>\\d+)\\.md'\n    version-kind: \
+	              integer\n    lifecycle: living\n";
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+			Step::ChangeAfterReview(
+				".source-sentry/source-sentry.yaml",
+				series.to_owned(),
+			),
+		],
+	);
+	let failure = repo
+		.run(&["docs/a.md", "docs/v02.md", "docs/v2.md"], &mut script)
+		.unwrap_err();
+
+	assert_eq!(failure.code, crate::exit::CONFIGURATION);
+	for document in ["docs/v02.md", "docs/v2.md"] {
+		let refusal = format!(
+			"Failed while reviewing {document}: cannot review this working tree:"
+		);
+		assert!(failure.message.contains(&refusal), "{}", failure.message);
+		assert!(repo.entry(document)["sources"][0]["reviewed"].is_null());
+	}
+}

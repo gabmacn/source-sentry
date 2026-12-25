@@ -91,9 +91,10 @@ pub(super) struct State {
 	problems: BTreeMap<RepoPath, ProjectProblems>,
 }
 
-/// A project's attributed diagnostics, or a failure to load the project.
+/// A project's diagnostics, each with the documents it concerns, or a failure
+/// to load the project. A diagnostic without documents concerns the project.
 enum ProjectProblems {
-	Diagnostics(Vec<(Option<Key>, Diagnostic)>),
+	Diagnostics(Vec<(Vec<Key>, Diagnostic)>),
 	Load(Failure),
 }
 
@@ -205,10 +206,13 @@ impl State {
 		if batch {
 			let diagnostics: Vec<_> = fatal
 				.map(|diagnostic| {
-					let key = diagnostic.document.clone().map(|document| {
-						Key::new(document, configs.projects(), configs.project())
-					});
-					(key, diagnostic.clone())
+					let keys = diagnostic
+						.documents()
+						.map(|document| {
+							Key::new(document, configs.projects(), configs.project())
+						})
+						.collect();
+					(keys, diagnostic.clone())
 				})
 				.collect();
 			if !diagnostics.is_empty() {
@@ -293,10 +297,14 @@ impl State {
 		focus: Option<(&'a Key, &'a BTreeSet<Key>)>,
 	) -> impl Iterator<Item = Failure> + 'a {
 		self.problems.iter().filter_map(move |(project, problems)| {
-			let relevant = |document: Option<&Key>| {
+			let relevant = |concerned: &[Key]| {
 				focus.is_none_or(|(focus, approved_upstreams)| {
 					let matches = |key: &Key| {
-						document.map_or(&key.project == project, |document| key == document)
+						if concerned.is_empty() {
+							&key.project == project
+						} else {
+							concerned.contains(key)
+						}
 					};
 					matches(focus)
 						|| approved_upstreams.iter().any(matches)
@@ -307,7 +315,7 @@ impl State {
 				})
 			};
 			match problems {
-				ProjectProblems::Load(failure) if relevant(None) => {
+				ProjectProblems::Load(failure) if relevant(&[]) => {
 					Some(Failure::new(failure.code, failure.message.clone()))
 				}
 				ProjectProblems::Load(_) => None,
@@ -315,7 +323,7 @@ impl State {
 					workspace,
 					diagnostics
 						.iter()
-						.filter(|(key, _)| relevant(key.as_ref()))
+						.filter(|(keys, _)| relevant(keys))
 						.map(|(_, diagnostic)| diagnostic),
 				)
 				.err(),
