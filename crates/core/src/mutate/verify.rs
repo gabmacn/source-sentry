@@ -61,6 +61,18 @@ impl<S: Snapshot> Snapshot for Overlay<'_, S> {
 		}
 	}
 
+	/// A plan leaves the entries of the index as they are.
+	fn is_unmerged(&self, path: &RepoPath) -> Result<bool, BackendError> {
+		self.inner.is_unmerged(path)
+	}
+
+	fn read_index(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<Vec<u8>>, BackendError> {
+		self.inner.read_index(path)
+	}
+
 	/// Planned files have no canonical oid until the backend writes them,
 	/// and deleted files have none at all. Discovery and config loading never
 	/// ask for one.
@@ -198,7 +210,7 @@ fn verify_plan<S: Snapshot>(
 /// Collects the claims from the other readable projects for graph checks.
 /// A project outside the plan contributes claims under its own settings,
 /// without its policy or unrelated diagnostics becoming a write refusal.
-fn dependency_inventory<S: Snapshot>(
+pub(super) fn dependency_inventory<S: Snapshot>(
 	snapshot: &S,
 	touched: &Inventory,
 	projects: &BTreeSet<RepoPath>,

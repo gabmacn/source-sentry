@@ -1380,7 +1380,17 @@ If the plan or confirmation question cannot be written, the command exits
 New files are marked intent-to-add in git's index, so the next `check` reads
 them; stage their contents with the rest of your change. A tracked file that
 was deleted only from the working tree is still in the index, so creating it
-again marks nothing. A change that git could not record is refused before
+again marks nothing.
+
+A command refuses to create a lockfile that was deleted only from the working
+tree while git's index still holds entries of it that would be lost. The
+message names those documents and prints two commands: `git restore`, which
+brings the lockfile back, and `git rm --cached`, which stages its deletion if
+the entries are meant to go. A lockfile that `track --from` or `rename`
+deleted, because its last entry moved away, can be created again. A lockfile
+that is missing in a merge conflict must be resolved and staged first.
+
+A change that git could not record is refused before
 anything is written: a new file that git ignores, or a path outside a sparse
 checkout, behind a symbolic link or inside a submodule, and any new file
 while git commits with a temporary index (see

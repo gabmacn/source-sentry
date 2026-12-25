@@ -401,6 +401,21 @@ pub enum MutateError {
 		/// Why.
 		error: LockfileError,
 	},
+	/// A lockfile to create that was deleted from the working tree, while
+	/// git's index still holds entries that are declared nowhere else.
+	LockfileDeleted {
+		/// The lockfile.
+		path: RepoPath,
+		/// The documents whose entries would be lost, sorted, or none when the
+		/// lockfile cannot be read as the index holds it.
+		documents: Vec<DocumentId>,
+	},
+	/// A lockfile to create that the working tree lacks and that git's index
+	/// lists as unmerged, so which entries it should hold is undecided.
+	LockfileUnmerged {
+		/// The lockfile.
+		path: RepoPath,
+	},
 	/// Frontmatter that cannot be read or rewritten.
 	InvalidFrontmatter {
 		/// The document.
@@ -946,6 +961,34 @@ impl MutateError {
 				"{path} cannot be used: {error}. Correct it first",
 				path = context.path(path),
 				error = error.display(context),
+			),
+			Self::LockfileDeleted { path, documents } => write!(
+				formatter,
+				"{shown} was deleted from the working tree, but git's index still \
+				 holds it, {held}. Restore it with `{restore}`, or stage its \
+				 deletion with `{unstage}` if its entries are meant to go, and \
+				 run the command again",
+				shown = context.path(path),
+				held = if documents.is_empty() {
+					"and creating it again could lose its entries".to_owned()
+				} else {
+					format!(
+						"and creating it again would lose its entries for {}",
+						quoted(documents.iter().map(|document| context.document(document)))
+					)
+				},
+				restore = context.command(&Suggestion::Restore(path)),
+				unstage = context.command(&Suggestion::StageDeletion(path)),
+			),
+			Self::LockfileUnmerged { path } => write!(
+				formatter,
+				"{shown} is missing from the working tree, and git lists it as \
+				 unmerged. Resolve the conflict and stage the lockfile with \
+				 `{stage}`, or stage its deletion with `{unstage}` if its entries \
+				 are meant to go, and run the command again",
+				shown = context.path(path),
+				stage = context.command(&Suggestion::StageResolution(path)),
+				unstage = context.command(&Suggestion::StageDeletion(path)),
 			),
 			Self::InvalidFrontmatter { document, error } => write!(
 				formatter,

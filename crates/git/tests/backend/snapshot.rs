@@ -67,6 +67,51 @@ fn an_unstaged_deletion_is_absent() {
 	assert_eq!(names(&snapshot.paths().unwrap()), ["kept.txt"]);
 }
 
+/// The index is read apart from the working tree: it still holds a file that
+/// was deleted from disk alone, nothing for one whose deletion is staged, and
+/// an empty file for a path marked intent-to-add.
+#[test]
+fn the_index_keeps_what_the_working_tree_lacks() {
+	let repo = TestRepo::init();
+	for file in ["edited.txt", "deleted.txt", "removed.txt"] {
+		repo.write(file, "staged\n");
+	}
+	repo.commit_all("add files");
+	repo.write("edited.txt", "edited\n");
+	std::fs::remove_file(repo.path().join("deleted.txt")).unwrap();
+	repo.git(&["rm", "--quiet", "removed.txt"]);
+	repo.write("marked.txt", "marked\n");
+	repo.git(&["add", "--intent-to-add", "marked.txt"]);
+	let ours = repo.write_blob(b"ours\n");
+	let theirs = repo.write_blob(b"theirs\n");
+	repo.conflict(
+		"conflict.txt",
+		&[(2, "100644", &ours), (3, "100644", &theirs)],
+	);
+
+	let repository = repo.open();
+	let snapshot = repository.working_tree_snapshot().unwrap();
+	for (file, content, unmerged) in [
+		("edited.txt", Some("staged\n"), false),
+		("deleted.txt", Some("staged\n"), false),
+		("removed.txt", None, false),
+		("untracked.txt", None, false),
+		("marked.txt", Some(""), false),
+		("conflict.txt", Some("ours\n"), true),
+	] {
+		assert_eq!(
+			snapshot.read_index(&path(file)).unwrap().as_deref(),
+			content.map(str::as_bytes),
+			"{file}"
+		);
+		assert_eq!(
+			snapshot.is_unmerged(&path(file)).unwrap(),
+			unmerged,
+			"{file}"
+		);
+	}
+}
+
 #[test]
 fn submodules_are_members_without_content() {
 	let repo = TestRepo::init();

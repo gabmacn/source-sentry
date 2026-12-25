@@ -615,16 +615,27 @@ fn track_from_moves_a_declaration_between_placements() {
 	assert_eq!(guide["facts"], json!(["fresh"]));
 }
 
-/// A lockfile that was deleted only from the working tree is still in the
-/// index, so creating it again marks nothing, and the command does not say
-/// that it does.
+/// A lockfile that a move emptied and deleted is still in the index, so
+/// creating it again marks nothing, and the command does not say that it
+/// does. Its former entry is declared elsewhere, so nothing is lost.
 #[test]
 fn a_recreated_tracked_lockfile_is_not_said_to_be_marked() {
 	let repo = TestRepo::init();
 	repo.reviewed_guide();
 	repo.write("docs/other.md", "# Other\n");
 	repo.commit_at("2026-10-03T10:00:00Z");
-	std::fs::remove_file(repo.path().join("docs/source-sentry.lock")).unwrap();
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--from",
+			"lockfile:docs",
+			"--to",
+			"on-file",
+			"--yes",
+		])
+		.expect_code(0);
+	assert!(!repo.exists("docs/source-sentry.lock"));
 	let args = [
 		"track",
 		"docs/other.md",
@@ -645,7 +656,7 @@ fn a_recreated_tracked_lockfile_is_not_said_to_be_marked() {
 	}
 	assert_eq!(
 		repo.git(&["diff", "--name-status"]),
-		"M\tdocs/source-sentry.lock"
+		"M\tdocs/guide.md\nM\tdocs/source-sentry.lock"
 	);
 }
 

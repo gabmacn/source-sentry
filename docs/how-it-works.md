@@ -934,6 +934,10 @@ the question, `--dry-run` prints the plan only, and without a terminal or
 **A change is applied completely or not at all,** and a refusal says what is
 wrong and what to do. `--yes` never overrides a refusal.
 
+**A lockfile deleted only from the working tree is not started anew.** While
+git's index still holds entries that a new lockfile would lose, the command
+refuses and suggests `git restore`.
+
 **Creating a file or restoring a deleted file requires a free path.** If
 another program creates something there before placement, the command
 leaves it in place and reports a stale plan (exit 4). During rollback the

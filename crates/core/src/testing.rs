@@ -5,7 +5,10 @@
 //! git, so a fake snapshot and a fake history agree about which files are
 //! unchanged.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	fmt::Write as _,
+};
 
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
@@ -267,6 +270,10 @@ pub struct FakeSnapshot {
 	/// Files whose blob the history lacks, with the blob's ID.
 	missing: BTreeMap<RepoPath, ObjectId>,
 	canonical: BTreeMap<RepoPath, Canonical>,
+	/// What the index holds, where a test sets it apart from the files.
+	index: BTreeMap<RepoPath, Vec<u8>>,
+	/// The paths that the index lists as unmerged.
+	unmerged: BTreeSet<RepoPath>,
 }
 
 impl FakeSnapshot {
@@ -278,6 +285,8 @@ impl FakeSnapshot {
 			files: BTreeMap::new(),
 			missing: BTreeMap::new(),
 			canonical: BTreeMap::new(),
+			index: BTreeMap::new(),
+			unmerged: BTreeSet::new(),
 		}
 	}
 
@@ -320,6 +329,21 @@ impl FakeSnapshot {
 		self
 	}
 
+	/// Sets what the index holds for `file`, which the working tree need not
+	/// have.
+	#[must_use]
+	pub fn with_index(mut self, file: &str, content: &[u8]) -> Self {
+		self.index.insert(path(file), content.to_vec());
+		self
+	}
+
+	/// Lists `file` as unmerged in the index.
+	#[must_use]
+	pub fn with_conflict(mut self, file: &str) -> Self {
+		self.unmerged.insert(path(file));
+		self
+	}
+
 	/// Overrides what [`Snapshot::canonical_oids`] reports for `file`, for
 	/// example an unsupported filter.
 	#[must_use]
@@ -359,6 +383,23 @@ impl Snapshot for FakeSnapshot {
 				format!("{file} is not in the fake snapshot"),
 			),
 		})
+	}
+
+	fn is_unmerged(&self, file: &RepoPath) -> Result<bool, BackendError> {
+		Ok(self.unmerged.contains(file))
+	}
+
+	fn read_index(
+		&self,
+		file: &RepoPath,
+	) -> Result<Option<Vec<u8>>, BackendError> {
+		Ok(
+			self
+				.index
+				.get(file)
+				.or_else(|| self.files.get(file))
+				.cloned(),
+		)
 	}
 
 	fn canonical_oids(

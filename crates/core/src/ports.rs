@@ -125,6 +125,34 @@ pub trait Snapshot {
 		self.read(path).map(Some)
 	}
 
+	/// Whether git's index lists `path` as unmerged: in a merge conflict whose
+	/// resolution is not staged yet. A snapshot without an index has no such
+	/// path.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot read the index.
+	fn is_unmerged(&self, path: &RepoPath) -> Result<bool, BackendError> {
+		let _ = path;
+		Ok(false)
+	}
+
+	/// The content that git's index holds for `path`, whether or not the
+	/// working tree still has the file, or `None` when the index holds no
+	/// file there. A path marked intent-to-add has empty content, and a
+	/// snapshot without an index has none.
+	///
+	/// # Errors
+	///
+	/// Fails when the backend cannot read the index or the object database.
+	fn read_index(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<Vec<u8>>, BackendError> {
+		let _ = path;
+		Ok(None)
+	}
+
 	/// Canonical blob oids for many paths at once, in the order given.
 	///
 	/// # Errors

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::MutateError;
+use super::lost::{refuse_lost_local_entries, refuse_lost_remote_entries};
 use super::repo::{
 	LockfileEntry, Placed, Repo, lockfile_path, remote_lockfile_path,
 };
@@ -291,6 +292,9 @@ impl Edits {
 	///   any. One that the change leaves with no documents and no
 	///   tombstones is deleted instead, and a new one that would be empty is
 	///   never created.
+	/// - A lockfile that was deleted from the working tree while git's index
+	///   still holds it is created again only when each entry the index holds
+	///   is declared elsewhere, as after a move that emptied the lockfile.
 	/// - A document's frontmatter is rewritten with [`frontmatter::write`] and
 	///   must read back as the planned declaration.
 	/// - A file whose contents would not change is left out.
@@ -303,7 +307,9 @@ impl Edits {
 	///
 	/// # Errors
 	///
-	/// Fails with [`MutateError::InvalidLockfile`] or
+	/// Fails with [`MutateError::LockfileDeleted`] or
+	/// [`MutateError::LockfileUnmerged`] when creating a lockfile would lose
+	/// entries, with [`MutateError::InvalidLockfile`] or
 	/// [`MutateError::InvalidFrontmatter`] when a file cannot be written, with
 	/// [`MutateError::RoundTrip`] when it would not read back as planned, with
 	/// [`MutateError::NotCanonical`] when a changed or deleted file has no
@@ -324,14 +330,17 @@ impl Edits {
 			match loaded.fate(empty) {
 				Fate::Keep => {}
 				Fate::Write => {
-					let bytes = loaded.with_bom(write_local(
-						&crate::config::project_of(&repo.inventory.projects, &path),
-						&path,
-						lockfile,
-					)?);
-					if let Some((_, hash)) = loaded.original {
-						read.insert(path.clone(), hash);
+					let project =
+						crate::config::project_of(&repo.inventory.projects, &path);
+					match &loaded.original {
+						Some((_, hash)) => {
+							read.insert(path.clone(), *hash);
+						}
+						None => {
+							refuse_lost_local_entries(repo, &project, &directory, &path)?;
+						}
 					}
+					let bytes = loaded.with_bom(write_local(&project, &path, lockfile)?);
 					files.insert(path, bytes);
 				}
 				Fate::Delete(hash) => deleted.push((path, hash)),
@@ -344,10 +353,13 @@ impl Edits {
 			match loaded.fate(empty) {
 				Fate::Keep => {}
 				Fate::Write => {
-					let bytes = loaded.with_bom(write_remote(&project, &path, lockfile)?);
-					if let Some((_, hash)) = loaded.original {
-						read.insert(path.clone(), hash);
+					match &loaded.original {
+						Some((_, hash)) => {
+							read.insert(path.clone(), *hash);
+						}
+						None => refuse_lost_remote_entries(repo, &project, &path)?,
 					}
+					let bytes = loaded.with_bom(write_remote(&project, &path, lockfile)?);
 					files.insert(path, bytes);
 				}
 				Fate::Delete(hash) => deleted.push((path, hash)),

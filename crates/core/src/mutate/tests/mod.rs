@@ -7,6 +7,7 @@ mod diff;
 mod edits;
 mod expectation;
 mod init;
+mod lost;
 mod messages;
 mod migrate;
 mod placed;

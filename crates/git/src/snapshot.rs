@@ -166,6 +166,29 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 		self.repository.blob_content(canonical)
 	}
 
+	fn is_unmerged(&self, path: &RepoPath) -> Result<bool, BackendError> {
+		Ok(self.index.get(path).is_some_and(|record| record.unmerged))
+	}
+
+	/// A path in a merge conflict has the content that git reads for it:
+	/// stage 2's, or none without a stage 2.
+	fn read_index(
+		&self,
+		path: &RepoPath,
+	) -> Result<Option<Vec<u8>>, BackendError> {
+		let Some(record) =
+			self.index.get(path).filter(|record| !record.is_gitlink())
+		else {
+			return Ok(None);
+		};
+
+		record
+			.consulted
+			.as_ref()
+			.map(|oid| self.repository.required_blob(oid, path))
+			.transpose()
+	}
+
 	fn canonical_oids(
 		&self,
 		paths: &[RepoPath],

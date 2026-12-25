@@ -363,6 +363,17 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 				found: "9".to_owned(),
 			},
 		},
+		MutateError::LockfileDeleted {
+			path: path("source-sentry.lock"),
+			documents: vec![local("a.md"), remote()],
+		},
+		MutateError::LockfileDeleted {
+			path: path("source-sentry.lock"),
+			documents: Vec::new(),
+		},
+		MutateError::LockfileUnmerged {
+			path: path("source-sentry.lock"),
+		},
 		MutateError::InvalidFrontmatter {
 			document: path("a.md"),
 			error: FrontmatterError::Unlocatable { line: 4 },
@@ -466,7 +477,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 60);
+	assert_eq!(kinds.len(), 62);
 }
 
 /// Refusals about files at the repository root.
@@ -566,6 +577,9 @@ sub/source-sentry.lock is nearer to `sub/a.md` than `/`, and only the nearest lo
 the lockfile with authority below `sub` changes, and source-sentry.lock would keep entries there: `sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
 source-sentry.lock cannot be used: `src/lib.rs` is not inside the lockfile's directory `/`. Correct it first
 source-sentry.lock cannot be used: lockfile schema 9 is not supported; this version of Source Sentry reads schema 1. Correct it first
+source-sentry.lock was deleted from the working tree, but git's index still holds it, and creating it again would lose its entries for `a.md`, `google-drive:abc`. Restore it with `git --literal-pathspecs restore -- source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- source-sentry.lock` if its entries are meant to go, and run the command again
+source-sentry.lock was deleted from the working tree, but git's index still holds it, and creating it again could lose its entries. Restore it with `git --literal-pathspecs restore -- source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- source-sentry.lock` if its entries are meant to go, and run the command again
+source-sentry.lock is missing from the working tree, and git lists it as unmerged. Resolve the conflict and stage the lockfile with `git --literal-pathspecs add -- source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- source-sentry.lock` if its entries are meant to go, and run the command again
 the frontmatter of `a.md` cannot be rewritten: line 4 mentions `source-sentry`, but not as a key Source Sentry can locate; write `source-sentry:` at the start of a line
 source-sentry.lock would not read back as planned, so nothing was planned; this is a bug in Source Sentry
 `a.md` is tracked in source-sentry.lock, not on-file
@@ -666,6 +680,9 @@ docs/sub/source-sentry.lock is nearer to `docs/sub/a.md` than `/`, and only the 
 the lockfile with authority below `docs/sub` changes, and docs/source-sentry.lock would keep entries there: `docs/sub/a.md`, `google-drive:abc`. Move them in the same `track --from`
 docs/source-sentry.lock cannot be used: `src/lib.rs` is not inside the lockfile's directory `docs`. Correct it first
 docs/source-sentry.lock cannot be used: lockfile schema 9 is not supported; this version of Source Sentry reads schema 1. Correct it first
+docs/source-sentry.lock was deleted from the working tree, but git's index still holds it, and creating it again would lose its entries for `docs/a.md`, `google-drive:abc`. Restore it with `git --literal-pathspecs restore -- docs/source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- docs/source-sentry.lock` if its entries are meant to go, and run the command again
+docs/source-sentry.lock was deleted from the working tree, but git's index still holds it, and creating it again could lose its entries. Restore it with `git --literal-pathspecs restore -- docs/source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- docs/source-sentry.lock` if its entries are meant to go, and run the command again
+docs/source-sentry.lock is missing from the working tree, and git lists it as unmerged. Resolve the conflict and stage the lockfile with `git --literal-pathspecs add -- docs/source-sentry.lock`, or stage its deletion with `git --literal-pathspecs rm --cached -- docs/source-sentry.lock` if its entries are meant to go, and run the command again
 the frontmatter of `docs/a.md` cannot be rewritten: line 4 mentions `source-sentry`, but not as a key Source Sentry can locate; write `source-sentry:` at the start of a line
 docs/source-sentry.lock would not read back as planned, so nothing was planned; this is a bug in Source Sentry
 `docs/a.md` is tracked in docs/source-sentry.lock, not on-file

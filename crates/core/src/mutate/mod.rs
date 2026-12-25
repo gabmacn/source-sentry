@@ -28,6 +28,10 @@
 //!   out. A lockfile that the change leaves with no documents and no
 //!   tombstones is deleted, and one that would be created empty is not
 //!   created.
+//! - **No lost entries.** A lockfile that was deleted only from the working
+//!   tree, while git's index still holds it, is not created again while that
+//!   would lose entries: the command refuses and names the command that
+//!   restores the file.
 //! - **Valid files.** Lockfiles are written with the adapters' `to_bytes`,
 //!   which sorts them and validates every entry, and frontmatter with
 //!   [`frontmatter::write`](crate::adapters::frontmatter::write). Every
@@ -55,6 +59,7 @@ mod edits;
 mod error;
 mod expectation;
 mod init;
+mod lost;
 mod migrate;
 mod relocate;
 mod rename;

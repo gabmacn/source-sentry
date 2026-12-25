@@ -470,3 +470,43 @@ fn the_shallow_clone_advice_reaches_the_repository_selected_by_c() {
 	assert!(!boundary.exists());
 	assert_ne!(origin.run_at(outer, &check, &[]).code, 4);
 }
+
+/// A lockfile deleted only from the working tree is not created again while
+/// that would lose entries. The refusal prints the command that restores it
+/// and the one that stages its deletion; after either, the command runs.
+#[test]
+fn the_advice_for_a_deleted_lockfile_runs_where_printed() {
+	let printed = [
+		"git -C .. restore -- docs/source-sentry.lock",
+		"git -C .. rm --cached -- docs/source-sentry.lock",
+	];
+	for (command, kept) in printed.into_iter().zip([true, false]) {
+		let repo = TestRepo::init();
+		repo.reviewed_guide();
+		repo.write("docs/other.md", "# Other\n");
+		repo.write("docs/source-sentry.yaml", "root: true\n");
+		repo.commit_at("2026-10-03T10:00:00Z");
+		std::fs::remove_file(repo.path().join("docs/source-sentry.lock")).unwrap();
+		let track = ["-C", "..", "track", "docs/other.md", "--yes"];
+
+		for args in [
+			&track[..],
+			&["-C", "..", "track", "docs/other.md", "--dry-run"],
+			&["-C", "..", "init", "--all", "--yes"],
+		] {
+			let refused = repo.run_in("src", args);
+			refused.expect_code(2);
+			assert!(refused.stderr.contains("`docs/guide.md`"), "{refused:?}");
+			for command in printed {
+				assert!(refused.stderr.contains(&format!("`{command}`")));
+			}
+			assert!(!repo.exists("docs/source-sentry.lock"));
+		}
+
+		repo.run_shell_in("src", command).expect_code(0);
+		repo.run_in("src", &track).expect_code(0);
+		let lockfile = repo.read("docs/source-sentry.lock");
+		assert!(lockfile.contains("other.md"), "{lockfile}");
+		assert_eq!(lockfile.contains("guide.md"), kept, "{lockfile}");
+	}
+}

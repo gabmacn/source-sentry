@@ -37,6 +37,10 @@ pub enum Suggestion<'a> {
 	Renormalize(&'a RepoPath),
 	/// Stage the working-tree resolution of a merge conflict.
 	StageResolution(&'a RepoPath),
+	/// Restore a file that was deleted from the working tree from git's index.
+	Restore(&'a RepoPath),
+	/// Stage the deletion of a file that the working tree lacks.
+	StageDeletion(&'a RepoPath),
 	/// Clear the `assume-unchanged` mark of a file in git's index, so that
 	/// git compares it with the index again.
 	ClearAssumeUnchanged(&'a RepoPath),
@@ -76,6 +80,12 @@ impl RenderContext for RecordedPaths {
 			Suggestion::Renormalize(_) => "git add --renormalize .".to_owned(),
 			Suggestion::StageResolution(path) => {
 				format!("git --literal-pathspecs add -- {path}")
+			}
+			Suggestion::Restore(path) => {
+				format!("git --literal-pathspecs restore -- {path}")
+			}
+			Suggestion::StageDeletion(path) => {
+				format!("git --literal-pathspecs rm --cached -- {path}")
 			}
 			Suggestion::ClearAssumeUnchanged(path) => {
 				format!("git update-index --no-assume-unchanged -- {path}")

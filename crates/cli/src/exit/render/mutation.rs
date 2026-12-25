@@ -127,6 +127,10 @@ impl RenderContext for WorkspaceContext<'_> {
 			Suggestion::StageResolution(path) => {
 				self.workspace.git_stage_resolution(path)
 			}
+			Suggestion::Restore(path) => self.workspace.git_restore(path),
+			Suggestion::StageDeletion(path) => {
+				self.workspace.git_stage_deletion(path)
+			}
 			Suggestion::ClearAssumeUnchanged(path) => self
 				.workspace
 				.git_command(&["update-index", "--no-assume-unchanged"], &[path]),
