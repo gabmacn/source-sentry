@@ -594,6 +594,155 @@ fn narrowing_a_pattern_dates_its_retained_member_without_resetting_drift() {
 	}
 }
 
+/// Editing a pattern is a later change, so a member that still matches keeps
+/// the clock of its earlier edit, deletion or addition.
+#[test]
+fn editing_a_pattern_keeps_the_clocks_of_members_it_still_matches() {
+	let lock = |pattern: &str| {
+		lockfile(&json!({"a.md": {
+			"schedule": {"grace": 3},
+			"sources": [{"pattern": pattern, "members": [
+				attested("/src/m/tap.rs", "tap"),
+				attested("/src/m/two.rs", "two"),
+			]}],
+		}}))
+	};
+	for (before, after) in [
+		("/src/m/*.rs", "/src/m/t*.rs"),
+		("/src/m/t*.rs", "/src/m/*.rs"),
+		("/src/m/*.rs", "/src/m/**/*.rs"),
+	] {
+		let mut repo = Repo::new(&[
+			(REPOSITORY, CONFIG),
+			("docs/a.md", "# A\n"),
+			("src/m/tap.rs", "tap"),
+			("src/m/two.rs", "two"),
+			(DOCS_LOCK, &lock(before)),
+		]);
+		let edited = repo.commit(1, &[("src/m/two.rs", Some("two, edited"))]);
+		let deleted = repo.commit(2, &[("src/m/tap.rs", None)]);
+		let added = repo.commit(3, &[("src/m/three.rs", Some("three"))]);
+		let assert_clocks = |evaluation: &super::Evaluation| {
+			assert_clean(evaluation);
+			for (member, commit, start) in [
+				("src/m/two.rs", &edited, day(1)),
+				("src/m/tap.rs", &deleted, day(2)),
+				("src/m/three.rs", &added, day(3)),
+			] {
+				assert_eq!(
+					started(timing(evaluation, "docs/a.md", member)),
+					(commit, start),
+					"{member}, {before} to {after}"
+				);
+			}
+			assert_eq!(
+				facts(document(evaluation, "docs/a.md")),
+				[Fact::Stale, Fact::Due, Fact::Overdue]
+			);
+		};
+
+		let worktree = repo.checkout().with_file(DOCS_LOCK, lock(after).as_bytes());
+		assert_clocks(&evaluate(&repo.history, &worktree, day(8), None));
+
+		// Two edits in a row are linked as one is.
+		repo.commit(6, &[(DOCS_LOCK, Some(&lock("/src/m/t*")))]);
+		repo.commit(7, &[(DOCS_LOCK, Some(&lock(after)))]);
+		assert_clocks(&repo.evaluate(day(8), None));
+	}
+}
+
+/// A review between a change and a pattern edit ends the earlier clock, and
+/// the next change starts its own.
+#[test]
+fn a_review_before_a_pattern_edit_ends_the_earlier_clock() {
+	let lock = |pattern: &str, content: &str, at: &str| {
+		lockfile(
+			&json!({"a.md": {"sources": [{"pattern": pattern, "members": [{
+				"path": "/src/m/two.rs",
+				"oid": oid(content),
+				"reviewed": {"at": at, "by": null},
+			}]}]}}),
+		)
+	};
+	let reviewed = "2026-01-04T00:00:00Z";
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		("docs/a.md", "# A\n"),
+		("src/m/two.rs", "two"),
+		(
+			DOCS_LOCK,
+			&lock("/src/m/*.rs", "two", "2026-01-01T00:00:00Z"),
+		),
+	]);
+	repo.commit(1, &[("src/m/two.rs", Some("second"))]);
+	repo.commit(
+		3,
+		&[(DOCS_LOCK, Some(&lock("/src/m/*.rs", "second", reviewed)))],
+	);
+	repo.commit(
+		4,
+		&[(DOCS_LOCK, Some(&lock("/src/m/t*.rs", "second", reviewed)))],
+	);
+	let evaluation = repo.evaluate(day(5), None);
+	assert_eq!(facts(document(&evaluation, "docs/a.md")), [Fact::Fresh]);
+
+	let third = repo.commit(6, &[("src/m/two.rs", Some("third"))]);
+	repo.commit(
+		7,
+		&[(DOCS_LOCK, Some(&lock("/src/m/tw*.rs", "second", reviewed)))],
+	);
+	let evaluation = repo.evaluate(day(8), None);
+	assert_eq!(
+		started(timing(&evaluation, "docs/a.md", "src/m/two.rs")),
+		(&third, day(6))
+	);
+}
+
+/// A member without a review counts from an earlier pattern only when that
+/// pattern left the same obligation outstanding.
+#[test]
+fn a_member_that_only_the_edited_pattern_includes_starts_at_the_edit() {
+	let one = || attested("/src/m/one.rs", "one");
+	let narrow = json!({"pattern": "/src/m/o*.rs", "members": [one()]});
+	let wide = json!({"pattern": "/src/m/*.rs", "members": [one()]});
+	let reviewed = json!({"pattern": "/src/**/*.rs", "members": [
+		one(), attested("/src/m/two.rs", "two"),
+	]});
+	let unreviewed = json!({"pattern": "/src/**/*.rs", "members": [one()]});
+
+	for (name, before, after) in [
+		// No earlier pattern matched the file.
+		("widened", json!([narrow]), json!([wide])),
+		// The replaced pattern matched it, and its review was current.
+		("replaced", json!([reviewed]), json!([wide])),
+		// The other pattern remains, with a clock of its own.
+		(
+			"overlapping",
+			json!([narrow, unreviewed]),
+			json!([wide, unreviewed]),
+		),
+	] {
+		let lock = |sources| lockfile(&json!({"a.md": {"sources": sources}}));
+		let mut repo = Repo::new(&[
+			(REPOSITORY, CONFIG),
+			("docs/a.md", "# A\n"),
+			("src/m/one.rs", "one"),
+			("src/m/two.rs", "two"),
+			(DOCS_LOCK, &lock(before)),
+		]);
+		let edit = repo.commit(4, &[(DOCS_LOCK, Some(&lock(after)))]);
+
+		// The edited pattern is the first source, so its member comes first.
+		let evaluation = repo.evaluate(day(5), None);
+		assert_clean(&evaluation);
+		assert_eq!(
+			started(timing(&evaluation, "docs/a.md", "src/m/two.rs")),
+			(&edit, day(4)),
+			"{name}"
+		);
+	}
+}
+
 #[test]
 fn two_patterns_can_exclude_the_same_reviewed_member_on_different_days() {
 	let lock = |first, second| {

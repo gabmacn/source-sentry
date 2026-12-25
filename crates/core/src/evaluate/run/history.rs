@@ -41,7 +41,7 @@
 //! seal or a completion is taken to be absent, so it counts no earlier.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use jiff::Timestamp;
@@ -143,10 +143,15 @@ pub(super) enum Condition {
 /// What links a pattern member to its historical obligation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PatternMembership {
-	/// An unattested member must have existed and matched the glob.
-	New,
-	/// A reviewed member still matches the glob, or was deleted.
-	Recorded,
+	/// An unattested member must have existed and matched the glob, or an
+	/// earlier glob that had not recorded it either. The set holds every glob
+	/// the declaration still has, resolved as [`Condition::Pattern::pattern`]
+	/// is: such a glob is a source of its own, not an earlier spelling of
+	/// this one.
+	New(BTreeSet<String>),
+	/// A reviewed member still matches the glob, or was deleted. Its review
+	/// links it to the globs that carried it earlier.
+	Recorded(Attestation),
 	/// The glob now excludes the member, but still carries its review.
 	Excluded(Attestation),
 }
@@ -168,7 +173,7 @@ impl Condition {
 		matches!(
 			self,
 			Self::Pattern {
-				membership: PatternMembership::New,
+				membership: PatternMembership::New(_),
 				..
 			}
 		)
@@ -211,7 +216,7 @@ pub(super) struct Query {
 	/// The declaration's current project and all known project boundaries.
 	pub(super) project: RepoPath,
 	/// Project roots used to resolve former declarations.
-	pub(super) projects: std::collections::BTreeSet<RepoPath>,
+	pub(super) projects: BTreeSet<RepoPath>,
 	/// The explicit rename chain carried by the current declaration or tombstone.
 	pub(super) renamed: Vec<crate::model::Rename>,
 	/// Which historical tombstones can keep that rename chain in effect.
@@ -550,6 +555,19 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 							self.excluded_drift.as_ref().map(|_| pattern.as_str()),
 						);
 					}
+
+					if let PatternMembership::Recorded(review) = membership
+						&& retained_member(
+							declaration,
+							project,
+							local,
+							member,
+							review,
+							None,
+						) {
+						return true;
+					}
+
 					declaration.sources.iter().any(|source| {
 						let SourceDecl::Pattern(source) = source else {
 							return false;
@@ -559,11 +577,24 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 						else {
 							return false;
 						};
-						glob.rooted() == *pattern
-							&& glob.is_match(member)
-							&& (own_path_exists
-								|| (*membership == PatternMembership::Recorded
-									&& records_member(source, project, local, member, None)))
+						if !glob.is_match(member) {
+							return false;
+						}
+
+						let current = glob.rooted() == *pattern;
+						let recorded =
+							|| records_member(source, project, local, member, None);
+						match membership {
+							PatternMembership::New(declared) => {
+								own_path_exists
+									&& (current
+										|| (!declared.contains(&glob.rooted()) && !recorded()))
+							}
+							PatternMembership::Recorded(_) => {
+								current && (own_path_exists || recorded())
+							}
+							PatternMembership::Excluded(_) => false,
+						}
 					})
 				}))
 			}
@@ -588,7 +619,7 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 	}
 }
 
-/// The retained review connects an excluded member across glob edits.
+/// The retained review connects a reviewed member across glob edits.
 /// The obligation check needs only the review. The drift check prefers the
 /// current glob, or evidence of exclusion from every historical pattern
 /// carrying that review if the current glob had yet to be written.

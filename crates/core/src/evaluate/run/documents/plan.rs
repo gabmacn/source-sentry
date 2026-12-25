@@ -1,7 +1,7 @@
 //! Planning a claim: its settings and schedule, a sealed record checked
 //! against its seal, and the clocks a live document needs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::clocks::Requests;
 use super::super::hashing::Hashes;
@@ -211,10 +211,11 @@ impl<'i> Planner<'i, '_, '_> {
 	}
 
 	/// Plans each current match and attested member of a pattern source. A new
-	/// match is an unattested source, whose clock starts where the pattern was
-	/// declared and the file existed. A removed member is a change, searched
-	/// as drift, so deletion or exclusion by the pattern never resets the
-	/// clock of an earlier change.
+	/// match is an unattested source, whose clock starts where the pattern, or
+	/// an earlier spelling of it that matched the file, was declared and the
+	/// file existed. A removed member is a change, searched as drift, so
+	/// deletion or exclusion by the pattern never resets the clock of an
+	/// earlier change.
 	fn pattern(
 		&mut self,
 		claim: &Claim,
@@ -233,6 +234,8 @@ impl<'i> Planner<'i, '_, '_> {
 		} else {
 			None
 		};
+		let declared_globs = declared_globs(claim);
+
 		for (path, membership) in paths {
 			let (attestation, current) = match membership {
 				Membership::Matched(attestation) => {
@@ -241,27 +244,27 @@ impl<'i> Planner<'i, '_, '_> {
 				Membership::Removed(attestation) => (Some(attestation), None),
 			};
 			let attested = attestation.map(|found| found.oid.clone());
-			let (state, slot) = match (membership, &attested, &current) {
+			let (state, slot) = match (membership, attestation, &current) {
 				(Membership::Matched(_), _, None) | (_, None, None) => {
 					(SourceState::Unhashable, None)
 				}
-				(Membership::Matched(_), Some(attested), Some(current))
-					if attested == current =>
+				(Membership::Matched(_), Some(attestation), Some(current))
+					if attestation.oid == *current =>
 				{
 					(SourceState::Fresh, None)
 				}
-				(_, Some(attested), current) => {
+				(_, Some(attestation), current) => {
 					let removed = matches!(membership, Membership::Removed(_));
 					let lineage = self
 						.lineage(path)
 						.or_else(|| removed.then(|| removed_lineage(path, self.inventory)));
 					let membership = match membership {
-						Membership::Removed(attestation)
+						Membership::Removed(_)
 							if glob.as_ref().is_some_and(|glob| !glob.is_match(path)) =>
 						{
 							PatternMembership::Excluded(attestation.clone())
 						}
-						_ => PatternMembership::Recorded,
+						_ => PatternMembership::Recorded(attestation.clone()),
 					};
 					let obligation = self.obligation(
 						claim,
@@ -281,7 +284,7 @@ impl<'i> Planner<'i, '_, '_> {
 						},
 						Some(self.requests.drift(
 							path,
-							attested,
+							&attestation.oid,
 							current.as_ref(),
 							obligation,
 						)),
@@ -297,7 +300,7 @@ impl<'i> Planner<'i, '_, '_> {
 								pattern: source.glob.clone(),
 								member: path.clone(),
 								lineage: None,
-								membership: PatternMembership::New,
+								membership: PatternMembership::New(declared_globs.clone()),
 							},
 						);
 						self.requests.start(obligation)
@@ -406,6 +409,18 @@ fn pattern_members(
 			.or_insert(Membership::Removed(attestation));
 	}
 	paths
+}
+
+/// Every pattern `claim` declares, resolved against the repository root.
+fn declared_globs(claim: &Claim) -> BTreeSet<String> {
+	claim
+		.sources
+		.iter()
+		.filter_map(|source| match source {
+			ResolvedSource::Pattern(source) => Some(source.glob.clone()),
+			ResolvedSource::Path(_) => None,
+		})
+		.collect()
 }
 
 /// The path or pattern that `claim` declares at `index`, as written, or
