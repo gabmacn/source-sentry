@@ -6,7 +6,7 @@ use super::super::repo::Repo;
 use super::TrackRequest;
 use crate::config::ConfigSet;
 use crate::evaluate::schedule::invalid_rules;
-use crate::model::{Declaration, DocumentId};
+use crate::model::{Declaration, DocumentId, OwnerProblem};
 use crate::ports::Snapshot;
 
 /// The unattested declaration that `request` describes.
@@ -14,8 +14,9 @@ use crate::ports::Snapshot;
 /// # Errors
 ///
 /// Fails with [`MutateError::UndeclaredClass`], [`MutateError::EmptyOwner`],
-/// [`MutateError::InvalidSchedule`], [`MutateError::UrlNotRemote`],
-/// [`MutateError::EmptyUrl`], and as [`sources`] does.
+/// [`MutateError::InvalidOwner`], [`MutateError::InvalidSchedule`],
+/// [`MutateError::UrlNotRemote`], [`MutateError::EmptyUrl`], and as
+/// [`sources`] does.
 pub(super) fn declaration<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	configs: &ConfigSet,
@@ -30,9 +31,19 @@ pub(super) fn declaration<S: Snapshot>(
 			class: class.clone(),
 		});
 	}
-	if request.owners.iter().any(|owner| owner.trim().is_empty()) {
-		return Err(MutateError::EmptyOwner);
+
+	for owner in &request.owners {
+		match OwnerProblem::of(owner) {
+			Some(OwnerProblem::Blank) => return Err(MutateError::EmptyOwner),
+			Some(OwnerProblem::ControlCharacter) => {
+				return Err(MutateError::InvalidOwner {
+					owner: owner.clone(),
+				});
+			}
+			None => {}
+		}
 	}
+
 	let schedule = request.schedule.as_ref().map(|given| &given.schedule);
 	if let Some(schedule) = schedule
 		&& let Some((_, error)) = invalid_rules(schedule).into_iter().next()

@@ -104,7 +104,7 @@ pub fn init_preview(configs: &ConfigSet, inventory: &Inventory) -> InitPreview {
 /// Refuses, planning nothing, a path that is not an unclaimed candidate
 /// ([`MutateError::NotACandidate`]), and any candidate that `track` would
 /// refuse, such as one with configuration or integrity errors, an
-/// undeclared class or an empty owner. Fails when the backend fails.
+/// undeclared class or an invalid owner. Fails when the backend fails.
 pub fn init<S: Snapshot>(
 	snapshot: &S,
 	configs: &ConfigSet,

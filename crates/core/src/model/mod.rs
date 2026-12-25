@@ -29,7 +29,9 @@ pub(crate) use glob::{Unit, compile_path_glob, literal_glob};
 pub use identity::{DocumentId, IdentityError, RemoteIdentity, Service};
 pub use oid::{CommitId, HashAlgorithm, ObjectId, OidError};
 pub use owner::{OWNER_NAME_RULE, is_owner_name};
-pub(crate) use owner::{invalid_owner_lockfile_name, owner_name_rule};
+pub(crate) use owner::{
+	OwnerProblem, invalid_owner_lockfile_name, owner_name_rule,
+};
 pub(crate) use path::{
 	Forbidden, GLOB_SYNTAX, Segment, forbidden, has_glob, segments,
 };

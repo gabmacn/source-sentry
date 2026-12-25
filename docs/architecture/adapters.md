@@ -44,7 +44,7 @@ Both frontmatter and lockfiles deserialize through `RawDeclaration` and `Source`
 
 - **Site restrictions (`NotAllowed`):** `seal` is allowed only in `LocalLockfile`; `url` only in `RemoteLockfile`; `completed` and non-empty `renamed` lists are forbidden in `RemoteLockfile` declarations. Remote tombstones forbid `seal`, `completed` and `renamed`. In local tombstones `renamed` follows the live declaration's path validation.
 - **Rename paths (`InvalidRename`):** Every `renamed[*].from` must start with `/` or `:/`, use canonical components, stay inside the repository, and never name a lockfile.
-- **Owners (`BlankOwner`):** Rejects empty or whitespace-only owner names.
+- **Owners (`BlankOwner`, `InvalidOwner`):** Rejects owner names that are empty, only whitespace or contain a control character. `model::OwnerProblem` holds this rule, which configs and the `--owner` option of `track` and `init` share.
 - **Path sources (`Unpaired`, `Path`, `Duplicate`):** `oid` and `reviewed` must appear together or not at all; `path` must resolve via `model::resolve_project_source`; no two path sources may resolve to the same `RepoPath`.
 - **Pattern sources (`Path`, `Duplicate`):** Remote patterns must start with `/` or `:/`; no two patterns may compile to the same rooted glob (via `model::SourceGlob::compile_project`); every `member.path` must resolve without duplicates inside the pattern.
 

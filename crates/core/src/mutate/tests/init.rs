@@ -112,6 +112,24 @@ fn chosen_candidates_only() {
 	);
 }
 
+/// `init` refuses the owners that `track` refuses.
+#[test]
+fn an_owner_with_a_control_character_is_refused() {
+	let tree = adoption();
+	let request = InitRequest {
+		owners: vec!["ops\nforged".to_owned()],
+		..InitRequest::default()
+	};
+
+	let error =
+		init(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap_err();
+
+	assert!(
+		matches!(&error, MutateError::InvalidOwner { owner } if owner == "ops\nforged"),
+		"{error:?}"
+	);
+}
+
 #[test]
 fn nothing_to_adopt_plans_nothing() {
 	let tree = Tree::new(&[(REPOSITORY, BASE), ("notes/x.md", "# X\n")]);

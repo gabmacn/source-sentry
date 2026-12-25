@@ -692,6 +692,37 @@ fn a_path_source_has_oid_and_reviewed_together() {
 	);
 }
 
+/// Both kinds of lockfile refuse an owner that a config refuses, when they
+/// are read and when they are written.
+#[test]
+fn owners_hold_no_control_characters() {
+	let declaration = r#"{"owners": ["équipe 1", "ops\nforged"]}"#;
+	let invalid = |key: &str| DeclarationError::InvalidOwner {
+		at: format!("documents[{key:?}].owners[1]"),
+		owner: "ops\nforged".to_owned(),
+	};
+
+	let local =
+		declaration_error(parse_local(&one_document("a.md", declaration)));
+	assert_eq!(local, invalid("a.md"));
+	assert_eq!(
+		local.to_string(),
+		"`documents[\"a.md\"].owners[1]`: `ops\\nforged` is not a valid owner \
+		 identifier. Remove its control characters, such as line breaks and tabs"
+	);
+
+	let remote =
+		declaration_error(parse_remote(&one_document("abstract:a", declaration)));
+	assert_eq!(remote, invalid("abstract:a"));
+
+	let valid = one_document("a.md", r#"{"owners": ["équipe 1", "ops"]}"#);
+	let mut lockfile = parse_local(&valid).unwrap();
+	for declaration in lockfile.documents.values_mut() {
+		declaration.owners[1] = "ops\nforged".to_owned();
+	}
+	assert_eq!(declaration_error(lockfile.to_bytes()), invalid("a.md"));
+}
+
 #[test]
 fn an_unpaired_source_is_reported_in_declaration_order() {
 	let unpaired = format!("{{\"path\": \"b\", \"reviewed\": {REVIEW}}}");

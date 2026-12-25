@@ -332,6 +332,9 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		},
 		MutateError::UndeclaredClass { class: class() },
 		MutateError::EmptyOwner,
+		MutateError::InvalidOwner {
+			owner: "ops\nforged".to_owned(),
+		},
 		MutateError::InvalidOwnerName {
 			owner: ".acme".to_owned(),
 		},
@@ -492,7 +495,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 67);
+	assert_eq!(kinds.len(), 68);
 }
 
 /// Refusals about files at the repository root.
@@ -583,6 +586,7 @@ the sources `*.rs` and `./*.rs` of `a.md` name the same pattern; declare it once
 the source `a.md` is `a.md` itself, and a document cannot be its own source
 class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 owner identifiers cannot be empty
+`ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
@@ -691,6 +695,7 @@ the sources `*.rs` and `./*.rs` of `docs/a.md` name the same pattern; declare it
 the source `a.md` is `docs/a.md` itself, and a document cannot be its own source
 class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 owner identifiers cannot be empty
+`ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted

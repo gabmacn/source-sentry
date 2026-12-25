@@ -22,8 +22,8 @@ use crate::claims::{Diagnostic, Location};
 use crate::config::{ConfigError, LoadError};
 use crate::evaluate::schedule::{ScheduleError, TimeZone};
 use crate::model::{
-	ClassName, DocumentId, PathDisplay, PathError, RebaseError, RecordedPaths,
-	RepoPath, escape_controls,
+	ClassName, DocumentId, OwnerProblem, PathDisplay, PathError, RebaseError,
+	RecordedPaths, RepoPath, escape_controls,
 };
 use crate::ports::{BackendError, Refusal};
 use crate::{CONFIG_NAME, DIR_NAME};
@@ -355,6 +355,11 @@ pub enum MutateError {
 	},
 	/// An empty owner identifier.
 	EmptyOwner,
+	/// An owner identifier that contains a control character.
+	InvalidOwner {
+		/// The owner, as given.
+		owner: String,
+	},
 	/// A remote owner whose name cannot name a lockfile.
 	InvalidOwnerName {
 		/// The owner, as given.
@@ -952,6 +957,12 @@ impl MutateError {
 			Self::EmptyOwner => {
 				formatter.write_str("owner identifiers cannot be empty")
 			}
+			Self::InvalidOwner { owner } => write!(
+				formatter,
+				"`{}` is not a valid owner identifier. {}",
+				escape_controls(owner),
+				OwnerProblem::ControlCharacter.correction()
+			),
 			Self::InvalidOwnerName { owner } => write!(
 				formatter,
 				"`{}` cannot name an owner lockfile; {}",

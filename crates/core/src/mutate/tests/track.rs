@@ -921,6 +921,23 @@ fn other_refusals() {
 		"{error:?}"
 	);
 
+	for blank in ["", " \t"] {
+		let mut unnamed = request(local("docs/guide.md"), nearest(), Vec::new());
+		unnamed.owners = vec!["legal".to_owned(), blank.to_owned()];
+		let error = attempt(&unnamed);
+		assert!(matches!(error, MutateError::EmptyOwner), "{error:?}");
+	}
+
+	for name in ["ops\nforged", "\u{1b}[31mops", "ops\t"] {
+		let mut unusable = request(local("docs/guide.md"), nearest(), Vec::new());
+		unusable.owners = vec!["équipe 1".to_owned(), name.to_owned()];
+		let error = attempt(&unusable);
+		assert!(
+			matches!(&error, MutateError::InvalidOwner { owner } if owner == name),
+			"{error:?}"
+		);
+	}
+
 	let mut url = request(local("docs/guide.md"), nearest(), Vec::new());
 	url.url = Some("https://example.com".to_owned());
 	let error = attempt(&url);

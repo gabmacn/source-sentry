@@ -1,4 +1,39 @@
-//! Remote owner names, which name an owner lockfile and its paired config.
+//! Owner identifiers, which label who looks after a document, and remote owner
+//! names, which name an owner lockfile and its paired config.
+
+/// Why a config, a declaration or a command refuses an owner identifier.
+/// Any other text is accepted, such as `Legal, EMEA`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnerProblem {
+	/// It is empty or only whitespace.
+	Blank,
+	/// It contains a control character.
+	ControlCharacter,
+}
+
+impl OwnerProblem {
+	/// The problem with the owner identifier `owner`, if it has one.
+	pub(crate) fn of(owner: &str) -> Option<Self> {
+		if owner.trim().is_empty() {
+			Some(Self::Blank)
+		} else if owner.chars().any(char::is_control) {
+			Some(Self::ControlCharacter)
+		} else {
+			None
+		}
+	}
+
+	/// How to correct the owner identifier, worded as a sentence without its
+	/// final period.
+	pub(crate) const fn correction(self) -> &'static str {
+		match self {
+			Self::Blank => "Name an owner, such as 'legal'",
+			Self::ControlCharacter => {
+				"Remove its control characters, such as line breaks and tabs"
+			}
+		}
+	}
+}
 
 /// What a remote owner name may hold, worded to follow "owner names" or to
 /// stand after a semicolon in a message that refuses one. A name that keeps

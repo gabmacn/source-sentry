@@ -5,8 +5,8 @@ use super::*;
 use crate::{
 	adapters::Site,
 	model::{
-		Attestation, Cadence, CadenceSetting, Member, ObjectId, PathError,
-		PathSource, PatternSource, Review, Schedule, Seal, SourceDecl,
+		Attestation, Cadence, CadenceSetting, Member, ObjectId, OwnerProblem,
+		PathError, PathSource, PatternSource, Review, Schedule, Seal, SourceDecl,
 	},
 	testing::path,
 };
@@ -1136,6 +1136,33 @@ fn oid_and_reviewed_come_together() {
 	));
 }
 
+/// Frontmatter refuses an owner that a config refuses, when it is read and
+/// when it is written. A block scalar that keeps its line break is one.
+#[test]
+fn owners_hold_no_control_characters() {
+	for (written, owner) in [
+		("\"ops\\nforged\"", "ops\nforged"),
+		("\"\\e[31mops\"", "\u{1b}[31mops"),
+		("|\n      ops", "ops\n"),
+	] {
+		let error = declaration_error(&format!(
+			"---\nsource-sentry:\n  owners:\n    - 'équipe 1'\n    - {written}\n---\n"
+		));
+		assert_eq!(
+			error,
+			DeclarationError::InvalidOwner {
+				at: "source-sentry.owners[1]".to_owned(),
+				owner: owner.to_owned(),
+			}
+		);
+
+		assert_eq!(
+			write_str("Body\n", Some(&owned_by(&["équipe 1", owner]))),
+			Err(FrontmatterError::Declaration(error))
+		);
+	}
+}
+
 #[test]
 fn an_unpaired_source_is_reported_in_declaration_order() {
 	let unpaired = "    - path: 'b'\n      oid: 'sha1:1234567890abcdef1234567890abcdef12345678'\n";
@@ -1388,7 +1415,7 @@ fn rewriting_preserves_every_other_byte() {
 
 #[test]
 fn trailing_blank_lines_in_a_block_scalar_survive_a_rewrite() {
-	for (header, owner, separator) in [
+	for (header, name, separator) in [
 		("|+", "Guidance\n\n\n", ""),
 		(">2+ # keep", "Guidance\n\n\n", ""),
 		("|", "Guidance\n", "\n\n"),
@@ -1396,11 +1423,17 @@ fn trailing_blank_lines_in_a_block_scalar_survive_a_rewrite() {
 		for suffix in ["category: examples\n", "broken: [\n", "# kept\n", ""] {
 			for eol in ["\n", "\r\n"] {
 				let before = format!(
-					"---\ntitle: Example\nsource-sentry:\n  owners:\n    - {header}\n      Guidance\n\n\n{suffix}---\n# Body\n"
+					"---\ntitle: Example\nsource-sentry:\n  reviewed:\n    at: 2026-11-07T00:00:00Z\n    by: {header}\n      Guidance\n\n\n{suffix}---\n# Body\n"
 				)
 				.replace('\n', eol);
 				let declaration = read_str(&before).unwrap().unwrap();
-				assert_eq!(declaration, owned_by(&[owner]));
+				assert_eq!(
+					declaration,
+					Declaration {
+						reviewed: Some(review("2026-11-07T00:00:00Z", Some(name))),
+						..Declaration::default()
+					}
+				);
 
 				let revised = Declaration {
 					sources: vec![path_source("src.txt")],
@@ -1758,10 +1791,11 @@ fn awkward_strings_round_trip() {
 		"Ana Ribeiro (Legal) 😀",
 	];
 	let declaration = Declaration {
-		// An owner must not be blank, so blank strings are left out here.
+		// An owner must not be blank or hold a control character, so such
+		// strings are left out here.
 		owners: awkward
 			.iter()
-			.filter(|owner| !owner.trim().is_empty())
+			.filter(|owner| OwnerProblem::of(owner).is_none())
 			.map(|&owner| owner.to_owned())
 			.collect(),
 		reviewed: Some(Review {

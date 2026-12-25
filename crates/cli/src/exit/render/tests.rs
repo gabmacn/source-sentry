@@ -347,6 +347,9 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		},
 		MutateError::UndeclaredClass { class: class() },
 		MutateError::EmptyOwner,
+		MutateError::InvalidOwner {
+			owner: "ops\nforged".to_owned(),
+		},
 		MutateError::InvalidOwnerName {
 			owner: ".acme".to_owned(),
 		},
@@ -640,7 +643,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", std::mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 67);
+	assert_eq!(kinds.len(), 68);
 	assert!(fixtures("").iter().any(|error| error.source().is_some()));
 }
 
@@ -851,6 +854,7 @@ Run `diff` again, and have the changes reviewed
 [2] the source `a.md` is `a.md` itself, and a document cannot be its own source
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
+[2] `ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
@@ -958,6 +962,7 @@ Run `diff` again, and have the changes reviewed
 [2] the source `a.md` is `docs/a.md` itself, and a document cannot be its own source
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
+[2] `ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
@@ -1065,6 +1070,7 @@ Run `diff` again, and have the changes reviewed
 [2] the source `a.md` is `a.md` itself, and a document cannot be its own source
 [2] class `api` is not declared. Declare it under `define.classes` in .source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
+[2] `ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
@@ -1172,6 +1178,7 @@ Run `diff` again, and have the changes reviewed
 [2] the source `a.md` is `../a.md` itself, and a document cannot be its own source
 [2] class `api` is not declared. Declare it under `define.classes` in ../.source-sentry/source-sentry.yaml
 [2] owner identifiers cannot be empty
+[2] `ops\nforged` is not a valid owner identifier. Remove its control characters, such as line breaks and tabs
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted

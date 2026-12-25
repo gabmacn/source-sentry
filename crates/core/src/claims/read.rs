@@ -464,7 +464,8 @@ fn declaration_field(error: &DeclarationError) -> &str {
 		| DeclarationError::Unpaired { at, .. }
 		| DeclarationError::Path { at, .. }
 		| DeclarationError::Duplicate { at, .. }
-		| DeclarationError::BlankOwner { at } => at,
+		| DeclarationError::BlankOwner { at }
+		| DeclarationError::InvalidOwner { at, .. } => at,
 	}
 }
 

@@ -101,61 +101,81 @@ fn a_write_requires_its_plan_to_be_printed() {
 	);
 }
 
-/// A declaration can name an owner with a line break or an escape sequence.
-/// Every report shows it on its own line, quoted with escapes, instead of
-/// letting it pass for another line or reach the terminal as a command.
+/// A declaration edited by hand can name an owner with a line break or an
+/// escape sequence. It is an error, which quotes the name with escapes instead
+/// of letting it pass for another line or reach the terminal as a command.
 #[test]
-fn owners_with_control_characters_are_shown_escaped() {
-	const SHOWN: &str =
-		r#""\u{1b}[31mred", "ops\n\nremoved  other.md", security"#;
+fn a_declared_owner_with_control_characters_is_refused_escaped() {
+	const LOCK: &str = "docs/source-sentry.lock";
 	let repo = TestRepo::init();
-	repo
-		.run(&["track", GUIDE, "--source", "/src/a.rs", "--yes"])
-		.expect_code(0);
-	repo.commit_at(AT);
-	let owners = ["\u{1b}[31mred", "ops\n\nremoved  other.md", "security"];
 	repo
 		.run(&[
-			"track", GUIDE, "--owner", owners[0], "--owner", owners[1], "--owner",
-			owners[2], "--yes",
+			"track",
+			GUIDE,
+			"--source",
+			"/src/a.rs",
+			"--owner",
+			"ops",
+			"--yes",
 		])
 		.expect_code(0);
+	let lock = repo.read(LOCK);
 
-	let commands: [&[&str]; 3] = [
-		&["changes", "--base", "main"],
-		&["explain", GUIDE],
-		&["impact", "src/a.rs"],
-	];
-	for command in commands {
-		let run = repo.run(&[command, &["--color", "always"]].concat());
-		let text = &run.stdout;
+	for (written, shown) in [
+		(r"\u001b[31mred", r"\u{1b}[31mred"),
+		(r"ops\n\nremoved  other.md", r"ops\n\nremoved  other.md"),
+	] {
+		repo.write(LOCK, &lock.replace("\"ops\"", &format!("\"{written}\"")));
+		let run = repo.run(&["check", "--at", AT, "--color", "always"]);
+		let text = &run.expect_code(3).stdout;
 
-		assert!(text.contains(SHOWN), "{command:?}: {text}");
-		assert!(!text.contains("\u{1b}[31mred"), "{command:?}: {text}");
+		assert!(text.contains("invalid-lockfile"), "{text}");
+		assert!(
+			text.contains(&format!(
+				"`{shown}` is not a valid owner identifier. Remove its control \
+				 characters, such as line breaks and tabs"
+			)),
+			"{text}"
+		);
+		assert!(!text.contains("\u{1b}[31mred"), "{text}");
 		assert!(
 			!text.lines().any(|line| line.starts_with("removed")),
-			"{command:?}: {text}"
+			"{text}"
 		);
 	}
+
+	// The advice corrects the file.
+	repo.write(LOCK, &lock);
+	let run = repo.run(&["check", "--at", AT]);
+	assert!(!run.stdout.contains("invalid-lockfile"), "{}", run.stdout);
 }
 
-/// The summary that `track` asks to confirm escapes owners as reports do.
+/// `track` and `init` refuse to declare an owner with a control character,
+/// as they refuse a blank one, and quote it with escapes.
 #[test]
-fn track_shows_an_owner_with_control_characters_escaped() {
+fn a_given_owner_with_control_characters_is_refused_escaped() {
 	let repo = TestRepo::init();
+	repo.write("docs/source-sentry.yaml", "root: true\n");
 
-	let run = repo.run(&[
-		"track",
-		GUIDE,
-		"--source",
-		"/src/a.rs",
-		"--owner",
-		"ops\nforged",
-		"--yes",
-	]);
+	let commands: [&[&str]; 2] = [
+		&["track", GUIDE, "--source", "/src/a.rs", "--yes"],
+		&["init", "--all", "--yes"],
+	];
+	for command in commands {
+		repo
+			.run(&[command, &["--owner", " "]].concat())
+			.expect_code(2);
 
-	let text = &run.expect_code(0).stdout;
-	assert!(text.contains(r#"  owners   "ops\nforged""#), "{text}");
+		let run = repo.run(&[command, &["--owner", "ops\nforged"]].concat());
+		run.expect_code(2);
+		assert_eq!(
+			run.stderr,
+			"error: `ops\\nforged` is not a valid owner identifier. Remove its \
+			 control characters, such as line breaks and tabs\n"
+		);
+	}
+
+	assert!(!repo.exists("docs/source-sentry.lock"));
 }
 
 /// A lockfile edited by hand can name a reviewer that `attest` refuses.

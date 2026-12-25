@@ -20,8 +20,8 @@ use super::pattern::{PathPattern, PatternError, SeriesPattern};
 use super::{SUPPORTED_VERSIONS, diagnose};
 use crate::adapters::Adapter;
 use crate::model::{
-	CadenceSetting, ClassName, Context, Fact, Lifecycle, Outcome, Position,
-	RepoPath, Rule, Schedule, VersionKind,
+	CadenceSetting, ClassName, Context, Fact, Lifecycle, Outcome, OwnerProblem,
+	Position, RepoPath, Rule, Schedule, VersionKind,
 };
 use crate::schedule::invalid_rules;
 use crate::yaml::{StrictSchedule, WholeNumber, quote};
@@ -964,14 +964,7 @@ impl Converter<'_> {
 	) -> Located<Vec<String>> {
 		let mut checked = Vec::with_capacity(owners.value.len());
 		for (index, Item(owner)) in owners.value.into_iter().enumerate() {
-			let correction = if owner.value.trim().is_empty() {
-				Some("Name an owner, such as 'legal'")
-			} else if owner.value.chars().any(char::is_control) {
-				Some("Remove its control characters, such as line breaks and tabs")
-			} else {
-				None
-			};
-			if let Some(correction) = correction {
+			if let Some(problem) = OwnerProblem::of(&owner.value) {
 				self.report(
 					ConfigErrorKind::InvalidName {
 						name: owner.value.clone(),
@@ -979,7 +972,7 @@ impl Converter<'_> {
 					},
 					&format!("owners[{index}]"),
 					owner.position,
-					Some(correction.to_owned()),
+					Some(problem.correction().to_owned()),
 				);
 			}
 

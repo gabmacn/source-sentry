@@ -6,9 +6,10 @@ use std::{borrow::Borrow, collections::BTreeMap, fmt};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::model::{
-	ClassName, Declaration, Member, ObjectId, PathError, PathSource,
-	PatternSource, Rename, RepoPath, Retired, Review, Seal, SourceDecl,
-	SourceGlob, UnpairedAttestation, resolve_project_source,
+	ClassName, Declaration, Member, ObjectId, OwnerProblem, PathError,
+	PathSource, PatternSource, Rename, RepoPath, Retired, Review, Seal,
+	SourceDecl, SourceGlob, UnpairedAttestation, escape_controls,
+	resolve_project_source,
 };
 use crate::yaml::StrictSchedule;
 
@@ -88,6 +89,19 @@ pub enum DeclarationError {
 	BlankOwner {
 		/// The owner's field.
 		at: String,
+	},
+	/// An owner that contains a control character, which a directory config
+	/// rejects as well.
+	#[error(
+		"`{at}`: `{}` is not a valid owner identifier. {}",
+		escape_controls(owner),
+		OwnerProblem::ControlCharacter.correction()
+	)]
+	InvalidOwner {
+		/// The owner's field.
+		at: String,
+		/// The owner, as written.
+		owner: String,
 	},
 	/// Two sources of one document that name the same file, or the same
 	/// pattern once each is resolved from where it is declared, or two
@@ -426,15 +440,21 @@ fn validate_fields(
 	}
 	validate_renames(&declaration.renamed, scope, &at.key("renamed"))?;
 
-	if let Some(index) = declaration
-		.owners
-		.iter()
-		.position(|owner| owner.trim().is_empty())
-	{
-		return Err(DeclarationError::BlankOwner {
-			at: at.key("owners").index(index).into_string(),
+	for (index, owner) in declaration.owners.iter().enumerate() {
+		let Some(problem) = OwnerProblem::of(owner) else {
+			continue;
+		};
+
+		let at = at.key("owners").index(index).into_string();
+		return Err(match problem {
+			OwnerProblem::Blank => DeclarationError::BlankOwner { at },
+			OwnerProblem::ControlCharacter => DeclarationError::InvalidOwner {
+				at,
+				owner: owner.clone(),
+			},
 		});
 	}
+
 	Ok(())
 }
 
