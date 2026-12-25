@@ -964,7 +964,14 @@ impl Converter<'_> {
 	) -> Located<Vec<String>> {
 		let mut checked = Vec::with_capacity(owners.value.len());
 		for (index, Item(owner)) in owners.value.into_iter().enumerate() {
-			if owner.value.trim().is_empty() {
+			let correction = if owner.value.trim().is_empty() {
+				Some("Name an owner, such as 'legal'")
+			} else if owner.value.chars().any(char::is_control) {
+				Some("Remove its control characters, such as line breaks and tabs")
+			} else {
+				None
+			};
+			if let Some(correction) = correction {
 				self.report(
 					ConfigErrorKind::InvalidName {
 						name: owner.value.clone(),
@@ -972,9 +979,10 @@ impl Converter<'_> {
 					},
 					&format!("owners[{index}]"),
 					owner.position,
-					Some("Name an owner, such as 'legal'".to_owned()),
+					Some(correction.to_owned()),
 				);
 			}
+
 			checked.push(owner.value);
 		}
 		Located {

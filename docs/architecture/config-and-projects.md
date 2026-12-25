@@ -67,7 +67,7 @@ Every YAML config file passes through:
    - Type wrappers check the scalar type resolved by YAML, including supported explicit tags. Without a tag, a quoted scalar is text and a bare number or boolean has its own type.
 3. Semantic conversion (`Converter`):
    - Rejects keys forbidden for `ConfigKind` (`ForbiddenSetting`) and explicit empty/`null` values (`EmptyValue`, while allowing an empty file and `cadence: null` / `reread: null`).
-   - Validates kebab-case names (`ClassName::new`) for classes, contexts, and series, rejects blank owners, and validates import names (`check_import`: no `.yaml`/`.yml`, no leading `/`, no `\`, no `.`/`..`).
+   - Validates kebab-case names (`ClassName::new`) for classes, contexts, and series, rejects owners that are blank or contain a control character, and validates import names (`check_import`: no `.yaml`/`.yml`, no leading `/`, no `\`, no `.`/`..`).
    - **Eagerly validates every written schedule** via `schedule::invalid_rules` (`InvalidSchedule`) and rejects any non-`Inherit` `reread` inside a series' own schedule (`RereadInSeries`).
    - Rejects `Fact::Fresh` (`FreshRule`) and empty `facts` (`NoFacts`) on scoped rules.
    - Compiles every `PathPattern` and `SeriesPattern`.

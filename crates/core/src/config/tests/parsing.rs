@@ -855,6 +855,36 @@ fn names_follow_kebab_case() {
 	assert_eq!(owner.setting.as_deref(), Some("owners[0]"));
 }
 
+/// An owner is a label of any characters but control characters, which paths
+/// and reviewer names cannot hold either.
+#[test]
+fn owners_hold_no_control_characters() {
+	for (written, name, shown) in [
+		(r"ops\nforged", "ops\nforged", r"ops\nforged"),
+		(r"\e[31mops", "\u{1b}[31mops", r"\u{1b}[31mops"),
+		(r"ops\t", "ops\t", r"ops\t"),
+	] {
+		let error =
+			directory_error(&format!("owners: ['équipe 1', \"{written}\"]\n"));
+
+		assert_eq!(error.setting.as_deref(), Some("owners[1]"));
+		assert_eq!(
+			error.kind,
+			ConfigErrorKind::InvalidName {
+				name: name.to_owned(),
+				what: "owner identifier",
+			}
+		);
+		assert!(
+			error.to_string().ends_with(&format!(
+				"`{shown}` is not a valid owner identifier. Remove its control \
+				 characters, such as line breaks and tabs"
+			)),
+			"{error}"
+		);
+	}
+}
+
 #[test]
 fn path_patterns_are_checked_where_they_are_written() {
 	let negated_include = directory_error("documents:\n  include: ['!*.md']\n");

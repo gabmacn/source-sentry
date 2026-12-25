@@ -18,8 +18,9 @@ time-zone: 'UTC'
 
 # Declare every class and context here or in a preset imported directly here.
 # Class, context and series names use lowercase ASCII letters and digits,
-# separated by single hyphens, with none at either end. Owner identifiers
-# need only be nonblank.
+# separated by single hyphens, with none at either end. An owner identifier
+# need only be nonblank and hold no control character, such as a tab or a
+# line break.
 define:
   classes:
     internal-docs:

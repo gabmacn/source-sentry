@@ -101,7 +101,7 @@ fn a_write_requires_its_plan_to_be_printed() {
 	);
 }
 
-/// An owner is free text, so it can hold a line break or an escape sequence.
+/// A declaration can name an owner with a line break or an escape sequence.
 /// Every report shows it on its own line, quoted with escapes, instead of
 /// letting it pass for another line or reach the terminal as a command.
 #[test]
@@ -113,11 +113,13 @@ fn owners_with_control_characters_are_shown_escaped() {
 		.run(&["track", GUIDE, "--source", "/src/a.rs", "--yes"])
 		.expect_code(0);
 	repo.commit_at(AT);
-	repo.write(
-		"docs/source-sentry.yaml",
-		r#"owners: ["\e[31mred", "ops\n\nremoved  other.md", security]
-"#,
-	);
+	let owners = ["\u{1b}[31mred", "ops\n\nremoved  other.md", "security"];
+	repo
+		.run(&[
+			"track", GUIDE, "--owner", owners[0], "--owner", owners[1], "--owner",
+			owners[2], "--yes",
+		])
+		.expect_code(0);
 
 	let commands: [&[&str]; 3] = [
 		&["changes", "--base", "main"],
