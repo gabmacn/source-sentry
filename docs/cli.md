@@ -285,7 +285,8 @@ defined in several scopes once per scope. It takes the same `--context`,
 exits 0. The diagnostics about the subject follow. They include errors that
 name its declaration, such as a dependency cycle, and errors about its
 sources, such as a file that cannot be hashed or an on-file source document.
-For a series, they include errors dating its completions.
+For a series, they include a newest entry that is missing or sealed, entries
+that share a version, and errors dating its completions.
 They also include the errors of its own project that stop it being
 judged, such as a `--context` that the project does not declare. An error
 among them sets the exit code as it would for `check`: 3, or 4 when, for

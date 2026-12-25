@@ -375,8 +375,8 @@ fn source(
 /// others: those that concern its document or unclaimed file, such as a
 /// clock that could not be dated or a duplicate version, those about a file that its declaration names as a source, such
 /// as one that cannot be hashed, those that kept its deadline from being
-/// computed, wherever its schedule is written, series completion clock
-/// errors, and the errors of its project that stop it being judged. They
+/// computed, wherever its schedule is written, the errors of a series' own
+/// entries, and the errors of its project that stop it being judged. They
 /// keep the order `check` gives them.
 fn own_diagnostics<'a>(
 	evaluation: &'a Evaluation,
@@ -400,14 +400,32 @@ fn own_diagnostics<'a>(
 				.is_some_and(|identity| diagnostic.concerns(identity))
 				|| document.is_some_and(|document| {
 					names_declaration_or_source(diagnostic, document)
-				}) || series
-				.is_some_and(|series| names_completion_clock(diagnostic, series))
-				|| subject
-					.deadline_errors
-					.contains(&(diagnostic.kind, diagnostic.location.clone()))
+				}) || series.is_some_and(|series| {
+				names_entries(diagnostic, series)
+					|| names_completion_clock(diagnostic, series)
+			}) || subject
+				.deadline_errors
+				.contains(&(diagnostic.kind, diagnostic.location.clone()))
 				|| (no_context && stops_judgement(diagnostic))
 		})
 		.collect()
+}
+
+/// Whether `diagnostic` says that the newest entry of `series` is missing or
+/// sealed, or that some of its entries have the same version. A file is an
+/// entry of one series at most, so the entry that the error is about
+/// identifies the series, even when several scopes define its name.
+fn names_entries(diagnostic: &Diagnostic, series: &SeriesSubject) -> bool {
+	let Some(DocumentId::Local(path)) = &diagnostic.document else {
+		return false;
+	};
+
+	matches!(
+		diagnostic.kind,
+		DiagnosticKind::MissingHead
+			| DiagnosticKind::SealedHead
+			| DiagnosticKind::DuplicateVersion
+	) && series.members.iter().any(|member| &member.path == path)
 }
 
 /// Completion clock errors point at the member's seal or completion marker,

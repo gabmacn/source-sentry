@@ -713,3 +713,40 @@ fn a_duplicate_version_is_shown_for_every_entry_that_has_it() {
 		check.stdout
 	);
 }
+
+/// A series has its own errors: `explain` shows them and exits as `check`
+/// does. Other errors of its entries are left to the entries.
+#[test]
+fn explain_shows_the_errors_of_a_series() {
+	let sealed = r#"{"schema":1,"documents":{"plan-1.md":{"seal":{"at":"2026-10-01T10:00:00Z","by":null,"oid":"sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709"}}},"retired":{}}"#;
+	let missing =
+		r#"{"schema":1,"documents":{"plan-1.md":{},"plan-2.md":{}},"retired":{}}"#;
+	let none = r#"{"schema":1,"documents":{},"retired":{}}"#;
+	for (entries, lockfile, code) in [
+		(&["docs/plan-1.md"][..], sealed, "sealed-head"),
+		(&["docs/plan-1.md"], missing, "missing-head"),
+		(
+			&["docs/plan-1.md", "docs/plan-01.md", "docs/plan-2.md"],
+			none,
+			"duplicate-version",
+		),
+	] {
+		let repo = plans(entries, lockfile);
+		repo.run(&["check", "--at", AT]).expect_code(3);
+
+		let run = repo.run(&["explain", "plan", "--at", AT]);
+		run.expect_code(3);
+		let errors: Vec<&str> = run
+			.stdout
+			.lines()
+			.filter(|line| line.contains("-error  "))
+			.collect();
+		assert_eq!(errors.len(), 1, "{}", run.stdout);
+		assert!(errors[0].contains(code), "{}", run.stdout);
+	}
+
+	let healthy = plans(&["docs/plan-1.md", "docs/plan-2.md"], none);
+	let run = healthy.run(&["explain", "plan", "--at", AT]);
+	run.expect_code(0);
+	assert!(!run.stdout.contains("Diagnostics"), "{}", run.stdout);
+}
