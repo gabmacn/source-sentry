@@ -1,10 +1,16 @@
 //! Editor and pager selection, and synchronous shell-command launching.
 
+#[cfg(windows)]
+use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+#[cfg(any(windows, test))]
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(any(windows, test))]
+use std::str::Chars;
 
 use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::mutate::DocumentDiff;
@@ -147,6 +153,7 @@ fn launch(command: &str, path: &Path) -> Result<(), Failure> {
 fn shell(command: &str, path: &OsStr) -> Command {
 	use std::os::windows::process::CommandExt as _;
 
+	let command = for_cmd(command).map_or(Cow::Borrowed(command), Cow::Owned);
 	let mut process = Command::new("cmd");
 	process
 		.args(["/D", "/V:OFF", "/S", "/C"])
@@ -165,6 +172,99 @@ fn shell(command: &str, path: &OsStr) -> Command {
 	process
 }
 
+/// `command` with the quoting that `cmd` reads, when its program is in single
+/// quotation marks, or `None` when it runs as it is written.
+///
+/// Git reads `core.editor` with a POSIX shell, and its documentation puts a
+/// program path with spaces in single quotation marks, which `cmd` takes for
+/// part of the name. Every other command keeps the meaning `cmd` gives it,
+/// backslashes and `%VARIABLES%` included.
+///
+/// Only quoting is translated: `cmd` receives expansions such as `$HOME` as
+/// written. The result is also `None` when a quotation is not closed, or when
+/// a quoted word holds a double quotation mark. `cmd` has no escape for one,
+/// so it could leave the file path that follows outside quotation marks.
+#[cfg(any(windows, test))]
+fn for_cmd(command: &str) -> Option<String> {
+	let command = command.trim();
+	if !command.starts_with('\'') {
+		return None;
+	}
+
+	let mut rest = command.chars().peekable();
+	let mut words = Vec::new();
+	while rest.peek().is_some() {
+		words.push(cmd_word(&mut rest)?);
+		while rest.next_if(char::is_ascii_whitespace).is_some() {}
+	}
+
+	Some(words.join(" "))
+}
+
+/// Takes one word of a POSIX shell command from `rest`, quoted for `cmd`.
+#[cfg(any(windows, test))]
+fn cmd_word(rest: &mut Peekable<Chars<'_>>) -> Option<String> {
+	let mut text = String::new();
+	let mut quoted = false;
+	while let Some(character) =
+		rest.next_if(|character| !character.is_ascii_whitespace())
+	{
+		match character {
+			'\'' => {
+				quoted = true;
+				loop {
+					match rest.next()? {
+						'\'' => break,
+						literal => text.push(literal),
+					}
+				}
+			}
+			'"' => {
+				quoted = true;
+				loop {
+					match rest.next()? {
+						'"' => break,
+						'\\' => {
+							let next = rest.next()?;
+							if !matches!(next, '"' | '\\' | '$' | '`') {
+								text.push('\\');
+							}
+							text.push(next);
+						}
+						literal => text.push(literal),
+					}
+				}
+			}
+			'\\' => {
+				quoted = true;
+				text.push(rest.next()?);
+			}
+			literal => text.push(literal),
+		}
+	}
+	if !quoted {
+		return Some(text);
+	}
+	if text.contains('"') {
+		return None;
+	}
+
+	// A batch file found on the PATH by a quoted name does not learn its own
+	// directory, so a plain name stays bare.
+	let plain = !text.is_empty()
+		&& text.chars().all(|character| {
+			character.is_ascii_alphanumeric() || "-_.".contains(character)
+		});
+	if plain {
+		return Some(text);
+	}
+
+	// Programs read a backslash before the closing mark as its escape.
+	let unescaped = text.trim_end_matches('\\').len();
+	let trailing = &text[unescaped..];
+	Some(format!("\"{text}{trailing}\""))
+}
+
 /// An editor or pager I/O error, retaining its context.
 fn failed(context: &str, error: &impl std::fmt::Display) -> Failure {
 	Failure::new(exit::OPERATIONAL, format!("{context}: {error}"))
@@ -177,7 +277,7 @@ mod tests {
 
 	use serde_json::json;
 
-	use super::{configured, launch};
+	use super::{configured, for_cmd, launch};
 	use crate::commands::review::tests::support::Repo;
 
 	/// Environment commands precede git configuration, in the specified order.
@@ -250,6 +350,86 @@ mod tests {
 		};
 		launch(&command, &target).unwrap();
 		assert_eq!(fs::read_to_string(&target).unwrap().trim(), "edited");
+	}
+
+	/// Git's documented form for an editor whose path holds spaces, with the
+	/// program in single quotation marks, starts on every platform, and the
+	/// file path still arrives whole.
+	#[test]
+	fn an_editor_in_single_quotes_starts_with_its_arguments() {
+		let directory = tempfile::tempdir().unwrap();
+		let target = directory.path().join("a & b %PATH% ! it's.md");
+		fs::write(&target, "old\n").unwrap();
+		let script = directory.path().join(if cfg!(windows) {
+			"editor with spaces.cmd"
+		} else {
+			"editor with spaces"
+		});
+		fs::write(
+			&script,
+			if cfg!(windows) {
+				"@echo off\r\nif not \"%~1\"==\"two words\" exit /b 9\r\n>\"%~2\" echo edited\r\n"
+			} else {
+				"#!/bin/sh\n[ \"$1\" = 'two words' ] || exit 9\nprintf 'edited\\n' > \"$2\"\n"
+			},
+		)
+		.unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt as _;
+
+			fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+		}
+
+		let program = script.to_string_lossy().replace('\\', "/");
+		launch(&format!("'{program}' 'two words'"), &target).unwrap();
+
+		assert_eq!(fs::read_to_string(&target).unwrap().trim(), "edited");
+	}
+
+	/// A command whose program is in single quotation marks gets the quoting
+	/// of `cmd`, word by word as a POSIX shell reads it.
+	#[test]
+	fn single_quoted_commands_are_requoted_for_cmd() {
+		for (command, expected) in [
+			(
+				"'C:/Program Files/Notepad++/notepad++.exe' -multiInst -nosession",
+				r#""C:/Program Files/Notepad++/notepad++.exe" -multiInst -nosession"#,
+			),
+			(
+				r"  'C:\Program Files\ed.exe'  --title='My review' ",
+				r#""C:\Program Files\ed.exe" "--title=My review""#,
+			),
+			(
+				r"'C:/Users/O'\''Brien/ed.exe' a\ b",
+				r#""C:/Users/O'Brien/ed.exe" "a b""#,
+			),
+			(
+				r#"'C:/a b/ed.exe' "C:\c d\e" "f\\g" 'h i\'"#,
+				r#""C:/a b/ed.exe" "C:\c d\e" "f\g" "h i\\""#,
+			),
+			("'code' --wait ''", r#"code --wait """#),
+		] {
+			assert_eq!(for_cmd(command).as_deref(), Some(expected), "{command}");
+		}
+	}
+
+	/// Commands that `cmd` already runs, and those whose quoting has no safe
+	/// equivalent, are left as they are written.
+	#[test]
+	fn other_commands_reach_cmd_as_written() {
+		for command in [
+			"notepad",
+			r"C:\Tools\ed.exe --wait",
+			r"C:\Users\O'Brien\ed.exe",
+			r#""C:\Program Files\ed.exe" --wait"#,
+			r"%LOCALAPPDATA%\ed.exe",
+			r"powershell -Command Start-Process -Wait 'C:\a b\ed.exe'",
+			"'C:/a b/ed.exe",
+			r#"'C:/a b/ed.exe' -c 'say "hi'"#,
+		] {
+			assert_eq!(for_cmd(command), None, "{command}");
+		}
 	}
 
 	/// The editor is given the document's absolute path, because it runs in

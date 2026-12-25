@@ -1001,8 +1001,11 @@ it tries `GIT_PAGER`, `PAGER` and git's `core.pager`, then plain output. The
 full diff is the same display without the line limit; opened in an editor or
 a pager, it is a file without colour, 100 columns wide. `e`
 uses the editor chain alone and supports local documents. Commands may
-include arguments. A remote document must be edited in its source
-application.
+include arguments. On Windows they run through `cmd`, which reads
+backslashes and `%VARIABLES%` as usual. A command whose program is in single
+quotation marks, as in git's own example for Notepad++, is read with the
+quoting of git's shell instead; variables such as `$HOME` are not expanded.
+A remote document must be edited in its source application.
 
 ### Both modes
 
