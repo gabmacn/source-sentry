@@ -1,12 +1,13 @@
 //! `rename`: update records after a document has been moved in git.
 
-use std::fs::{self, FileType};
+use std::fs;
 use std::path::Path;
 use std::{fmt::Write as _, io};
 
 use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::mutate::{RenameRequest, RenameSummary, rename};
 use source_sentry_core::ports::Snapshot as _;
+use source_sentry_git::GitRepository;
 
 use super::apply::{
 	confirm_checked, recheck_load, recheck_mutation, same_plan, stale_decision,
@@ -91,9 +92,9 @@ fn check_files(
 	let root = workspace.repository.work_dir().ok_or_else(|| {
 		Failure::new(exit::OPERATIONAL, "rename requires a working tree")
 	})?;
-	let old_exists = is_file(entry_type(workspace, root, old)?);
-	let new_type = entry_type(workspace, root, new)?;
-	let reason = match (old_exists, is_file(new_type)) {
+	let old_exists = entry_kind(workspace, root, old)? == Some(EntryKind::File);
+	let new_kind = entry_kind(workspace, root, new)?;
+	let reason = match (old_exists, new_kind == Some(EntryKind::File)) {
 		(false, true) => return Ok(()),
 		_ if old == new => format!(
 			"`{}` is both the old and the new path; name the path the file was \
@@ -106,7 +107,7 @@ fn check_files(
 			workspace.display_path(old),
 			workspace.display_path(new),
 		),
-		(_, false) if new_type.is_some_and(|kind| kind.is_dir()) => format!(
+		(_, false) if new_kind == Some(EntryKind::Directory) => format!(
 			"`{}` is a directory; name the new path of the file itself",
 			workspace.display_path(new),
 		),
@@ -132,8 +133,7 @@ fn not_moved(
 ) -> Result<String, Failure> {
 	let directory = new.parent().unwrap_or(RepoPath::ROOT);
 	let has_directory = directory.is_root()
-		|| entry_type(workspace, root, &directory)?
-			.is_some_and(|kind| kind.is_dir());
+		|| entry_kind(workspace, root, &directory)? == Some(EntryKind::Directory);
 	let tracked = workspace
 		.repository
 		.working_tree_snapshot()
@@ -154,19 +154,25 @@ fn not_moved(
 	})
 }
 
-/// Whether a directory entry can hold a document: a file or a link.
-fn is_file(kind: Option<FileType>) -> bool {
-	kind.is_some_and(|kind| kind.is_file() || kind.is_symlink())
+/// What a directory entry is to git.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+	/// A file or a symbolic link, either of which can be a document.
+	File,
+	/// A directory, or a junction that git follows on Windows.
+	Directory,
+	/// Anything else, such as a socket.
+	Other,
 }
 
-/// The type of the entry at `path`, or `None` when there is none with that
+/// The kind of the entry at `path`, or `None` when there is none with that
 /// exact spelling.
-fn entry_type(
+fn entry_kind(
 	workspace: &Workspace,
 	root: &Path,
 	path: &RepoPath,
-) -> Result<Option<FileType>, Failure> {
-	match find_exactly(root, path) {
+) -> Result<Option<EntryKind>, Failure> {
+	match find_exactly(&workspace.repository, root, path) {
 		Ok(kind) => Ok(kind),
 		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
 		Err(error) => Err(Failure::new(
@@ -178,8 +184,13 @@ fn entry_type(
 
 /// Finds an entry with the exact directory-entry spelling, including every
 /// parent, to distinguish case-only git renames.
-fn find_exactly(root: &Path, path: &RepoPath) -> io::Result<Option<FileType>> {
+fn find_exactly(
+	repository: &GitRepository,
+	root: &Path,
+	path: &RepoPath,
+) -> io::Result<Option<EntryKind>> {
 	let mut directory = root.to_path_buf();
+	let mut entry_path = RepoPath::ROOT;
 	let mut components = path.components().peekable();
 	while let Some(component) = components.next() {
 		let mut kind = None;
@@ -193,10 +204,29 @@ fn find_exactly(root: &Path, path: &RepoPath) -> io::Result<Option<FileType>> {
 		let Some(kind) = kind else {
 			return Ok(None);
 		};
+
+		entry_path = entry_path.join(component).map_err(io::Error::other)?;
+		let kind = if kind.is_dir() {
+			EntryKind::Directory
+		} else if kind.is_symlink() {
+			let followed = repository
+				.holds_directory(&entry_path)
+				.map_err(io::Error::other)?;
+			if followed {
+				EntryKind::Directory
+			} else {
+				EntryKind::File
+			}
+		} else if kind.is_file() {
+			EntryKind::File
+		} else {
+			EntryKind::Other
+		};
+
 		if components.peek().is_none() {
 			return Ok(Some(kind));
 		}
-		if !kind.is_dir() {
+		if kind != EntryKind::Directory {
 			return Ok(None);
 		}
 		directory.push(component);

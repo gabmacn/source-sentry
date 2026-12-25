@@ -630,3 +630,103 @@ fn reading_a_snapshot_writes_nothing() {
 		"the .git directory changed"
 	);
 }
+
+/// Moves `directory` out of the repository and returns its new place.
+fn move_outside(repo: &TestRepo, directory: &str) -> std::path::PathBuf {
+	let outside = repo.path().with_file_name("outside");
+	std::fs::create_dir_all(&outside).unwrap();
+	let moved = outside.join(directory);
+	std::fs::rename(repo.path().join(directory), &moved).unwrap();
+	moved
+}
+
+/// Git for Windows takes a junction for the directory it leads to, whatever
+/// `core.symlinks` says, so the tracked files below it are still there.
+#[cfg(windows)]
+#[test]
+fn files_below_a_junction_are_read_as_git_reads_them() {
+	for symlinks in ["false", "true"] {
+		let repo = TestRepo::init();
+		repo.git(&["config", "core.symlinks", symlinks]);
+		repo.write("src/deep/a.rs", "a\n");
+		repo.write("src/gone.rs", "gone\n");
+		repo.write("kept.txt", "kept\n");
+		repo.commit_all("add files");
+		let moved = move_outside(&repo, "src");
+		crate::support::junction(&repo.path().join("src"), &moved);
+		assert_eq!(repo.git(&["status", "--short"]), "");
+		std::fs::write(moved.join("deep/a.rs"), "edited\n").unwrap();
+		std::fs::remove_file(moved.join("gone.rs")).unwrap();
+		assert_eq!(
+			repo.git(&["status", "--short"]),
+			"M src/deep/a.rs\n D src/gone.rs"
+		);
+
+		let repository = repo.open();
+		let snapshot = repository.working_tree_snapshot().unwrap();
+		assert_eq!(
+			names(&snapshot.paths().unwrap()),
+			["kept.txt", "src/deep/a.rs"]
+		);
+		let source = path("src/deep/a.rs");
+		assert_eq!(snapshot.read(&source).unwrap(), b"edited\n");
+		assert_eq!(
+			snapshot
+				.canonical_oids(std::slice::from_ref(&source))
+				.unwrap(),
+			[Canonical::Oid(repo.hash(b"edited\n"))]
+		);
+		assert_eq!(
+			repository.read_working_file(&source).unwrap().as_deref(),
+			Some(b"edited\n".as_slice())
+		);
+		assert!(repository.holds_directory(&path("src")).unwrap());
+	}
+}
+
+/// A junction in place of a tracked file is a directory to git, so the file
+/// is deleted rather than replaced by a link.
+#[cfg(windows)]
+#[test]
+fn a_junction_in_place_of_a_file_leaves_the_file_absent() {
+	let repo = TestRepo::init();
+	repo.write("file.txt", "file\n");
+	repo.write("other/a.txt", "a\n");
+	repo.commit_all("add files");
+	std::fs::remove_file(repo.path().join("file.txt")).unwrap();
+	crate::support::junction(
+		&repo.path().join("file.txt"),
+		&repo.path().join("other"),
+	);
+	assert!(repo.git(&["status", "--short"]).starts_with("D file.txt"));
+
+	let repository = repo.open();
+	let snapshot = repository.working_tree_snapshot().unwrap();
+	assert_eq!(names(&snapshot.paths().unwrap()), ["other/a.txt"]);
+}
+
+/// Git never follows a symbolic link, on any system, so a tracked file below
+/// one is deleted.
+#[test]
+fn files_below_a_symbolic_link_are_absent() {
+	let repo = TestRepo::init();
+	repo.write("src/a.rs", "a\n");
+	repo.write("kept.txt", "kept\n");
+	repo.commit_all("add files");
+	let moved = move_outside(&repo, "src");
+	let link = repo.path().join("src");
+	#[cfg(unix)]
+	let made = std::os::unix::fs::symlink(moved, link);
+	#[cfg(windows)]
+	let made = std::os::windows::fs::symlink_dir(moved, link);
+	if made.is_err() {
+		eprintln!("skipped: this account cannot create a symbolic link");
+		return;
+	}
+	assert!(repo.git(&["status", "--short"]).starts_with("D src/a.rs"));
+
+	let repository = repo.open();
+	let snapshot = repository.working_tree_snapshot().unwrap();
+	assert_eq!(names(&snapshot.paths().unwrap()), ["kept.txt"]);
+	assert!(!repository.holds_directory(&path("src")).unwrap());
+}

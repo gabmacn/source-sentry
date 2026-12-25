@@ -1,6 +1,7 @@
 //! What the working tree holds at a path, without following symbolic links.
 
 use std::{
+	cell::RefCell,
 	collections::HashMap,
 	fs, io,
 	path::{Path, PathBuf},
@@ -8,7 +9,10 @@ use std::{
 
 use source_sentry_core::ports::{BackendError, RepoPath};
 
-use crate::error;
+use crate::{
+	command::{Git, exit_failure},
+	error,
+};
 
 /// What the working tree holds at a repository path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,18 +26,34 @@ pub(crate) enum Presence {
 	Absent,
 }
 
+/// Git's answers to whether it follows a link to a directory. Each one costs
+/// a `git` command, so a snapshot keeps them for all its probes.
+#[derive(Debug, Default)]
+pub(crate) struct FollowedLinks(RefCell<HashMap<RepoPath, bool>>);
+
 /// Inspects working-tree paths, remembering which directories are real
 /// directories so that many files in one directory cost one check.
+///
+/// On Windows, a directory junction counts as a real directory when git
+/// follows it, as Git for Windows does.
 pub(crate) struct Probe<'a> {
+	git: &'a Git,
 	work_dir: &'a Path,
+	links: &'a FollowedLinks,
 	directories: HashMap<RepoPath, bool>,
 }
 
 impl<'a> Probe<'a> {
-	/// Inspects paths below `work_dir`.
-	pub(crate) fn new(work_dir: &'a Path) -> Self {
+	/// Inspects paths below `work_dir`, the working tree `git` is bound to.
+	pub(crate) fn new(
+		git: &'a Git,
+		work_dir: &'a Path,
+		links: &'a FollowedLinks,
+	) -> Self {
 		Self {
+			git,
 			work_dir,
+			links,
 			directories: HashMap::new(),
 		}
 	}
@@ -44,7 +64,8 @@ impl<'a> Probe<'a> {
 	///
 	/// # Errors
 	///
-	/// Fails when the file system reports something other than absence.
+	/// Fails when the file system reports something other than absence, and
+	/// when git cannot say whether it follows a link.
 	pub(crate) fn presence(
 		&mut self,
 		path: &RepoPath,
@@ -56,6 +77,11 @@ impl<'a> Probe<'a> {
 		}
 		let full = native(self.work_dir, path);
 		match fs::symlink_metadata(&full) {
+			Ok(metadata)
+				if is_directory_link(metadata.file_type()) && self.follows(path)? =>
+			{
+				Ok(Presence::Absent)
+			}
 			Ok(metadata) if metadata.file_type().is_symlink() => {
 				let target = fs::read_link(&full).map_err(|source| {
 					error::io(format!("cannot read the symbolic link {path}"), source)
@@ -74,7 +100,8 @@ impl<'a> Probe<'a> {
 	///
 	/// # Errors
 	///
-	/// Fails when the file system reports something other than absence.
+	/// Fails when the file system reports something other than absence, and
+	/// when git cannot say whether it follows a link.
 	pub(crate) fn holds_directory(
 		&mut self,
 		path: &RepoPath,
@@ -99,6 +126,9 @@ impl<'a> Probe<'a> {
 		};
 		let real = parent_ok
 			&& match fs::symlink_metadata(native(self.work_dir, directory)) {
+				Ok(metadata) if is_directory_link(metadata.file_type()) => {
+					self.follows(directory)?
+				}
 				Ok(metadata) => metadata.is_dir(),
 				Err(source) if is_absence(&source) => false,
 				Err(source) => {
@@ -108,6 +138,64 @@ impl<'a> Probe<'a> {
 		self.directories.insert(directory.clone(), real);
 		Ok(real)
 	}
+
+	/// Whether git takes the directory link at `link` for the directory it
+	/// leads to.
+	fn follows(&self, link: &RepoPath) -> Result<bool, BackendError> {
+		if let Some(&known) = self.links.0.borrow().get(link) {
+			return Ok(known);
+		}
+
+		let followed = git_follows(self.git, link)?;
+		self.links.0.borrow_mut().insert(link.clone(), followed);
+		Ok(followed)
+	}
+}
+
+/// Asks git whether it follows the directory link at `link`. The standard
+/// library reports a junction and a symbolic link alike, whereas Git for
+/// Windows follows only the junction.
+///
+/// `git check-ignore` refuses a path below a symbolic link, with the same
+/// test that `git status` uses to find such a path deleted. Its message is
+/// translated, so the refusal is recognized by git accepting the link itself.
+/// `--no-index` keeps the answer independent of what is tracked there.
+///
+/// # Errors
+///
+/// Fails when git refuses the link itself, so that another failure is never
+/// taken for an answer.
+fn git_follows(git: &Git, link: &RepoPath) -> Result<bool, BackendError> {
+	let args = ["check-ignore", "-z", "--stdin", "--no-index"];
+	let ask = |path: String| git.run(&args, Some(format!("{path}\0").as_bytes()));
+	// Git exits with 0 for an ignored path and with 1 for any other.
+	let accepted = |code: Option<i32>| matches!(code, Some(0 | 1));
+
+	if accepted(ask(format!("{link}/entry"))?.status.code()) {
+		return Ok(true);
+	}
+
+	let control = ask(link.to_string())?;
+	if accepted(control.status.code()) {
+		Ok(false)
+	} else {
+		Err(exit_failure(&args, &control))
+	}
+}
+
+/// Whether an entry is a link that Windows marks as leading to a directory:
+/// a directory junction, a mounted volume or a symbolic link.
+#[cfg(windows)]
+fn is_directory_link(kind: fs::FileType) -> bool {
+	use std::os::windows::fs::FileTypeExt as _;
+	kind.is_symlink_dir()
+}
+
+/// Whether an entry is a link that git might follow. Only Windows has such
+/// links; git never follows a symbolic link.
+#[cfg(not(windows))]
+fn is_directory_link(_kind: fs::FileType) -> bool {
+	false
 }
 
 /// The native path of a repository path below `work_dir`.

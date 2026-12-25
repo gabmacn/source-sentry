@@ -156,6 +156,9 @@ with `git add`, even before it is committed.
   file is in a merge conflict, resolve it and stage the resolution first.
 - A **symbolic link** is compared as git stores it and is never followed.
   Declare the file it points to as a source of its own.
+- A **directory junction** on Windows is an ordinary directory to git, so the
+  tracked files below it are read like any others. Source Sentry never writes
+  through one: a change to a lockfile or document below it is refused.
 
 ## Clocks and deadlines
 

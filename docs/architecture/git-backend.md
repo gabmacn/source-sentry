@@ -23,7 +23,7 @@ Two invariants govern every module in `crates/git/`:
 | `crates/git/src/error.rs` | `Failure` error wrapper and mapping of `git2` missing-object errors to `BackendErrorKind::MissingObject`. |
 | `crates/git/src/advice.rs` | `AssumeUnchangedPlaceholder`, the `BackendError` source whose message advises a git command. It names the command as a core `Suggestion`, which the caller's `RenderContext` spells. |
 | `crates/git/src/index.rs` | Index reading via `git ls-files -z --stage -t`, handling sparse/split indexes, skip-worktree entries, gitlinks, symlinks, and unmerged conflict stages. |
-| `crates/git/src/presence.rs` | Non-symlink-following filesystem probing (`Probe`, `Presence`), ancestor directory caching, and cross-platform symlink target encoding. |
+| `crates/git/src/presence.rs` | Non-symlink-following filesystem probing (`Probe`, `Presence`), git's answers about Windows junctions (`FollowedLinks`), ancestor directory caching, and cross-platform symlink target encoding. |
 | `crates/git/src/snapshot.rs` | `WorkingTreeSnapshot` and `CommitSnapshot` implementations of `Snapshot`, including canonical byte reads and symlink placeholder handling under `core.symlinks=false`, and their construction (`GitRepository::working_tree_snapshot`, `GitRepository::commit_snapshot`). It builds on `repository.rs`, which does not name the snapshot types. |
 | `crates/git/src/canonical.rs` | `Canonicalizer` batching working-tree canonical blob ID computation across attributes, Git LFS, EOL checks, `git hash-object`, and `git diff`. |
 | `crates/git/src/attributes/mod.rs` | Batched `git check-attr -z --stdin` queries for `filter`, `working-tree-encoding`, `text`, `crlf`, and `ident`. |
@@ -83,6 +83,7 @@ Key membership and safety rules for `WorkingTreeSnapshot`:
 - **Unmerged conflict entries.** When a path has multiple index stages, `IndexRecord` keeps the first stage's mode and OID, stores stage 2 ("ours") in `consulted`, and classifies the working-tree entry by what is actually on disk.
 - **Submodules.** Gitlinks (`0o160000`) appear in `paths()` while their directory exists on disk (`Probe::holds_directory`) and always appear in `CommitSnapshot`. Their canonical status is `Refusal::Submodule`.
 - **Symlinks are never followed.** `Probe` uses `fs::symlink_metadata` and caches verified non-symlink ancestor directories. Symlinks are hashed by their target bytes via `blob_oid`, normalizing `\` to `/` on Windows.
+- **Junctions are directories where git says so.** The standard library reports a Windows directory junction as a symbolic link, but Git for Windows follows it. For a link to a directory, `git_follows` asks `git check-ignore --no-index` about a path below it, which git refuses only below a symbolic link. `FollowedLinks` keeps the answers for one snapshot. `GitRepository::holds_directory` gives `rename` the same view. Writes do not use `Probe`: they refuse every link, junctions included.
 - **Path encoding strictness.** Non-UTF-8 or non-canonical paths in an evaluated snapshot fail with `BackendErrorKind::Git` (exit 4). By contrast, `History::blobs_in` and `History::trees_in` silently skip non-UTF-8 paths in historical commits because past commits cannot be rewritten and could never have contained valid Source Sentry lockfiles.
 
 ## Canonicalization pipeline

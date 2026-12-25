@@ -662,3 +662,40 @@ fn rename_previews_frozen_membership_for_sealed_records() {
 	assert_eq!(report["diagnostics"], serde_json::json!([]));
 	assert_eq!(document(&report, "record.md")["record"]["state"], "intact");
 }
+
+/// A junction is a directory to Git for Windows, so a document moved below
+/// one is found there, and the junction itself is no document.
+#[cfg(windows)]
+#[test]
+fn rename_finds_a_document_below_a_junction() {
+	let repo = TestRepo::init();
+	repo
+		.run(&["track", "docs/guide.md", "--lockfile", ".", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	let outside = repo.outer().join("moved-docs");
+	fs::rename(repo.path().join("docs"), &outside).unwrap();
+	let made = std::process::Command::new("cmd")
+		.args(["/c", "mklink", "/J"])
+		.args([&repo.path().join("docs"), &outside])
+		.output()
+		.unwrap();
+	assert!(made.status.success());
+	fs::rename(outside.join("guide.md"), outside.join("renamed.md")).unwrap();
+	repo.git(&["add", "--all"]);
+
+	let refused = repo.run(&["rename", "docs/guide.md", "docs", "--yes"]);
+	refused.expect_code(2);
+	assert!(
+		refused.stderr.contains("`docs` is a directory"),
+		"{}",
+		refused.stderr
+	);
+	repo
+		.run(&["rename", "docs/guide.md", "docs/renamed.md", "--yes"])
+		.expect_code(0);
+	assert!(
+		lock(&repo, "source-sentry.lock")["documents"]["docs/renamed.md"]
+			.is_object()
+	);
+}

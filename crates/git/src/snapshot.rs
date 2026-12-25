@@ -18,7 +18,7 @@ use crate::{
 	index::{
 		IndexRecord, MODE_GITLINK, MODE_SYMLINK, is_regular, read_index, repo_path,
 	},
-	presence::{Presence, Probe, native},
+	presence::{FollowedLinks, Presence, Probe, native},
 	repository::GitRepository,
 };
 
@@ -36,7 +36,8 @@ use crate::{
 ///   [`Refusal::Submodule`]; it has no content, so [`Snapshot::read`]
 ///   fails for it.
 /// - Content and canonical oids are read from the working tree when asked
-///   for. A symbolic link is never followed: its content is its target.
+///   for. A symbolic link is never followed: its content is its target. A
+///   directory junction on Windows is a directory, as it is to git.
 /// - A path in a merge conflict is classified by what the working tree
 ///   holds, whatever the kinds of its stages, and hashed as `git add` would
 ///   store it: a regular file is hashed as a regular file, even when a
@@ -48,6 +49,7 @@ pub struct WorkingTreeSnapshot<'repo> {
 	repository: &'repo GitRepository,
 	revision: Revision,
 	index: BTreeMap<RepoPath, IndexRecord>,
+	links: FollowedLinks,
 }
 
 impl<'repo> WorkingTreeSnapshot<'repo> {
@@ -61,7 +63,18 @@ impl<'repo> WorkingTreeSnapshot<'repo> {
 			repository,
 			revision: Revision::WorkingTree { head },
 			index,
+			links: FollowedLinks::default(),
 		}
+	}
+
+	/// A probe of the working tree, which shares git's answers about links
+	/// with the other probes of this snapshot.
+	fn probe(&self) -> Result<Probe<'_>, BackendError> {
+		Ok(Probe::new(
+			self.repository.git(),
+			self.repository.require_work_dir()?,
+			&self.links,
+		))
 	}
 
 	/// The index record of a member path, submodules included.
@@ -76,8 +89,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 	}
 
 	fn paths(&self) -> Result<Vec<RepoPath>, BackendError> {
-		let work_dir = self.repository.require_work_dir()?;
-		let mut probe = Probe::new(work_dir);
+		let mut probe = self.probe()?;
 		let mut paths = Vec::with_capacity(self.index.len());
 		for record in self.index.values() {
 			let present = if record.skip_worktree {
@@ -104,10 +116,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 		let Some(record) = candidate.filter(|record| record.is_gitlink()) else {
 			return Ok(None);
 		};
-		if record.unmerged
-			&& !Probe::new(self.repository.require_work_dir()?)
-				.holds_directory(&record.path)?
-		{
+		if record.unmerged && !self.probe()?.holds_directory(&record.path)? {
 			return Ok(None);
 		}
 		Ok(Some(record.path.clone()))
@@ -122,7 +131,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 			return self.repository.required_blob(&record.oid, path);
 		}
 		let work_dir = self.repository.require_work_dir()?;
-		read_working_file(work_dir, path)?.ok_or_else(|| {
+		read_working_file(&mut self.probe()?, work_dir, path)?.ok_or_else(|| {
 			if record.is_gitlink() {
 				submodule(path)
 			} else {
@@ -162,7 +171,7 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 		paths: &[RepoPath],
 	) -> Result<Vec<Canonical>, BackendError> {
 		let work_dir = self.repository.require_work_dir()?;
-		let mut probe = Probe::new(work_dir);
+		let mut probe = self.probe()?;
 		let mut known = Vec::with_capacity(paths.len());
 		let mut regular = Vec::new();
 		let mut edited = HashSet::new();
@@ -399,10 +408,11 @@ fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
 
 /// Reads a working-tree path as stored on disk, without following links.
 fn read_working_file(
+	probe: &mut Probe<'_>,
 	work_dir: &Path,
 	path: &RepoPath,
 ) -> Result<Option<Vec<u8>>, BackendError> {
-	match Probe::new(work_dir).presence(path)? {
+	match probe.presence(path)? {
 		Presence::File => fs::read(native(work_dir, path))
 			.map(Some)
 			.map_err(|source| error::io(format!("cannot read {path}"), source)),
@@ -422,7 +432,23 @@ impl GitRepository {
 		&self,
 		path: &RepoPath,
 	) -> Result<Option<Vec<u8>>, BackendError> {
-		read_working_file(self.require_work_dir()?, path)
+		let work_dir = self.require_work_dir()?;
+		let links = FollowedLinks::default();
+		let mut probe = Probe::new(self.git(), work_dir, &links);
+		read_working_file(&mut probe, work_dir, path)
+	}
+
+	/// Whether the working tree holds a directory at `path`, as git sees it.
+	/// A path that is, or lies below, a symbolic link holds none, whereas a
+	/// directory junction that git follows on Windows does.
+	///
+	/// # Errors
+	///
+	/// Fails if there is no working tree or the path cannot be inspected.
+	pub fn holds_directory(&self, path: &RepoPath) -> Result<bool, BackendError> {
+		let links = FollowedLinks::default();
+		Probe::new(self.git(), self.require_work_dir()?, &links)
+			.holds_directory(path)
 	}
 
 	/// A snapshot of the working tree on top of `HEAD`.

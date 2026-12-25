@@ -1371,6 +1371,7 @@ anything is written: a new file that git ignores, or a path outside a sparse
 checkout, behind a symbolic link or inside a submodule, and any new file
 while git commits with a temporary index (see
 [The repository](#the-repository)).
+On Windows, a change to a file below a directory junction is refused as well.
 
 A dry run includes any ignored new paths, sparse-checkout exclusions and
 temporary-index restrictions it finds at preview time. These notes leave

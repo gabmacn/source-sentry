@@ -254,6 +254,21 @@ fn file_url(path: &Path) -> String {
 	}
 }
 
+/// Makes `link` a directory junction to `target`, which needs no privilege.
+#[cfg(windows)]
+pub fn junction(link: &Path, target: &Path) {
+	let output = Command::new("cmd")
+		.args(["/c", "mklink", "/J"])
+		.args([link, target])
+		.output()
+		.expect("run mklink");
+	assert!(
+		output.status.success(),
+		"mklink failed: {}",
+		String::from_utf8_lossy(&output.stderr)
+	);
+}
+
 /// A repository path.
 pub fn path(text: &str) -> RepoPath {
 	RepoPath::new(text).expect("valid path")
