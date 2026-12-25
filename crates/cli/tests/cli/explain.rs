@@ -360,6 +360,15 @@ fn explain_shows_a_series_cadence_without_a_due_date() {
 	assert_no_deadline_error(&repo, "notes");
 }
 
+/// The value of the row called `name` in the output of `explain`.
+fn row<'a>(text: &'a str, name: &str) -> &'a str {
+	text
+		.lines()
+		.find_map(|line| line.trim_start().strip_prefix(name))
+		.unwrap_or_else(|| panic!("no {name} row in:\n{text}"))
+		.trim()
+}
+
 /// A series has a fact only when something is wrong, so a series that passes
 /// has none: `explain` says so, and does not call it unjudged.
 #[test]
@@ -383,17 +392,79 @@ series:
 
 	let run = repo.run(&["explain", "logs", "--at", AT]);
 	run.expect_code(0);
-	let row = |name: &str| {
-		run
-			.stdout
-			.lines()
-			.find_map(|line| line.trim_start().strip_prefix(name))
-			.unwrap_or_else(|| panic!("no {name} row in:\n{}", run.stdout))
-			.trim()
-	};
-	assert_eq!(row("Outcome"), "pass");
-	assert_eq!(row("Facts"), "none");
+	assert_eq!(row(&run.stdout, "Outcome"), "pass");
+	assert_eq!(row(&run.stdout, "Facts"), "none");
 	assert!(!run.stdout.contains("not judged"), "{}", run.stdout);
+}
+
+/// Whether a series is due is unknown when an error keeps its cadence from
+/// being computed: `explain` does not claim that it has no facts.
+#[test]
+fn explain_does_not_judge_the_facts_of_a_series_without_windows() {
+	for (grace, rule, code, exit) in [
+		(4_000_000, "FREQ=MONTHLY", "date-out-of-range", 4),
+		(0, "FREQ=YEARLY;INTERVAL=500", "invalid-schedule", 3),
+	] {
+		let repo = TestRepo::init();
+		repo.write(
+			".source-sentry/source-sentry.yaml",
+			&format!(
+				r"version: 1
+series:
+  logs:
+    pattern: 'logs-(?P<version>\d+)\.md'
+    version-kind: integer
+    lifecycle: records-only
+    schedule:
+      grace: {grace}
+      cadence:
+        dtstart: 2026-01-02
+        rrule: {rule}
+"
+			),
+		);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let run = repo.run(&["explain", "logs", "--at", AT]);
+		run.expect_code(exit);
+		assert!(run.stdout.contains(code), "{}", run.stdout);
+		assert_eq!(row(&run.stdout, "Facts"), "not judged", "{code}");
+	}
+}
+
+/// A completion that cannot be dated credits no window, and a further credit
+/// never makes a series due, overdue or missed that was none of them. A
+/// series without facts therefore has none whatever the date is.
+#[test]
+fn explain_gives_no_facts_to_a_series_whose_undated_entry_is_not_needed() {
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		r"version: 1
+series:
+  releases:
+    pattern: 'records/v(?P<version>\d+)\.md'
+    version-kind: integer
+    lifecycle: records-only
+    schedule:
+      cadence:
+        dtstart: 2026-11-01
+        rrule: FREQ=MONTHLY
+",
+	);
+	let member = "records/v1.md";
+	repo.write(member, "# First release\n");
+	repo.run(&["track", member, "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo.run(&["seal", member, "--yes"]).expect_code(0);
+	repo.commit_at("2026-10-04T10:00:00Z");
+
+	// More than 24 hours before the commit that seals the entry.
+	let at = "2026-10-02T10:00:00Z";
+	let run = repo.run(&["explain", "releases", "--at", at]);
+	run.expect_code(4);
+	assert!(run.stdout.contains("future-dated"), "{}", run.stdout);
+	assert_eq!(row(&run.stdout, "Facts"), "none");
 }
 
 /// A context the project does not declare stops every subject in it being

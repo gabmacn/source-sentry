@@ -12,8 +12,8 @@ use source_sentry_core::evaluate::schedule::{
 };
 use source_sentry_core::evaluate::settings::SettingOrigin;
 use source_sentry_core::evaluate::{
-	DocumentState, Evaluation, RuleOrigin, SourceReport, SourceState, Subject,
-	SubjectKind, Timing,
+	DocumentState, Evaluation, RuleOrigin, SeriesSubject, SourceReport,
+	SourceState, Subject, SubjectKind, Timing,
 };
 use source_sentry_core::model::{
 	ClassName, CommitId, DocumentId, Fact, ObjectId, RepoPath, Rule,
@@ -151,7 +151,9 @@ pub(crate) fn inheritance_hint(
 /// `due` and `overdue` name the deadline of a change, and `reread-due` and
 /// `reread-overdue` that of a reread: `reread-due (reread by 2026-12-01)`.
 ///
-/// A series is never `fresh`, so one with nothing to report reads `none`.
+/// A series is never `fresh`, so one with nothing to report reads `none`. A
+/// series whose cadence could not be computed reads `not judged`: whether it
+/// is due, overdue or has missed windows is unknown.
 pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 	let has = |fact: Fact| subject.facts.contains(&fact);
 	let change = change_deadline(subject);
@@ -187,17 +189,30 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 		};
 		phrases.push(phrase);
 	}
-	if subject.facts.is_empty() && subject.series().is_some() {
+	if subject.facts.is_empty()
+		&& subject
+			.series()
+			.is_some_and(|series| !lacks_cadence_status(series))
+	{
 		"none".to_owned()
 	} else if subject.facts.is_empty() {
-		// A document with no fact at all: a source or a record could not be
-		// checked, and an error says why.
+		// A document whose source or record could not be checked, or a series
+		// whose cadence could not be computed. An error says why.
 		"not judged".to_owned()
 	} else if phrases.is_empty() {
 		"fresh".to_owned()
 	} else {
 		phrases.join(", ")
 	}
+}
+
+/// Whether `series` has a cadence whose windows could not be computed,
+/// because of an error that a diagnostic reports.
+pub(crate) fn lacks_cadence_status(series: &SeriesSubject) -> bool {
+	series
+		.cadence
+		.as_ref()
+		.is_some_and(|cadence| cadence.status.is_none())
 }
 
 /// The phrase for `fact`, `overdue` or `reread-overdue`, whose deadline is
