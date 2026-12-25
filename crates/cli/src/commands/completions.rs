@@ -291,7 +291,7 @@ done"#
 			.map(str::trim)
 			.filter(|line| line.starts_with("complete "))
 			.collect::<Vec<_>>();
-		assert!(!registrations.is_empty());
+		assert_ne!(registrations, [""; 0]);
 		for registration in registrations {
 			assert!(registration.contains(" -o default "), "{registration}");
 		}

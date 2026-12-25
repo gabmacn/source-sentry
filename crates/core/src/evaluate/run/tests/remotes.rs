@@ -374,7 +374,7 @@ fn an_owner_lockfile_without_a_project_marker_starts_no_remote_clock() {
 			&video(&json!({"sources": [{"path": ":/src/a.rs"}]})),
 		),
 	]);
-	let marked = repo.commit(1, &[(marker, Some("version: 1\n"))]);
+	let declared = repo.commit(1, &[(marker, Some("version: 1\n"))]);
 	repo.commit(
 		2,
 		&[
@@ -385,7 +385,7 @@ fn an_owner_lockfile_without_a_project_marker_starts_no_remote_clock() {
 	);
 
 	let evaluation = repo.evaluate(day(3), None);
-	assert_eq!(declaration_clock(&evaluation), (marked, day(1)));
+	assert_eq!(declaration_clock(&evaluation), (declared, day(1)));
 }
 
 /// A reviewed remote document's new source and new pattern match keep the

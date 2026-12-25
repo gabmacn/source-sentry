@@ -373,8 +373,11 @@ struct Reader<'h, H> {
 	/// The project roots at and below each directory, as last searched, with
 	/// the ID of the directory's tree at that time. The same tree at another
 	/// commit holds the same project roots.
-	searched: RefCell<HashMap<RepoPath, (ObjectId, Rc<[RepoPath]>)>>,
+	searched: RefCell<HashMap<RepoPath, FoundRoots>>,
 }
+
+/// A directory's tree and the project roots found at and below it.
+type FoundRoots = (ObjectId, Rc<[RepoPath]>);
 
 /// The project markers of one commit, for the directories asked about.
 #[derive(Default)]
