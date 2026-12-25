@@ -11,7 +11,7 @@ use super::super::model::{
 	RereadClock, SourceReport, StartedClock, Subject, SubjectKind, Timing,
 	earliest,
 };
-use super::super::scopes::schedule_diagnostic;
+use super::super::scopes::{deadline_errors, schedule_diagnostic};
 use super::{Body, CADENCE_FIELD, DeclaredClock, DocumentPlan, REREAD_FIELD};
 use crate::claims::{Claim, Diagnostic, DiagnosticKind};
 use crate::evaluate::schedule::{
@@ -46,6 +46,8 @@ impl Finisher<'_> {
 			reread,
 			body,
 		} = plan;
+		// The diagnostics pushed from here on concern this claim.
+		let reported = self.diagnostics.len();
 		let (state, facts, deadline) = match body {
 			Body::Record(check) => {
 				let facts = match check.state {
@@ -127,6 +129,7 @@ impl Finisher<'_> {
 			settings,
 			facts,
 			deadline,
+			deadline_errors: deadline_errors(self.diagnostics.iter().skip(reported)),
 			scoped_rules: scoped,
 			judgement: None,
 		}

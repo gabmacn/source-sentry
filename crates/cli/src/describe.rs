@@ -810,6 +810,7 @@ mod tests {
 				Fact::TimingUnknown,
 			]),
 			deadline,
+			deadline_errors: BTreeSet::new(),
 			scoped_rules: Vec::new(),
 			judgement: None,
 		}

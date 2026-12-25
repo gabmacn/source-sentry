@@ -12,7 +12,10 @@ use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 
-use crate::claims::{Dependency, Diagnostic, Mode, SeriesMember, Unclaimed};
+use crate::claims::{
+	Dependency, Diagnostic, DiagnosticKind, Location, Mode, SeriesMember,
+	Unclaimed,
+};
 use crate::config::{Origin, Resolved, Scope, Series};
 use crate::evaluate::cadence::CadenceStatus;
 use crate::evaluate::clock::ClockStart;
@@ -231,8 +234,13 @@ pub struct Subject {
 	/// clocks, its reread deadline included, whose kind says which it is; for
 	/// a series, the end of its first uncredited window that is not missed.
 	/// It lies in the past when the subject is overdue. `None` when no clock
-	/// runs.
+	/// runs, or when no deadline could be computed.
 	pub deadline: Option<Deadline>,
+	/// The kind and location of each error met while computing this subject's
+	/// deadlines or cadence windows. [`Evaluation::diagnostics`] reports such
+	/// an error once for every subject it affects, at the setting that caused
+	/// it, so the diagnostic itself may name no subject.
+	pub deadline_errors: BTreeSet<(DiagnosticKind, Location)>,
 	/// The rules that configs add to the applied context for this subject's
 	/// scope, in resolution order. [`RuleRef::Scoped`] indexes this list.
 	pub scoped_rules: Vec<Resolved<Rule>>,

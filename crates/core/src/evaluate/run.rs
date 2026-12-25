@@ -407,6 +407,7 @@ fn unclaimed(file: &Unclaimed, scopes: &mut Scopes<'_>) -> Subject {
 		settings: EffectiveSettings::new(&defaults, None),
 		facts: BTreeSet::from([Fact::Unclaimed]),
 		deadline: None,
+		deadline_errors: BTreeSet::new(),
 		scoped_rules: rules,
 		judgement: None,
 	}

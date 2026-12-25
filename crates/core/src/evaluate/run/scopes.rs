@@ -422,6 +422,23 @@ fn scoped(
 		.unwrap_or_default()
 }
 
+/// The kind and location of each error among `diagnostics` that kept a
+/// deadline or a cadence window from being computed.
+pub(super) fn deadline_errors<'d>(
+	diagnostics: impl IntoIterator<Item = &'d Diagnostic>,
+) -> BTreeSet<(DiagnosticKind, Location)> {
+	diagnostics
+		.into_iter()
+		.filter(|diagnostic| {
+			matches!(
+				diagnostic.kind,
+				DiagnosticKind::InvalidSchedule | DiagnosticKind::DateOutOfRange
+			)
+		})
+		.map(|diagnostic| (diagnostic.kind, diagnostic.location.clone()))
+		.collect()
+}
+
 /// The diagnostic for a schedule error, at the origin of the cadence that
 /// caused it. A config's cadence is written under `cadence_field`, such as
 /// `schedule.cadence`. A declaration's claim supplies its written line.

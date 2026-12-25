@@ -374,9 +374,10 @@ fn source(
 /// The diagnostics about `subject`, which `check` lists among all the
 /// others: those about its document, such as a clock that could not be
 /// dated, those about a file that its declaration names as a source, such
-/// as one that cannot be hashed, series completion clock errors, and the
-/// errors of its project that stop it being judged. They keep the order
-/// `check` gives them.
+/// as one that cannot be hashed, those that kept its deadline from being
+/// computed, wherever its schedule is written, series completion clock
+/// errors, and the errors of its project that stop it being judged. They
+/// keep the order `check` gives them.
 fn own_diagnostics<'a>(
 	evaluation: &'a Evaluation,
 	subject: &Subject,
@@ -394,6 +395,9 @@ fn own_diagnostics<'a>(
 					|| names_declaration_or_source(diagnostic, document)
 			}) || series
 				.is_some_and(|series| names_completion_clock(diagnostic, series))
+				|| subject
+					.deadline_errors
+					.contains(&(diagnostic.kind, diagnostic.location.clone()))
 				|| (no_context && stops_judgement(diagnostic))
 		})
 		.collect()
@@ -560,11 +564,7 @@ fn explain(
 		),
 	));
 	rows.push(("Facts", describe::facts(subject, evaluation.at)));
-	rows.push((
-		"Deadline",
-		describe::subject_deadline(subject)
-			.unwrap_or_else(|| "none: no clock runs".to_owned()),
-	));
+	rows.push(("Deadline", next_deadline(subject)));
 	table(&mut text, &rows);
 	let hints = describe::inheritance_hint(workspace, subject)
 		.into_iter()
@@ -628,6 +628,45 @@ fn explain(
 	}
 	judgement(workspace, &mut text, evaluation, subject);
 	text
+}
+
+/// The next deadline of `subject`, or why it has none.
+fn next_deadline(subject: &Subject) -> String {
+	describe::subject_deadline(subject).unwrap_or_else(|| {
+		if lacks_deadline(subject) {
+			"none: it could not be computed; see Diagnostics".to_owned()
+		} else {
+			"none: no clock runs".to_owned()
+		}
+	})
+}
+
+/// Whether a clock or a cadence of `subject` should give a deadline but does
+/// not, because of an error that a diagnostic reports.
+fn lacks_deadline(subject: &Subject) -> bool {
+	match &subject.kind {
+		SubjectKind::Document(DocumentSubject {
+			state: DocumentState::Live(live),
+			..
+		}) => {
+			live
+				.unattested
+				.iter()
+				.chain(live.sources.iter().map(|source| &source.timing))
+				.any(|timing| {
+					timing.deadline().is_none()
+						&& !matches!(timing, Timing::Idle | Timing::Unknown)
+				}) || live
+				.reread
+				.as_ref()
+				.is_some_and(|reread| reread.deadline.is_none())
+		}
+		SubjectKind::Series(series) => series
+			.cadence
+			.as_ref()
+			.is_some_and(|cadence| cadence.status.is_none()),
+		SubjectKind::Document(_) | SubjectKind::Unclaimed(_) => false,
+	}
 }
 
 /// The rows that describe a document's claim and state.

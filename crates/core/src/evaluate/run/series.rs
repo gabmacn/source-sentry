@@ -14,7 +14,9 @@ use super::model::{
 	CompletionState, MemberCompletion, SeriesCadence, SeriesKey, SeriesSubject,
 	Subject, SubjectKind,
 };
-use super::scopes::{Scopes, config_location, schedule_diagnostic};
+use super::scopes::{
+	Scopes, config_location, deadline_errors, schedule_diagnostic,
+};
 use crate::claims::{
 	Diagnostic, DiagnosticKind, Inventory, Location, MemberState, SeriesMembers,
 };
@@ -367,6 +369,8 @@ pub(super) fn finish(
 		head,
 		..
 	} = plan;
+	// The diagnostics pushed from here on concern this series.
+	let reported = diagnostics.len();
 	let mut facts = BTreeSet::new();
 	let mut deadline = None;
 	let cadence = match cadence {
@@ -427,6 +431,7 @@ pub(super) fn finish(
 		settings,
 		facts,
 		deadline,
+		deadline_errors: deadline_errors(diagnostics.iter().skip(reported)),
 		scoped_rules: rules,
 		judgement: None,
 	}

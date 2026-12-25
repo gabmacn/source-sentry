@@ -235,6 +235,122 @@ series:
 	assert_eq!(quiet.stderr.lines().count(), 1, "{}", quiet.stderr);
 }
 
+/// Asserts that `explain` of `subject` shows the error `code` that kept its
+/// deadline from being computed, and exits as `check` does.
+fn assert_deadline_error(
+	repo: &TestRepo,
+	subject: &str,
+	code: &str,
+	exit: i32,
+) {
+	repo.run(&["check", "--at", AT]).expect_code(exit);
+
+	let run = repo.run(&["explain", subject, "--at", AT]);
+	run.expect_code(exit);
+	assert_eq!(run.stdout.matches(code).count(), 1, "{}", run.stdout);
+	assert!(
+		run
+			.stdout
+			.contains("none: it could not be computed; see Diagnostics"),
+		"{}",
+		run.stdout
+	);
+	assert!(!run.stdout.contains("no clock runs"), "{}", run.stdout);
+
+	let quiet = repo.run(&["--quiet", "explain", subject, "--at", AT]);
+	quiet.expect_code(exit);
+	assert_eq!(quiet.stdout, "");
+	assert!(quiet.stderr.contains(code), "{}", quiet.stderr);
+	assert_eq!(quiet.stderr.lines().count(), 1, "{}", quiet.stderr);
+}
+
+/// Asserts that `explain` of `subject` shows no error, although `check`
+/// reports one about another subject.
+fn assert_no_deadline_error(repo: &TestRepo, subject: &str) {
+	let run = repo.run(&["explain", subject, "--at", AT]);
+	run.expect_code(0);
+	assert!(!run.stdout.contains("Diagnostics"), "{}", run.stdout);
+}
+
+/// A config's cadence or reread schedule that gives no due date is reported
+/// at the config, which names no document: `explain` shows the error for
+/// each document that needs the date, and for no other.
+#[test]
+fn explain_shows_a_config_schedule_without_a_due_date() {
+	for rule in ["cadence", "reread"] {
+		let repo = TestRepo::init();
+		repo.write(
+			"docs/source-sentry.yaml",
+			&format!(
+				"schedule:\n  {rule}:\n    dtstart: 2026-01-02\n    rrule: \
+				 FREQ=YEARLY;INTERVAL=500\n"
+			),
+		);
+		repo.write("docs/guide.md", "---\nsource-sentry: {}\n---\n# Guide\n");
+		repo.write("docs/other.md", "---\nsource-sentry: {}\n---\n# Other\n");
+		repo.write(
+			"docs/own.md",
+			&format!(
+				"---\nsource-sentry:\n  schedule:\n    {rule}: null\n---\n# Own\n"
+			),
+		);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		if rule == "cadence" {
+			assert_deadline_error(&repo, "docs/guide.md", "invalid-schedule", 3);
+			assert_deadline_error(&repo, "docs/other.md", "invalid-schedule", 3);
+		} else {
+			// The review of a document never reviewed keeps its own deadline.
+			let run = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+			run.expect_code(3);
+			assert!(run.stdout.contains("invalid-schedule"), "{}", run.stdout);
+			assert!(run.stdout.contains("review at once"), "{}", run.stdout);
+		}
+		assert_no_deadline_error(&repo, "docs/own.md");
+	}
+}
+
+/// A grace period that leaves the calendar is an operational error of the
+/// document that sets it alone.
+#[test]
+fn explain_shows_a_deadline_outside_the_calendar() {
+	let repo = TestRepo::init();
+	repo.write(
+		"docs/guide.md",
+		"---\nsource-sentry:\n  schedule:\n    grace: 4294967295\n---\n# Guide\n",
+	);
+	repo.write("docs/other.md", "---\nsource-sentry: {}\n---\n# Other\n");
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	assert_deadline_error(&repo, "docs/guide.md", "date-out-of-range", 4);
+	assert_no_deadline_error(&repo, "docs/other.md");
+}
+
+/// A series' cadence without a due date is an error of that series alone.
+#[test]
+fn explain_shows_a_series_cadence_without_a_due_date() {
+	let series = |name: &str, rule: &str| {
+		format!(
+			"  {name}:\n    pattern: '{name}-(?P<version>\\d+)\\.md'\n    \
+			 version-kind: integer\n    lifecycle: records-only\n    schedule:\n      \
+			 cadence:\n        dtstart: 2026-01-02\n        rrule: {rule}\n"
+		)
+	};
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		&format!(
+			"version: 1\nseries:\n{}{}",
+			series("logs", "FREQ=YEARLY;INTERVAL=500"),
+			series("notes", "FREQ=YEARLY")
+		),
+	);
+	repo.commit_at("2026-10-01T10:00:00Z");
+
+	assert_deadline_error(&repo, "logs", "invalid-schedule", 3);
+	assert_no_deadline_error(&repo, "notes");
+}
+
 /// A context the project does not declare stops every subject in it being
 /// judged: `explain` shows that error under a document, an unclaimed file
 /// and a series, and exits 3 as `check` does.
