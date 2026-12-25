@@ -152,7 +152,7 @@ impl Failure {
 			actual: Some(_),
 		} = error
 		{
-			let add = workspace.git_command(&["add"], &[path]);
+			let add = workspace.git_add(&[path]);
 			let path = workspace.display_path(path);
 			let _ = write!(
 				message,

@@ -318,7 +318,7 @@ fn applied(
 			text,
 			"\nThe new files are marked intent-to-add. Stage them with the rest \
 			 of your change:\n  {}",
-			workspace.git_command(&["add"], &created)
+			workspace.git_add(&created)
 		);
 	}
 	text

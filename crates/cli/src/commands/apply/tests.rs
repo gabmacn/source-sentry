@@ -2,10 +2,13 @@
 
 use std::{cell::RefCell, fs, process::Command};
 
+use source_sentry_core::model::{HashAlgorithm, RepoPath};
 use source_sentry_core::ports::{
-	PlannedWrite, Precondition, RepoPath, WritePlan,
+	ObjectId, PlannedWrite, Precondition, WritePlan,
 };
+use source_sentry_git::ApplyError;
 
+use crate::exit::Failure;
 use crate::workspace::Workspace;
 
 use super::{applied, exit, files, write_confirmation};
@@ -42,6 +45,70 @@ fn only_files_new_to_the_index_are_said_to_be_marked() {
 	let done = applied(&workspace, &plan, &marked);
 	assert!(done.contains("new.lock"), "{done}");
 	assert!(!done.contains("tracked.lock"), "{done}");
+}
+
+/// A plan that creates an empty file at each of `paths`.
+fn creating(paths: &[&str]) -> WritePlan {
+	WritePlan {
+		writes: paths
+			.iter()
+			.map(|path| PlannedWrite {
+				path: RepoPath::new(path).unwrap(),
+				precondition: Precondition::Absent,
+				contents: Vec::new(),
+			})
+			.collect(),
+		deletes: Vec::new(),
+	}
+}
+
+/// The `git add` that follows an applied plan, and the one advised for a
+/// file that git does not track, stage only the files they name. A path that
+/// git could read as a pattern takes `--literal-pathspecs`; any other path
+/// keeps the plain command.
+#[test]
+fn printed_git_add_commands_name_only_their_files() {
+	let repo = Repo::new();
+	let root = crate::quote::shell_word(&repo.path("").display().to_string());
+	let workspace = Workspace::open(Some(&repo.path(""))).unwrap();
+
+	for (paths, expected) in [
+		(&["docs/v1/a.lock"][..], "add -- docs/v1/a.lock"),
+		(
+			&["docs/v[1]/a.lock"],
+			"--literal-pathspecs add -- 'docs/v[1]/a.lock'",
+		),
+		(&[":docs/a.lock"], "--literal-pathspecs add -- :docs/a.lock"),
+		(
+			&["docs/a b.lock", "docs/v[1]/a.lock"],
+			"--literal-pathspecs add -- 'docs/a b.lock' 'docs/v[1]/a.lock'",
+		),
+	] {
+		let plan = creating(paths);
+		let marked = workspace.repository.files_to_mark(&plan).unwrap();
+		let text = applied(&workspace, &plan, &marked);
+		let command = format!("git -C {root} {expected}");
+		assert!(text.ends_with(&format!("\n  {command}")), "{text}");
+	}
+
+	for (path, expected) in [
+		("docs/v1/a.lock", "add -- docs/v1/a.lock"),
+		(
+			"docs/v[1]/a.lock",
+			"--literal-pathspecs add -- 'docs/v[1]/a.lock'",
+		),
+	] {
+		let error = ApplyError::Stale {
+			path: RepoPath::new(path).unwrap(),
+			expected: None,
+			actual: Some(
+				ObjectId::new(HashAlgorithm::Sha1, &"a".repeat(40)).unwrap(),
+			),
+		};
+		let message = Failure::apply(&workspace, &error).message;
+		let command = format!("`git -C {root} {expected}`");
+		assert!(message.contains(&command), "{message}");
+	}
 }
 
 #[test]

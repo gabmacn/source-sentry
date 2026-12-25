@@ -282,6 +282,23 @@ impl Workspace {
 		)
 	}
 
+	/// The command that stages just `paths`. Git reads the paths of `add` as
+	/// patterns, so a path that it could read as one takes
+	/// `--literal-pathspecs`.
+	pub(crate) fn git_add(&self, paths: &[&RepoPath]) -> String {
+		let pattern = paths.iter().any(|path| {
+			let shown = self.display_path(path);
+			// A leading `:` begins pathspec magic, such as `:/` or `:(glob)`.
+			shown.starts_with(':') || shown.contains(['*', '?', '[', '\\'])
+		});
+
+		if pattern {
+			self.git_command(&["--literal-pathspecs", "add"], paths)
+		} else {
+			self.git_command(&["add"], paths)
+		}
+	}
+
 	/// The command that stages the normalized bytes of just `path`.
 	pub(crate) fn git_renormalize(&self, path: &RepoPath) -> String {
 		self.git_command(&["--literal-pathspecs", "add", "--renormalize"], &[path])
