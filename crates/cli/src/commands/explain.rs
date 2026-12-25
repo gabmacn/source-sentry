@@ -771,7 +771,10 @@ fn lacks_deadline(subject: &Subject) -> bool {
 				.as_ref()
 				.is_some_and(|reread| reread.deadline.is_none())
 		}
-		SubjectKind::Series(series) => series.lacks_cadence_status(),
+		SubjectKind::Series(series) => series
+			.cadence
+			.as_ref()
+			.is_some_and(|cadence| cadence.status.is_none()),
 		SubjectKind::Document(_) | SubjectKind::Unclaimed(_) => false,
 	}
 }

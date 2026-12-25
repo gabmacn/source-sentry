@@ -258,7 +258,8 @@ format for tools that read it, such as CI jobs.
 
 Other JSON variants:
 
-- An unjudged subject has `judgement: null` and `outcome: null`.
+- An unjudged subject has `judgement: null` and `outcome: null`, and
+  `summary` counts it under no outcome.
 - Unclaimed series entries add `inherit-from`, the project-relative path of the
   newest earlier entry with a live declaration that registration would
   copy. The field is omitted when there is no such predecessor, or while an

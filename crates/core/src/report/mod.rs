@@ -37,7 +37,7 @@
 //!   [`ClockReport`].
 //! - **Judgements** are `null`, with an `outcome` of `null`, for a subject
 //!   that was not judged: when no context could be selected, or when an
-//!   error stands in for a document's outcome.
+//!   error stands in for the outcome of a document or a series.
 //! - **Instants** are RFC 3339 in UTC with a `Z`, and **dates** are
 //!   `YYYY-MM-DD`. Object IDs carry their algorithm, as in lockfiles.
 //! - **Directories** are repository paths, and the repository root is `.`.

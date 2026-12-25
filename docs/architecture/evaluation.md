@@ -149,7 +149,7 @@ The `display_*` methods write instants and dates for people in the project's zon
 
 ## Series cadences and lifecycle (`cadence.rs`, `run/series.rs`)
 
-- **Lifecycle:** In a `Living` series, the newest member is `head` (must be present and unsealed, else `MissingHead` / `SealedHead`); all earlier claimed members receive `Fact::AwaitingSeal`. In a `RecordsOnly` series, all claimed unsealed members receive `Fact::AwaitingSeal`.
+- **Lifecycle:** In a `Living` series, the newest member is `head` (must be present and unsealed, else `MissingHead` / `SealedHead`; without a present head the series is unjudgeable and its cadence is not evaluated); all earlier claimed members receive `Fact::AwaitingSeal`. In a `RecordsOnly` series, all claimed unsealed members receive `Fact::AwaitingSeal`.
 - **Completion credits (`cadence::evaluate`):** Windows are $(-\infty, d_0 + \text{grace}]$ for window 0 and $(d_{k-1}, d_k + \text{grace}]$ for $k > 0$, closing when `today > last_day`. Committed completion markers (`seal` for `RecordsOnly`, `completed` for `Living`) are sorted stably by timestamp, deduplicated per entry identity (using `(RepoPath, incarnation_index)` so reused paths earn credit for each incarnation), and greedily credited to the **earliest** uncredited containing window.
 - **`overdue` vs. `missed`:** The series is `overdue` when the newest closed window is uncredited and no completion landed after its `last_day`. All earlier uncredited closed windows (and the newest closed window once a later entry completes) become `missed`.
 

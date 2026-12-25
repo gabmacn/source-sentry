@@ -12,7 +12,7 @@ use super::documents::{add_former_sites, local_lockfile_site, sites};
 use super::history::{Condition, Query, TombstoneLineage};
 use super::model::{
 	CompletionState, MemberCompletion, SeriesCadence, SeriesKey, SeriesSubject,
-	Subject, SubjectKind,
+	Subject, SubjectKind, lacks_head,
 };
 use super::scopes::{
 	DeadlineFields, Scopes, config_location, deadline_diagnostic, deadline_errors,
@@ -45,7 +45,8 @@ pub(super) struct SeriesPlan<'a> {
 
 /// A series' cadence, as planned.
 enum PlannedCadence {
-	/// The effective schedule has no cadence.
+	/// The effective schedule has no cadence, or its valid cadence is not
+	/// evaluated because the series' newest living entry is missing.
 	None,
 	/// The cadence is invalid, which was reported where it is written.
 	Invalid,
@@ -62,7 +63,9 @@ enum PlannedCadence {
 }
 
 /// Plans `members`: its settings, its head and the members awaiting a seal,
-/// and the completion clocks its cadence needs.
+/// and the completion clocks its cadence needs. A `living` series whose
+/// newest entry is missing is not judged, so its cadence is not evaluated and
+/// it gets no deadline.
 pub(super) fn plan<'a>(
 	members: &'a SeriesMembers,
 	inventory: &Inventory,
@@ -83,6 +86,9 @@ pub(super) fn plan<'a>(
 
 	let cadence = match schedule {
 		None => PlannedCadence::None,
+		Some(Some(_)) if lacks_head(series, &members.members) => {
+			PlannedCadence::None
+		}
 		Some(Some(EffectiveSchedule {
 			grace,
 			cadence: Some(recurrence),

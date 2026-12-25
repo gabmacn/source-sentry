@@ -1,5 +1,7 @@
 //! `explain`.
 
+use serde_json::json;
+
 use crate::support::{AT, TestRepo};
 
 #[test]
@@ -764,6 +766,65 @@ series:
 	repo.write("docs/source-sentry.lock", lockfile);
 	repo.commit_at("2026-10-01T10:00:00Z");
 	repo
+}
+
+/// A living series without its newest entry has nothing to judge: neither
+/// report gives it a fact, a deadline, a window or an outcome, and it does
+/// not count as passing.
+#[test]
+fn a_living_series_without_its_newest_entry_is_not_judged() {
+	let repo = plans(
+		&["docs/plan-1.md"],
+		r#"{"schema":1,"documents":{"plan-1.md":{},"plan-2.md":{}},"retired":{}}"#,
+	);
+	let config = repo.read(".source-sentry/source-sentry.yaml");
+	for schedule in [
+		"",
+		"    schedule:\n      cadence:\n        dtstart: 2026-01-01\n        \
+		 rrule: FREQ=MONTHLY\n",
+	] {
+		repo.write(
+			".source-sentry/source-sentry.yaml",
+			&format!("{config}{schedule}"),
+		);
+
+		let check = repo.run(&["check", "--at", AT]);
+		check.expect_code(3);
+		assert!(
+			check.stdout.lines().any(|line| {
+				line.starts_with("repository: plan  ") && line.ends_with("not judged")
+			}),
+			"{}",
+			check.stdout
+		);
+		assert!(check.stdout.contains(" 0 passing"), "{}", check.stdout);
+
+		let report = repo
+			.run(&["check", "--at", AT, "--format", "json"])
+			.expect_code(3)
+			.json();
+		let series = report["subjects"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|subject| subject["name"] == "plan")
+			.unwrap();
+		assert_eq!(series["facts"], json!([]), "{series:#}");
+		assert_eq!(series["missed"], json!([]), "{series:#}");
+		assert_eq!(series["judgement"], json!(null), "{series:#}");
+		assert_eq!(series["outcome"], json!(null), "{series:#}");
+
+		let explain = repo.run(&["explain", "plan", "--at", AT]);
+		explain.expect_code(3);
+		assert_eq!(row(&explain.stdout, "Facts"), "not judged");
+		assert_eq!(row(&explain.stdout, "Deadline"), "none: no clock runs");
+		assert!(
+			row(&explain.stdout, "Outcome").starts_with("not judged"),
+			"{}",
+			explain.stdout
+		);
+		assert!(!explain.stdout.contains("Windows"), "{}", explain.stdout);
+	}
 }
 
 /// Entries with the same version all have the error, whichever of them comes

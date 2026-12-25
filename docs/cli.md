@@ -221,13 +221,15 @@ that is not due yet says when it will be (`review by`). A document on a
 `reread-overdue (missed reread by 2026-12-01 CET)`, with the date of its
 reread rather than that of a change. A tracked document that is missing, or
 has a source that is missing or cannot be hashed, has no fact at all and
-reads `not judged`, beside the error that says why. So does a series whose
-cadence cannot be computed. Neither is counted as passing. A missing
-document has no deadline either, and the changes of its sources are not
-listed or dated, since there is nothing to review. The JSON report lists
-every fact, and its `deadline`, the earliest of a document's change
-deadlines and its reread deadline, says which it is with `kind`: `change`
-or `reread`.
+reads `not judged`, beside the error that says why. So does a living
+series whose newest entry is missing, and a series whose cadence cannot be
+computed. None of them is counted as passing. A missing document has no
+deadline either, and the changes of its sources are not listed or dated,
+since there is nothing to review. In the same way, a series whose newest
+entry is missing has no deadline, and its windows and completions are not
+shown until the error is resolved. The JSON report lists every fact, and
+its `deadline`, the earliest of a document's change deadlines and its reread
+deadline, says which it is with `kind`: `change` or `reread`.
 
 A change is dated by its clock, which counts from the earliest committer
 date from that commit to the one checked. A later commit dated earlier, for

@@ -125,8 +125,8 @@ pub(crate) fn inheritance_hint(
 /// UTC)`.
 ///
 /// A series is never `fresh`, so one with nothing to report reads `none`. A
-/// series whose cadence could not be computed reads `not judged`: whether it
-/// is due, overdue or has missed windows is unknown.
+/// series whose newest living entry is missing, or whose cadence could not be
+/// computed, reads `not judged`.
 pub(crate) fn facts(
 	subject: &Subject,
 	at: Timestamp,
@@ -171,13 +171,13 @@ pub(crate) fn facts(
 	if subject.facts.is_empty()
 		&& subject
 			.series()
-			.is_some_and(|series| !series.lacks_cadence_status())
+			.is_some_and(|series| !series.is_unjudgeable())
 	{
 		"none".to_owned()
 	} else if subject.facts.is_empty() {
 		// A document that is missing, or whose source or record could not be
-		// checked, or a series whose cadence could not be computed. An error
-		// says why.
+		// checked, or a series whose newest living entry is missing or whose
+		// cadence could not be computed. An error says why.
 		"not judged".to_owned()
 	} else if phrases.is_empty() {
 		"fresh".to_owned()

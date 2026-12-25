@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 
 use crate::claims::{
-	Dependency, Diagnostic, DiagnosticKind, Location, Mode, Presence,
-	SeriesMember, Unclaimed,
+	Dependency, Diagnostic, DiagnosticKind, Location, MemberState, Mode,
+	Presence, SeriesMember, Unclaimed,
 };
 use crate::config::{Origin, Resolved, Scope, Series, project_of};
 use crate::evaluate::cadence::CadenceStatus;
@@ -274,7 +274,8 @@ pub struct Subject {
 	/// applied, or when an error stands in for the outcome: a record whose
 	/// seal is broken, whose file is missing, or which cannot be hashed, or a
 	/// live document that is missing or has a source that is missing or
-	/// cannot be hashed, or a series whose cadence could not be computed.
+	/// cannot be hashed, or a series whose newest living entry is missing or
+	/// whose cadence could not be computed.
 	pub judgement: Option<Judgement>,
 }
 
@@ -651,20 +652,33 @@ pub struct SeriesSubject {
 	/// a `records-only` series or a series without members.
 	pub head: Option<RepoPath>,
 	/// The cadence's evaluation, when the effective schedule has a cadence.
+	/// `None` also when a valid cadence is not evaluated because the newest
+	/// entry of a `living` series is missing.
 	pub cadence: Option<SeriesCadence>,
 }
 
 impl SeriesSubject {
-	/// Whether the series has a cadence whose windows could not be computed,
-	/// because of an error that a diagnostic reports. Whether it is due,
-	/// overdue or has missed windows is then unknown, so it is not judged.
+	/// Whether an error that a diagnostic reports stands in for the series'
+	/// facts and judgement: the newest entry of a `living` series is missing,
+	/// or the windows of its cadence could not be computed, so that it is
+	/// unknown whether it is due, overdue or has missed windows.
 	#[must_use]
-	pub fn lacks_cadence_status(&self) -> bool {
-		self
-			.cadence
-			.as_ref()
-			.is_some_and(|cadence| cadence.status.is_none())
+	pub fn is_unjudgeable(&self) -> bool {
+		lacks_head(&self.series, &self.members)
+			|| self
+				.cadence
+				.as_ref()
+				.is_some_and(|cadence| cadence.status.is_none())
 	}
+}
+
+/// Whether `series` is `living` and the newest of its `members`, which are
+/// sorted oldest first, is missing from the snapshot or retired.
+pub(super) fn lacks_head(series: &Series, members: &[SeriesMember]) -> bool {
+	series.lifecycle == Lifecycle::Living
+		&& members
+			.last()
+			.is_some_and(|newest| newest.state != MemberState::Present)
 }
 
 /// A series' cadence, evaluated.

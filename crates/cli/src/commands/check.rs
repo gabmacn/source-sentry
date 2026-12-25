@@ -220,8 +220,9 @@ pub(super) fn evaluate_loaded<S: Snapshot>(
 ///
 /// A document's own diagnostics, such as a missing source, are shown under
 /// it, and it is listed for them even when it passes, so that a passing
-/// line never hides an error about the same document. A series whose cadence
-/// could not be computed is listed as not judged.
+/// line never hides an error about the same document. A series whose newest
+/// living entry is missing, or whose cadence could not be computed, is listed
+/// as not judged.
 pub(super) fn render(
 	workspace: &Workspace,
 	evaluation: &Evaluation,
@@ -252,9 +253,7 @@ pub(super) fn render(
 			outcome.and_then(|_| describe::reread_hint(workspace, subject));
 		if !own.is_empty()
 			|| (subject.document().is_some() && subject.facts.is_empty())
-			|| subject
-				.series()
-				.is_some_and(SeriesSubject::lacks_cadence_status)
+			|| subject.series().is_some_and(SeriesSubject::is_unjudgeable)
 			|| outcome.is_some_and(|outcome| outcome != Outcome::Pass)
 			|| reread.is_some()
 			|| (outcome.is_some()

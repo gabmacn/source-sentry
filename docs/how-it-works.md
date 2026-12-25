@@ -787,7 +787,9 @@ series every entry is a record, as for recurring audits.
 
 **A superseded entry waits for its seal** (`awaiting-seal`) until someone
 seals it, and a sealed predecessor never becomes live again, even if its
-successor is deleted.
+successor is deleted. While the newest entry of a living series is missing,
+the series is not judged and does not count as passing: `check` reports the
+error `missing-head` in place of its facts.
 
 **A new entry is registered with `track`,** which copies its predecessor's
 declaration without any review. `check` points to the command but never

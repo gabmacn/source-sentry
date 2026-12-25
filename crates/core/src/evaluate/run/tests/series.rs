@@ -141,8 +141,8 @@ fn a_sealed_living_head_is_a_configuration_error() {
 }
 
 /// A missing entry of a series has no fact, neither `awaiting-seal` for a
-/// superseded entry nor `fresh` for a living head, and no outcome. The
-/// series itself is still judged.
+/// superseded entry nor `fresh` for a living head, and no outcome. A
+/// `living` series whose newest entry is among them is not judged either.
 #[test]
 fn a_missing_unsealed_entry_is_not_judged() {
 	let mut repo = Repo::new(&[
@@ -168,7 +168,54 @@ fn a_missing_unsealed_entry_is_not_judged() {
 		assert_eq!(facts(subject), [], "{file}");
 		assert_eq!(subject.judgement, None, "{file}");
 	}
-	assert_eq!(outcome(series(&evaluation, "proposals")), Outcome::Pass);
+	assert_eq!(series(&evaluation, "proposals").judgement, None);
+	assert_eq!(outcome(series(&evaluation, "audits")), Outcome::Pass);
+	assert_eq!(evaluation.summary.outcomes(Outcome::Pass), 1);
+}
+
+/// A `living` series whose newest entry is missing or only retired has no
+/// fact, no deadline and no outcome, whatever its cadence says. It is judged
+/// again once a newer entry exists, and a missing older entry leaves it
+/// judged.
+#[test]
+fn a_living_series_without_its_newest_entry_is_not_judged() {
+	let retired = json!({"retired": {"at": "2026-01-01T00:00:00Z", "by": null}});
+	let missing = lockfile(&json!({"v1.md": {}, "v2.md": {}}));
+	let tombstone = json!({
+		"schema": 1,
+		"documents": {"v1.md": {}},
+		"retired": {"v2.md": [retired]},
+	})
+	.to_string();
+	for schedule in ["", MONTHLY] {
+		for lock in [&missing, &tombstone] {
+			let mut repo = Repo::new(&[
+				(REPOSITORY, &format!("{}{schedule}", config(""))),
+				("proposals/v1.md", "v1"),
+				(PROPOSALS_LOCK, lock),
+			]);
+			let evaluation = repo.evaluate(day(60), None);
+			assert!(
+				kinds(&evaluation).contains(&DiagnosticKind::MissingHead),
+				"{lock}"
+			);
+			let proposals = series(&evaluation, "proposals");
+			assert_eq!(facts(proposals), [], "{lock}");
+			assert_eq!(proposals.deadline, None, "{lock}");
+			assert_eq!(proposals.judgement, None, "{lock}");
+			assert_eq!(proposals.series().unwrap().cadence, None, "{lock}");
+
+			repo.commit(61, &[("proposals/v3.md", Some("v3"))]);
+			let evaluation = repo.evaluate(day(62), None);
+			let proposals = series(&evaluation, "proposals");
+			assert!(proposals.judgement.is_some(), "{lock}");
+			assert_eq!(
+				proposals.facts.contains(&Fact::Overdue),
+				!schedule.is_empty(),
+				"{lock}"
+			);
+		}
+	}
 }
 
 /// A completion credits its window, a closed window without one is
@@ -309,6 +356,7 @@ fn a_tombstones_completion_clock_error_points_at_its_marker_line() {
 		);
 		let repo = Repo::new(&[
 			(REPOSITORY, &config),
+			("entries/v2.md", "newest entry"),
 			("entries/source-sentry.lock", &lock),
 		]);
 		// The completion's introducing commit exceeds the future-date tolerance.
