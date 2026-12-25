@@ -405,13 +405,8 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 	) -> Result<(), MutateError> {
 		let diagnostics: Vec<_> = self
 			.inventory
-			.diagnostics
-			.iter()
-			.filter(|diagnostic| {
-				diagnostic.severity().is_fatal()
-					&& diagnostic.concerns(document)
-					&& !tolerated.contains(&diagnostic.kind)
-			})
+			.errors_of(document)
+			.filter(|diagnostic| !tolerated.contains(&diagnostic.kind))
 			.cloned()
 			.collect();
 		if diagnostics.is_empty() {

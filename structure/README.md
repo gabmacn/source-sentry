@@ -261,7 +261,8 @@ Other JSON variants:
 - An unjudged subject has `judgement: null` and `outcome: null`.
 - Unclaimed series entries add `inherit-from`, the project-relative path of the
   newest earlier entry with a live declaration that registration would
-  copy. The field is omitted when there is no such predecessor. Human
+  copy. The field is omitted when there is no such predecessor, or while an
+  error would refuse the registration. Human
   `check` and `explain` output also name the `source-sentry track <path>`
   command to register the entry.
 - Documents may add `record` (seal check), `awaiting-seal` (series reference),

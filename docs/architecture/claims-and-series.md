@@ -61,7 +61,7 @@ Every collection in `Inventory` is deterministically sorted so repeated discover
 - `tombstones`: sorted by `(document, lockfile)` in both discovery and merged inventories. Entries sharing that key keep their stored order.
 - `elsewhere`: `BTreeMap<DocumentId, BTreeSet<Location>>` of remote identities claimed in other projects.
 - `dependencies`: sorted, deduplicated `(dependent, upstream)` pairs; sealed records emit no edges.
-- `unclaimed`: sorted by `path`, with `inherit_from` populated from the newest strictly earlier live (or sealed) series predecessor.
+- `unclaimed`: sorted by `path`, with `inherit_from` populated from the newest strictly earlier live (or sealed) series predecessor, unless an error would refuse the registration.
 - `series`: ordered by `(Scope, name)`, with the anchor breaking ties across projects. Members are sorted by `(Version, RepoPath)`.
 - `diagnostics`: sorted by `(&location, kind, &message, &document)` and deduplicated.
 

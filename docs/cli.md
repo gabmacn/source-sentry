@@ -267,7 +267,9 @@ For a document whose reread is all it needs, `reread-due` or
 For an unclaimed series entry with a declared predecessor, `check` and
 `explain` show the `source-sentry track <path>` command and the predecessor
 whose declaration it would inherit. The JSON unclaimed subject adds
-`inherit-from` with that predecessor's project-relative path.
+`inherit-from` with that predecessor's project-relative path. Neither appears
+while `track` would refuse the entry, for example because another entry has
+the same version.
 
 `check` reads the files that git tracks: a new document or config counts
 once it is added with `git add`, even if it is not committed. In a working-tree

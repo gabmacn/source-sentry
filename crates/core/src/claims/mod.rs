@@ -180,12 +180,23 @@ pub fn discover<S: Snapshot>(
 		diagnostics,
 	};
 	for index in 0..inventory.unclaimed.len() {
-		let predecessor = inventory
-			.predecessor(&inventory.unclaimed[index].path)
-			.and_then(|claim| match &claim.document {
-				DocumentId::Local(path) => Some(path.clone()),
-				DocumentId::Remote(_) => None,
-			});
+		let path = &inventory.unclaimed[index].path;
+		let is_refused = inventory
+			.errors_of(&DocumentId::Local(path.clone()))
+			.next()
+			.is_some()
+			|| inventory.unreadable_local_lockfile(path).is_some();
+		if is_refused {
+			continue;
+		}
+
+		let predecessor =
+			inventory
+				.predecessor(path)
+				.and_then(|claim| match &claim.document {
+					DocumentId::Local(path) => Some(path.clone()),
+					DocumentId::Remote(_) => None,
+				});
 		inventory.unclaimed[index].inherit_from = predecessor;
 	}
 	Ok(inventory)

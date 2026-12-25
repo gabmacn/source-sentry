@@ -117,6 +117,18 @@ impl Inventory {
 			.any(|diagnostic| diagnostic.severity().is_fatal())
 	}
 
+	/// The configuration and integrity errors that concern `document`, which
+	/// refuse most changes to it.
+	pub fn errors_of<'a>(
+		&'a self,
+		document: &DocumentId,
+	) -> impl Iterator<Item = &'a Diagnostic> + use<'a> {
+		let document = document.clone();
+		self.diagnostics.iter().filter(move |diagnostic| {
+			diagnostic.severity().is_fatal() && diagnostic.concerns(&document)
+		})
+	}
+
 	/// The claims of `document`: none when it is untracked, one normally,
 	/// and more for a double claim. The iterator keeps its own copy of
 	/// `document`, which may therefore be a temporary.
@@ -502,6 +514,9 @@ pub struct Unclaimed {
 	/// The root whose scan found it, which supplies its default classes.
 	pub root: RepoPath,
 	/// The predecessor whose declaration registration would inherit, if any.
+	/// `None` while registration would be refused, because of an error that
+	/// concerns the file or because the lockfile that governs it cannot be
+	/// read.
 	pub inherit_from: Option<RepoPath>,
 }
 

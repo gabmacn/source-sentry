@@ -355,3 +355,59 @@ fn combining_inventories_keeps_the_series_in_discovery_order() {
 
 	assert_eq!(combined.series, inventory.series);
 }
+
+/// An unclaimed entry names the predecessor it would inherit from only while
+/// it could be registered.
+#[test]
+fn an_entry_that_registration_refuses_names_no_predecessor() {
+	let predecessors = |files: &[(&str, &str)]| -> Vec<(String, Option<String>)> {
+		let config =
+			config("audits", r"(?:.*/)?audit-(?P<version>.+)\.md", "integer");
+		let first = lockfile(&[("audit-1.md", "{}")], &[]);
+		let mut all = vec![
+			(REPOSITORY, config.as_str()),
+			("source-sentry.lock", first.as_str()),
+			("audit-1.md", ""),
+		];
+		all.extend_from_slice(files);
+		inventory(&all)
+			.unclaimed
+			.into_iter()
+			.map(|file| {
+				let predecessor = file.inherit_from.map(|path| path.to_string());
+				(file.path.to_string(), predecessor)
+			})
+			.collect()
+	};
+	let entry = |path: &str, predecessor: Option<&str>| {
+		(path.to_owned(), predecessor.map(str::to_owned))
+	};
+
+	assert_eq!(
+		predecessors(&[
+			("audit-02.md", ""),
+			("audit-2.md", ""),
+			("audit-3.md", ""),
+			("audit-draft.md", ""),
+		]),
+		[
+			entry("audit-02.md", None),
+			entry("audit-2.md", None),
+			entry("audit-3.md", Some("audit-1.md")),
+			entry("audit-draft.md", None),
+		]
+	);
+
+	for (lock, predecessor) in [
+		(lockfile(&[], &[]), Some("audit-1.md")),
+		("{".to_owned(), None),
+	] {
+		assert_eq!(
+			predecessors(&[
+				("new/source-sentry.lock", &lock),
+				("new/audit-2.md", "")
+			]),
+			[entry("new/audit-2.md", predecessor)]
+		);
+	}
+}
