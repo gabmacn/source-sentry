@@ -6,7 +6,7 @@ mod validate;
 use super::edits::Edits;
 use super::repo::{LockfileEntry, Placed, Repo};
 use super::track::rediscovered;
-use super::verify::{validate_contexts, verify};
+use super::verify::{validate_contexts, verify_renamed};
 use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
 use crate::claims::{DiagnosticKind, Inventory, Location, Mode, Version};
@@ -93,6 +93,17 @@ pub struct RenameSummary {
 	pub series_after: Option<RenameSeries>,
 }
 
+/// The errors about the document's own sources that a rename carries along
+/// unchanged. Each source keeps its target, so the errors stay as they were,
+/// and `untrack` can remove the source under the new path.
+const CARRIED: &[DiagnosticKind] = &[
+	DiagnosticKind::MissingSource,
+	DiagnosticKind::LockfileSource,
+	DiagnosticKind::InvalidPattern,
+	DiagnosticKind::SelfDependency,
+	DiagnosticKind::DependencyCycle,
+];
+
 /// Plans updating Source Sentry's records after a document is moved.
 ///
 /// Both identities must be local. The old file must be absent, and the new
@@ -106,13 +117,17 @@ pub struct RenameSummary {
 /// declaration travelled with the file rather than belonging to a different
 /// document. No history walk or content-based rename guessing is performed.
 ///
+/// Errors that the document's sources had before the rename, such as a
+/// missing source, stay with the declaration and do not refuse the plan.
+///
 /// # Errors
 ///
 /// Refuses remote identities, files that have not been moved, an untracked
 /// destination, independent destination declarations, ambiguous on-file
 /// provenance, sources that cannot be re-expressed, conflicting reviewed
-/// members, broken seals, and newly introduced configuration or integrity
-/// errors. Fails when the backend cannot read the repository.
+/// members, broken seals, other errors that either path already has, and
+/// newly introduced configuration or integrity errors. Fails when the
+/// backend cannot read the repository.
 pub fn rename<S: Snapshot, H: History>(
 	snapshot: &S,
 	history: &H,
@@ -201,7 +216,7 @@ pub fn rename<S: Snapshot, H: History>(
 		&mut changes,
 	)?;
 	let plan = edits.finish(&repo)?;
-	let after = verify(&repo, &plan)?;
+	let after = verify_renamed(&repo, &plan, old, new)?;
 	let renamed = rediscovered(&after, &destination, &to)?;
 	validate::integrity(&repo, &after, renamed, configs, old, new)?;
 	Ok(Planned {
@@ -230,10 +245,10 @@ fn refused(request: &RenameRequest, reason: &'static str) -> MutateError {
 	}
 }
 
-/// The declaration to carry and its original site. A missing origin and
-/// the requested pair's temporary duplicate version are tolerated; other
-/// errors must be corrected first. `old` and `new` are the request's two
-/// paths.
+/// The declaration to carry and its original site. A missing origin, the
+/// requested pair's temporary duplicate version and the [`CARRIED`] errors
+/// are tolerated; other errors must be corrected first. `old` and `new` are
+/// the request's two paths.
 fn origin<S: Snapshot, H: History>(
 	repo: &Repo<'_, S>,
 	history: &H,
@@ -249,6 +264,7 @@ fn origin<S: Snapshot, H: History>(
 			DiagnosticKind::MissingDocument,
 			DiagnosticKind::MissingRecord,
 		];
+		tolerated.extend_from_slice(CARRIED);
 		if requested_pair_duplicates(repo.inventory, old, new) {
 			tolerated.push(DiagnosticKind::DuplicateVersion);
 		}

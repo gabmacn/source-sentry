@@ -1232,7 +1232,10 @@ source-sentry migrate [--dry-run] [--yes]
 
   The plan shows every source rewrite, effective setting change and change
   to series membership or version. A rename that would introduce configuration or integrity errors
-  is refused. Moving the only entry of a living series out of it requires a
+  is refused. Errors that the document's own sources already had, such as a
+  source that is missing because it moved too, do not refuse it: the source
+  stays declared, `check` keeps reporting it, and `untrack <new>` can remove
+  it afterwards. Moving the only entry of a living series out of it requires a
   successor or removal of the series from its config first. Use `--dry-run`
   to preview, or `--yes` to confirm without a terminal, as for other changes.
 - **A placement** is written `on-file`, `lockfile:<directory>`,

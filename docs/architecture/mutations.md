@@ -75,14 +75,14 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 - `untrack`: `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`.
 - `retire`: `MissingDocument`, `MissingRecord`, `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
 - `relocate` (`track_from`): `OutsideAuthority`, `OnFileSource`, `MissingSource`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
-- `rename`: `MissingDocument`, `MissingRecord`, plus `DuplicateVersion` strictly when the duplicate consists solely of the `(old, new)` pair.
+- `rename`: `MissingDocument`, `MissingRecord`, and the errors of the document's own sources that `untrack` can resolve once the rename is recorded (`MissingSource`, `LockfileSource`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`), plus `DuplicateVersion` strictly when the duplicate consists solely of the `(old, new)` pair.
 
 ### Round-trip and overlay verification (`edits.rs`, `verify.rs`)
 
 - **Round-trip parsing (`Edits::finish`):** Every serialized lockfile is immediately parsed again and compared with the complete canonical lockfile, including all declaration and tombstone values. Rewritten frontmatter is parsed again with `frontmatter::read_in_project` and checked for exact `Declaration` equality. A mismatch aborts with `MutateError::RoundTrip`.
 - **Automatic lockfile deletion:** An existing lockfile transitioned to empty (`documents.is_empty() && retired.is_empty()`) becomes a `PlannedDelete`. A pre-existing empty lockfile (`original == current`) is left untouched (`Fate::Keep`), and a newly created empty lockfile is never emitted.
 - **Dual optimistic locks:** Existing targets attach both their canonical git `ObjectId` (failing with `MutateError::NotCanonical` if non-canonical) and raw `BytesHash`.
-- **Overlay re-discovery (`verify::verify`):** Wraps `repo.snapshot` in `Overlay<'a, S>` (applying planned writes and hiding planned deletes), reloads and validates the configs, and re-runs `claims::discover` on the starting project and each project touched by a planned write or deletion. It also builds dependency graphs for the original and planned snapshots from the claims of all readable projects. For projects outside the plan, it reads the settings needed for source discovery and uses their claims for the graph. To detect regressions, `introduced(before, after)` counts fatal diagnostics per key `(DiagnosticKind, Option<DocumentId>, Option<RepoPath>)` and refuses any excess in `after` with `MutateError::WouldIntroduce`. The key for document diagnostics follows the document across placement changes.
+- **Overlay re-discovery (`verify::verify`):** Wraps `repo.snapshot` in `Overlay<'a, S>` (applying planned writes and hiding planned deletes), reloads and validates the configs, and re-runs `claims::discover` on the starting project and each project touched by a planned write or deletion. It also builds dependency graphs for the original and planned snapshots from the claims of all readable projects. For projects outside the plan, it reads the settings needed for source discovery and uses their claims for the graph. To detect regressions, `introduced(before, after)` counts fatal diagnostics per key `(DiagnosticKind, Option<DocumentId>, Option<RepoPath>)` and refuses any excess in `after` with `MutateError::WouldIntroduce`. The key for document diagnostics follows the document across placement changes. `verify_renamed` also follows the renamed document from its old path to its new one, in diagnostics and in dependency edges.
 
 > The combined dependency graph catches newly introduced cycles and on-file sources across project boundaries. Evaluation-only invariants such as broken seals or living-series heads after an on-file rename are enforced by command-specific post-checks such as `rename::validate::integrity`.
 
@@ -121,7 +121,7 @@ A plan introduces a dependency cycle when it adds an edge whose two documents ca
   - Matching path sources are rewritten preserving `:/`, `/`, or relative spelling style.
   - Reviewed pattern members are rewritten if the pattern still matches `new`. If `new` already has a review in that pattern, the command refuses with `RenameMemberConflict`. An unmatched member stays in the declaration. The preview identifies it as `UnmatchedPattern` for live documents and `UnmatchedSealedPattern` for sealed records.
 - Lockfile tombstones at `old` remain at `old`.
-- **Post-verify integrity (`validate::integrity`):** Verifies sealed records still match `new`'s canonical OID (`BrokenSeal`) and ensures no `Living` series is left headless, with a missing head, or with a sealed head (`MissingHead` / `SealedHead`).
+- **Post-verify integrity (`validate::integrity`):** Refuses other errors that the destination already had, such as a duplicate version, with `DocumentHasErrors`. Verifies sealed records still match `new`'s canonical OID (`BrokenSeal`) and ensures no `Living` series is left headless, with a missing head, or with a sealed head (`MissingHead` / `SealedHead`).
 
 ### `migrate`
 

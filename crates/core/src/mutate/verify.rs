@@ -95,6 +95,31 @@ pub(super) fn verify<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	plan: &WritePlan,
 ) -> Result<Inventory, MutateError> {
+	verify_plan(repo, plan, None)
+}
+
+/// [`verify`] for a plan that renames the document `old` to `new`. An error
+/// or a dependency that the document already had under its old path is not
+/// introduced by the rename.
+///
+/// # Errors
+///
+/// Fails as [`verify`] does.
+pub(super) fn verify_renamed<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	plan: &WritePlan,
+	old: &RepoPath,
+	new: &RepoPath,
+) -> Result<Inventory, MutateError> {
+	verify_plan(repo, plan, Some(Renamed { old, new }))
+}
+
+/// Verifies `plan`, following the document it renames, if any.
+fn verify_plan<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	plan: &WritePlan,
+	renamed: Option<Renamed<'_>>,
+) -> Result<Inventory, MutateError> {
 	let overlay = Overlay {
 		inner: repo.snapshot,
 		files: plan
@@ -126,7 +151,8 @@ pub(super) fn verify<S: Snapshot>(
 		validate_contexts(&configs)?;
 		after.extend(discover(&overlay, &configs)?);
 	}
-	let mut errors = introduced(&repo.inventory.diagnostics, &after.diagnostics);
+	let mut errors =
+		introduced(&repo.inventory.diagnostics, &after.diagnostics, renamed);
 	if projects.len() > 1 || configs.projects().len() > 1 {
 		let before_all =
 			dependency_inventory(repo.snapshot, repo.inventory, &projects)?;
@@ -137,7 +163,7 @@ pub(super) fn verify<S: Snapshot>(
 			graph::dependency_edges(&before_all.claims, &mut before_errors);
 		let after_edges =
 			graph::dependency_edges(&after_all.claims, &mut after_errors);
-		for error in introduced(&before_errors, &after_errors) {
+		for error in introduced(&before_errors, &after_errors, renamed) {
 			if !errors.contains(&error) {
 				errors.push(error);
 			}
@@ -145,7 +171,7 @@ pub(super) fn verify<S: Snapshot>(
 		graph::report_cycles(
 			&after_all.claims,
 			&after_edges,
-			Some(&before_edges),
+			Some(&followed(before_edges, renamed)),
 			&mut errors,
 		);
 	} else {
@@ -155,7 +181,7 @@ pub(super) fn verify<S: Snapshot>(
 		graph::report_cycles(
 			&after.claims,
 			&edges(&after),
-			Some(&edges(repo.inventory)),
+			Some(&followed(edges(repo.inventory), renamed)),
 			&mut errors,
 		);
 	}
@@ -217,6 +243,44 @@ fn load_after<S: Snapshot>(
 	})
 }
 
+/// The old and new paths of the document that a plan renames.
+#[derive(Clone, Copy)]
+struct Renamed<'a> {
+	old: &'a RepoPath,
+	new: &'a RepoPath,
+}
+
+impl Renamed<'_> {
+	/// The path that `path` has once the document is renamed.
+	fn follow(self, path: &mut RepoPath) {
+		if path == self.old {
+			path.clone_from(self.new);
+		}
+	}
+}
+
+/// The dependencies found before the plan, under the paths they have after
+/// it.
+fn followed(
+	edges: BTreeSet<Dependency>,
+	renamed: Option<Renamed<'_>>,
+) -> BTreeSet<Dependency> {
+	let Some(renamed) = renamed else {
+		return edges;
+	};
+
+	edges
+		.into_iter()
+		.map(|mut edge| {
+			if let DocumentId::Local(path) = &mut edge.dependent {
+				renamed.follow(path);
+			}
+			renamed.follow(&mut edge.upstream);
+			edge
+		})
+		.collect()
+}
+
 /// What identifies a diagnostic across a change that moves declarations: its
 /// kind and the document it concerns, or, without a document, its kind and
 /// file.
@@ -234,15 +298,27 @@ fn key(diagnostic: &Diagnostic) -> Key {
 }
 
 /// The new fatal diagnostics, counting repeats. Cycle diagnostics are
-/// compared separately using the dependency edges that can form cycles.
-fn introduced(before: &[Diagnostic], after: &[Diagnostic]) -> Vec<Diagnostic> {
+/// compared separately using the dependency edges that can form cycles. The
+/// diagnostics of a `renamed` document count under its new path.
+fn introduced(
+	before: &[Diagnostic],
+	after: &[Diagnostic],
+	renamed: Option<Renamed<'_>>,
+) -> Vec<Diagnostic> {
 	let comparable = |diagnostic: &Diagnostic| {
 		diagnostic.severity().is_fatal()
 			&& diagnostic.kind != DiagnosticKind::DependencyCycle
 	};
 	let mut known: BTreeMap<Key, usize> = BTreeMap::new();
 	for diagnostic in before.iter().filter(|diagnostic| comparable(diagnostic)) {
-		*known.entry(key(diagnostic)).or_default() += 1;
+		let mut key = key(diagnostic);
+		if let (Some(renamed), Some(DocumentId::Local(path))) =
+			(renamed, &mut key.1)
+		{
+			renamed.follow(path);
+		}
+
+		*known.entry(key).or_default() += 1;
 	}
 	let mut introduced = Vec::new();
 	for diagnostic in after.iter().filter(|diagnostic| comparable(diagnostic)) {

@@ -1,7 +1,7 @@
 //! Integrity checks that discovery alone does not perform.
 
 use super::super::repo::Repo;
-use super::{RenameSeries, membership};
+use super::{CARRIED, RenameSeries, membership};
 use crate::claims::{
 	Claim, Diagnostic, DiagnosticKind, Inventory, Location, MemberState,
 	SeriesMember, SeriesMembers,
@@ -11,9 +11,13 @@ use crate::model::{DocumentId, Lifecycle, RepoPath};
 use crate::mutate::MutateError;
 use crate::ports::Snapshot;
 
-/// Refuses final errors about the destination, a changed sealed record,
-/// and living-series heads newly left missing, sealed or removed by the
-/// rename.
+/// Refuses errors that the destination already had, a changed sealed
+/// record, and living-series heads newly left missing, sealed or removed by
+/// the rename.
+///
+/// Verification has already refused the errors that the rename introduces,
+/// so an error still found here was there before it. Those in [`CARRIED`]
+/// stay with the declaration and do not refuse.
 ///
 /// `configs` are those of the project `old` belonged to, which place it in
 /// its series before the file moved; see [`heads`].
@@ -25,11 +29,12 @@ pub(super) fn integrity<S: Snapshot>(
 	old: &RepoPath,
 	new: &RepoPath,
 ) -> Result<(), MutateError> {
-	let mut diagnostics: Vec<_> = after
+	let existing: Vec<_> = after
 		.diagnostics
 		.iter()
 		.filter(|diagnostic| {
 			diagnostic.severity().is_fatal()
+				&& !CARRIED.contains(&diagnostic.kind)
 				&& (diagnostic.document.as_ref() == Some(&renamed.document)
 					|| (diagnostic.kind == DiagnosticKind::DuplicateVersion
 						&& (diagnostic.location.file == *new
@@ -40,6 +45,14 @@ pub(super) fn integrity<S: Snapshot>(
 		})
 		.cloned()
 		.collect();
+	if !existing.is_empty() {
+		return Err(MutateError::DocumentHasErrors {
+			document: renamed.document.clone(),
+			diagnostics: existing,
+		});
+	}
+
+	let mut diagnostics = Vec::new();
 	if let Some(seal) = &renamed.declaration.seal {
 		let oid = repo.oid(new)?;
 		if oid != seal.oid {

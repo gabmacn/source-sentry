@@ -9,7 +9,8 @@ use crate::claims::DiagnosticKind;
 use crate::model::SourceDecl;
 use crate::model::SourceGlob;
 use crate::mutate::{
-	MutateError, Planned, RenameRequest, RenameSourceKind, RenameSummary, rename,
+	MutateError, Planned, RenameRequest, RenameSourceKind, RenameSummary,
+	SourceSpec, UntrackRequest, rename, untrack,
 };
 use crate::ports::Snapshot as _;
 use crate::testing::{FakeHistory, FakeSnapshot};
@@ -822,7 +823,154 @@ fn an_on_file_head_that_leaves_a_head_or_needs_none_may_move() {
 	}
 }
 
-/// A destination already invalid in discovery cannot be adopted by rename.
+/// The kinds of the errors that discovery reports, each of which must
+/// concern `document`.
+fn errors_about(tree: &Tree, document: &str) -> Vec<DiagnosticKind> {
+	tree
+		.inventory
+		.diagnostics
+		.iter()
+		.filter(|diagnostic| diagnostic.severity().is_fatal())
+		.map(|diagnostic| {
+			assert_eq!(diagnostic.document, Some(local(document)), "{diagnostic:?}");
+			diagnostic.kind
+		})
+		.collect()
+}
+
+/// A source that moved in the same change as its document stays declared
+/// with its review, and can then be removed under the new path.
+#[test]
+fn a_missing_source_is_carried_and_can_then_be_removed() {
+	let declaration = format!(
+		r#"{{"sources": [{}, {}]}}"#,
+		attested("../src/a.rs", SOURCE),
+		attested("../src/gone.rs", SOURCE)
+	);
+	let tree = moved(&declaration, &[]);
+
+	let planned = plan(&tree, "docs/guide.md", "archive/deep/guide.md").unwrap();
+	let after = tree.apply(&planned.plan);
+	assert_eq!(
+		errors_about(&after, "archive/deep/guide.md"),
+		[DiagnosticKind::MissingSource]
+	);
+	let SourceDecl::Path(source) = &after
+		.claim(&local("archive/deep/guide.md"))
+		.declaration
+		.sources[1]
+	else {
+		panic!("path");
+	};
+	assert_eq!(source.path, "../../src/gone.rs");
+	assert_eq!(
+		source
+			.attestation
+			.as_ref()
+			.map(|attestation| &attestation.oid),
+		Some(&oid(SOURCE))
+	);
+
+	let removed = untrack(
+		&after.snapshot,
+		&after.inventory,
+		&UntrackRequest {
+			document: local("archive/deep/guide.md"),
+			sources: vec![SourceSpec::Path("../../src/gone.rs".to_owned())],
+			at: at(),
+			recorder: None,
+		},
+	)
+	.unwrap();
+	after.apply(&removed.plan).assert_clean();
+}
+
+/// Errors of the document's own sources that `untrack` can resolve are
+/// carried, since `untrack` cannot run before the rename.
+#[test]
+fn errors_of_the_documents_own_sources_are_carried() {
+	for (source, kind) in [
+		(r#"{"path": "/src/gone.rs"}"#, DiagnosticKind::MissingSource),
+		(
+			r#"{"path": "/source-sentry.lock"}"#,
+			DiagnosticKind::LockfileSource,
+		),
+		(r#"{"pattern": "/src/["}"#, DiagnosticKind::InvalidPattern),
+		(r#"{"path": "guide.md"}"#, DiagnosticKind::SelfDependency),
+	] {
+		let tree = moved(&format!(r#"{{"sources": [{source}]}}"#), &[]);
+		let planned = plan(&tree, "docs/guide.md", "archive/deep/guide.md")
+			.unwrap_or_else(|error| panic!("{source}: {error}"));
+		let after = tree.apply(&planned.plan);
+		assert_eq!(
+			errors_about(&after, "archive/deep/guide.md"),
+			[kind],
+			"{source}"
+		);
+	}
+}
+
+/// A declaration that travelled with its file already reports its missing
+/// source at the new path, which the rename does not introduce.
+#[test]
+fn a_missing_source_of_an_on_file_document_is_carried() {
+	let declared = markdown("  sources: [{path: /src/gone.rs}]\n");
+	let mut history = FakeHistory::new();
+	let head =
+		history.commit(at(), &[("docs/guide.md", Some(declared.as_bytes()))]);
+	let tree = Tree::of(
+		FakeSnapshot::working_tree(Some(head))
+			.with_file("docs/renamed.md", declared.as_bytes()),
+	);
+
+	let planned = rename(
+		&tree.snapshot,
+		&history,
+		&tree.configs,
+		&tree.inventory,
+		&RenameRequest {
+			at: at(),
+			by: Some(super::REVIEWER.to_owned()),
+			old: local("docs/guide.md"),
+			new: local("docs/renamed.md"),
+		},
+	)
+	.unwrap();
+
+	assert_eq!(
+		errors_about(&tree.apply(&planned.plan), "docs/renamed.md"),
+		[DiagnosticKind::MissingSource]
+	);
+}
+
+/// A cycle that existed before the rename is not introduced by it, whichever
+/// of its documents is renamed.
+#[test]
+fn a_cycle_that_existed_before_the_rename_is_kept() {
+	for (old, new, other) in [("a.md", "c.md", "b.md"), ("b.md", "c.md", "a.md")]
+	{
+		let lock = lockfile(
+			&[
+				("a.md", r#"{"sources": [{"path": "b.md"}]}"#),
+				("b.md", r#"{"sources": [{"path": "a.md"}]}"#),
+			],
+			&[],
+		);
+		let tree =
+			Tree::new(&[("source-sentry.lock", &lock), (new, PLAIN), (other, PLAIN)]);
+
+		let planned = plan(&tree, old, new)
+			.unwrap_or_else(|error| panic!("rename of {old}: {error}"));
+
+		assert_eq!(
+			errors_about(&tree.apply(&planned.plan), other),
+			[DiagnosticKind::DependencyCycle]
+		);
+	}
+}
+
+/// A destination already invalid in discovery cannot be adopted by rename,
+/// which reports its errors as existing ones.
 #[test]
 fn duplicate_versions_refuse_even_if_the_destination_was_already_unclaimed() {
 	let tree = Tree::new(&[
@@ -837,10 +985,21 @@ fn duplicate_versions_refuse_even_if_the_destination_was_already_unclaimed() {
 		("proposals/v1.md", PLAIN),
 		("proposals/v01.md", PLAIN),
 	]);
-	assert!(matches!(
-		plan(&tree, "docs/guide.md", "proposals/v01.md"),
-		Err(MutateError::WouldIntroduce { .. })
-	));
+	let result = plan(&tree, "docs/guide.md", "proposals/v01.md");
+	let Err(MutateError::DocumentHasErrors {
+		document,
+		diagnostics,
+	}) = result
+	else {
+		panic!("the duplicate version must refuse: {result:?}");
+	};
+	assert_eq!(document, local("proposals/v01.md"));
+	assert!(
+		diagnostics
+			.iter()
+			.all(|diagnostic| diagnostic.kind == DiagnosticKind::DuplicateVersion),
+		"{diagnostics:?}"
+	);
 }
 
 /// The old file must be absent and declared; the new one must be present
