@@ -469,10 +469,13 @@ pub(crate) fn quote(value: &str) -> String {
 }
 
 /// The line that `position` is on, and its characters from the column on.
+/// The parser skips byte order marks before the document's content without
+/// counting them as columns, so the line is returned without them.
 fn rest_of_line(text: &str, position: Position) -> Option<(&str, String)> {
 	let line_index = usize::try_from(position.line).ok()?.checked_sub(1)?;
 	let column = usize::try_from(position.column).ok()?.checked_sub(1)?;
-	let line = text.lines().nth(line_index)?;
+	let line = text.lines().nth(line_index)?.trim_start_matches('\u{FEFF}');
+
 	Some((line, line.chars().skip(column).collect()))
 }
 

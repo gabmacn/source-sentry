@@ -286,6 +286,56 @@ fn the_advice_quotes_the_whole_value() {
 	}
 }
 
+/// The parser's columns leave out a byte order mark before the first setting,
+/// so the value is found in the same place with and without one.
+#[test]
+fn a_byte_order_mark_does_not_move_the_value() {
+	let mark = '\u{FEFF}';
+	for start in [
+		String::new(),
+		mark.to_string(),
+		format!("{mark}{mark}"),
+		format!("# Shared settings\n{mark}"),
+	] {
+		let line = if start.contains('#') { 2 } else { 1 };
+
+		let alias =
+			directory_error(&format!("{start}documents: {{ignore: [*a.md, 'b']}}\n"));
+		assert_eq!(
+			alias.kind,
+			ConfigErrorKind::UnquotedAlias {
+				token: "*a.md".to_owned()
+			},
+			"{start:?}"
+		);
+		assert_eq!(
+			alias.correction.as_deref(),
+			Some("Quote it: use '*a.md'"),
+			"{start:?}"
+		);
+		assert_eq!(
+			alias.position,
+			Some(Position { line, column: 22 }),
+			"{start:?}"
+		);
+
+		let version =
+			only_error(&[(REPOSITORY, &format!("{start}version: 1.10\n"))]);
+		assert_eq!(
+			version.kind,
+			ConfigErrorKind::NotWholeNumber {
+				value: "1.10".to_owned()
+			},
+			"{start:?}"
+		);
+		assert_eq!(
+			version.position,
+			Some(Position { line, column: 1 }),
+			"{start:?}"
+		);
+	}
+}
+
 #[test]
 fn an_unquoted_exception_is_a_tag() {
 	let error =
