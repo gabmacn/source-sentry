@@ -324,6 +324,87 @@ fn patterns_are_selected_as_declared_or_rooted() {
 	assert_eq!(sources(&repo), [] as [Value; 0]);
 }
 
+/// `untrack --pattern` reads a relative pattern from the current directory,
+/// as `track --pattern` does, and by its declared spelling only when that
+/// names no declared pattern. The plan shows which pattern goes.
+#[test]
+fn untrack_reads_a_relative_pattern_from_the_current_directory_first() {
+	let repo = TestRepo::init();
+	repo.write("root.rs", "fn root() {}\n");
+	repo.write("docs/inner.rs", "fn inner() {}\n");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--pattern",
+			"*.rs",
+			"--pattern",
+			"docs/*.rs",
+			"--yes",
+		])
+		.expect_code(0);
+	assert_eq!(
+		sources(&repo),
+		[
+			serde_json::json!({"pattern": "*.rs"}),
+			serde_json::json!({"pattern": "../*.rs"})
+		]
+	);
+	let untrack = ["untrack", "docs/guide.md", "--pattern", "*.rs", "--yes"];
+
+	let root = repo.run(&untrack);
+	root.expect_code(0);
+	assert!(
+		root.stdout.contains("  pattern  `../*.rs` (`/*.rs`)\n"),
+		"{}",
+		root.stdout
+	);
+	assert_eq!(sources(&repo), [serde_json::json!({"pattern": "*.rs"})]);
+
+	let declared = repo.run(&untrack);
+	declared.expect_code(0);
+	assert!(
+		declared
+			.stdout
+			.contains("  pattern  `*.rs` (`/docs/*.rs`)\n"),
+		"{}",
+		declared.stdout
+	);
+	assert_eq!(sources(&repo), [] as [Value; 0]);
+}
+
+/// A pattern stored rooted, as a remote document's always is, is removed by
+/// the relative spelling that `track` was given.
+#[test]
+fn untrack_finds_a_rooted_pattern_from_the_current_directory() {
+	let repo = TestRepo::init();
+	repo
+		.run_in(
+			"src",
+			&[
+				"track",
+				"abstract:video",
+				"--remote",
+				"team",
+				"--pattern",
+				"*.rs",
+				"--yes",
+			],
+		)
+		.expect_code(0);
+
+	let run = repo.run_in(
+		"src",
+		&["untrack", "abstract:video", "--pattern", "*.rs", "--yes"],
+	);
+	run.expect_code(0);
+	assert!(
+		run.stdout.contains("  pattern  `/src/*.rs`\n"),
+		"{}",
+		run.stdout
+	);
+}
+
 /// A selector that names both kinds is refused with both declarations named.
 #[test]
 fn an_ambiguous_path_and_pattern_are_never_guessed() {

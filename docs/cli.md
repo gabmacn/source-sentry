@@ -47,7 +47,8 @@ argument.
 Source spellings, given to `--source` of `track`, `untrack`, `diff` and
 `attest`, to `--pattern` of `track` and `untrack`, and the path of `--expect`,
 start in the current directory when relative.
-`diff` and `attest` select declared patterns through `--source`.
+`diff` and `attest` select declared patterns through `--source`, by their
+declared or rooted spelling and never from the current directory.
 In source spellings, `/` means the document's
 project root and `:/` means the repository root: `/src/a.rs` names
 `src/a.rs` inside that project, while `:/src/a.rs` names the repository's
@@ -1197,10 +1198,13 @@ source-sentry migrate [--dry-run] [--yes]
   or a source of another document. The plan shows any settings that change
   with the move, such as an owner's defaults.
 - **`untrack`** removes the declared sources it names. A path is matched by
-  the file it resolves to from the current directory, `/` or `:/`, and a
-  pattern by its declared spelling or `/`- or `:/`-rooted form. A source
-  named twice, under any spelling, is refused. The other sources keep their
-  reviews. A living-series entry can complete when the sources it keeps are
+  the file it resolves to from the current directory, `/` or `:/`. A
+  relative pattern is read from the current directory, as `track` reads it,
+  and by its declared spelling only when the document declares no such
+  pattern; a rooted one is matched by its `/`- or `:/`-rooted form. The plan
+  shows each pattern as declared, with the rooted form of a relative one.
+  A source named twice, under any spelling, is refused. The other sources
+  keep their reviews. A living-series entry can complete when the sources it keeps are
   all attested at their current contents. Before
   applying the plan, `untrack` rechecks the completion decision and the
   retained sources for a living entry that can still complete. If the

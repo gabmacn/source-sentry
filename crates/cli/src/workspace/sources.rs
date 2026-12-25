@@ -238,13 +238,17 @@ impl Workspace {
 			.iter()
 			.find(|claim| &claim.document == document);
 
-		specs.iter().map(|spec| self.removal(claim, spec)).collect()
+		specs
+			.iter()
+			.map(|spec| self.removal(&inventory.project, claim, spec))
+			.collect()
 	}
 
 	/// One typed removal: a path as the repository-rooted file it names, and
 	/// a pattern as `claim` declares it when a spelling of it selects one.
 	fn removal(
 		&self,
+		project: &RepoPath,
 		claim: Option<&Claim>,
 		spec: &SourceSpec,
 	) -> Result<SourceSpec, Failure> {
@@ -255,36 +259,44 @@ impl Workspace {
 			}
 			SourceSpec::Pattern(pattern) => {
 				let declared = claim
-					.and_then(|claim| self.declared_pattern(claim, pattern))
+					.and_then(|claim| {
+						self
+							.pattern_from_start(project, claim, pattern)
+							.or_else(|| declared_pattern(project, claim, pattern))
+					})
 					.unwrap_or_else(|| pattern.clone());
 				Ok(SourceSpec::Pattern(declared))
 			}
 		}
 	}
 
-	/// The pattern of `claim`, as declared, that the spelling `name`
-	/// selects.
-	fn declared_pattern(&self, claim: &Claim, name: &str) -> Option<String> {
-		let project =
-			source_sentry_core::config::project_of(&self.projects, &self.scope);
+	/// The pattern of `claim`, as declared, that the relative pattern `name`
+	/// means when it is read from the current directory, as `track` reads it.
+	/// None when `name` is rooted, or `track` could not store it.
+	fn pattern_from_start(
+		&self,
+		project: &RepoPath,
+		claim: &Claim,
+		name: &str,
+	) -> Option<String> {
+		if name.starts_with('/') || name.starts_with(":/") {
+			return None;
+		}
 
-		claim
-			.declaration
-			.sources
-			.iter()
-			.find_map(|source| match source {
-				SourceDecl::Pattern(source)
-					if pattern_matches(
-						&project,
-						&claim.document,
-						&source.pattern,
-						name,
-					) =>
-				{
-					Some(source.pattern.clone())
-				}
-				_ => None,
+		let typed = SourceSpec::Pattern(name.to_owned());
+		let Ok(SourceSpec::Pattern(stored)) =
+			self.source_spec(project, &claim.document, &typed)
+		else {
+			return None;
+		};
+		let resolved = compiled(project, &claim.document, &stored)?.rooted();
+
+		patterns(claim)
+			.find(|declared| {
+				compiled(project, &claim.document, declared)
+					.is_some_and(|glob| glob.rooted() == resolved)
 			})
+			.map(str::to_owned)
 	}
 
 	/// Resolves an expectation's command-line path after opening the workspace.
@@ -318,6 +330,30 @@ impl Workspace {
 			Expectation::Absent { .. } => format!("{path}@absent"),
 		}
 	}
+}
+
+/// The patterns that `claim` declares, as written.
+fn patterns(claim: &Claim) -> impl Iterator<Item = &str> {
+	claim
+		.declaration
+		.sources
+		.iter()
+		.filter_map(|source| match source {
+			SourceDecl::Pattern(source) => Some(source.pattern.as_str()),
+			SourceDecl::Path(_) => None,
+		})
+}
+
+/// The pattern of `claim`, as declared, that `name` selects by its declared
+/// or rooted spelling.
+fn declared_pattern(
+	project: &RepoPath,
+	claim: &Claim,
+	name: &str,
+) -> Option<String> {
+	patterns(claim)
+		.find(|declared| pattern_matches(project, &claim.document, declared, name))
+		.map(str::to_owned)
 }
 
 /// The file named by a declared path, including missing sources.
@@ -359,17 +395,28 @@ fn rooted_spellings(
 	document: &DocumentId,
 	declared: &str,
 ) -> Vec<String> {
-	let Ok(glob) = SourceGlob::compile_project(
+	let Some(glob) = compiled(project, document, declared) else {
+		return Vec::new();
+	};
+	let rooted = glob.rooted();
+	let local = project_pattern(project, &rooted).map(str::to_owned);
+	local.into_iter().chain([format!(":{rooted}")]).collect()
+}
+
+/// The declared pattern `declared` of `document`, or none when it is
+/// invalid.
+fn compiled(
+	project: &RepoPath,
+	document: &DocumentId,
+	declared: &str,
+) -> Option<SourceGlob> {
+	SourceGlob::compile_project(
 		project,
 		match document {
 			DocumentId::Local(path) => Some(path),
 			DocumentId::Remote(_) => None,
 		},
 		declared,
-	) else {
-		return Vec::new();
-	};
-	let rooted = glob.rooted();
-	let local = project_pattern(project, &rooted).map(str::to_owned);
-	local.into_iter().chain([format!(":{rooted}")]).collect()
+	)
+	.ok()
 }

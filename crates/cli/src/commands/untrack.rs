@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use source_sentry_core::model::SourceDecl;
+use source_sentry_core::model::{DocumentId, SourceDecl};
 use source_sentry_core::mutate::{self, UntrackRequest, UntrackSummary};
 
 use super::apply::{
@@ -89,17 +89,39 @@ fn summary(workspace: &Workspace, summary: &UntrackSummary) -> String {
 		crate::workspace::location(workspace, &summary.declared_in)
 	);
 	for source in &summary.removed {
-		let (kind, declared) = match source {
-			SourceDecl::Path(path) => ("source ", &path.path),
-			SourceDecl::Pattern(pattern) => ("pattern", &pattern.pattern),
+		let _ = match source {
+			SourceDecl::Path(path) => writeln!(text, "  source   `{}`", path.path),
+			SourceDecl::Pattern(pattern) => writeln!(
+				text,
+				"  pattern  `{}`{}",
+				pattern.pattern,
+				resolved(workspace, &summary.document, &pattern.pattern)
+			),
 		};
-		let _ = writeln!(text, "  {kind}  `{declared}`");
 	}
 	let _ = writeln!(text, "{}", remaining(summary.declaration.sources.len()));
 	if summary.completed {
 		text.push_str("This completes the series entry.\n");
 	}
 	text
+}
+
+/// The rooted form of a relative pattern of `document`, in parentheses, so
+/// that the plan shows which files it stands for whatever directory the
+/// command runs in. Empty for a pattern that is rooted already or invalid.
+fn resolved(
+	workspace: &Workspace,
+	document: &DocumentId,
+	declared: &str,
+) -> String {
+	if declared.starts_with('/') || declared.starts_with(":/") {
+		return String::new();
+	}
+
+	workspace
+		.pattern_spellings(document, declared)
+		.get(1)
+		.map_or_else(String::new, |rooted| format!(" (`{rooted}`)"))
 }
 
 /// How many sources the declaration keeps, with the verb agreeing.
