@@ -108,14 +108,18 @@ pub struct RenameSummary {
 ///
 /// Errors that the document's sources had before the rename, such as a
 /// missing source, stay with the declaration and do not refuse the plan.
+/// Neither does a series error of the old path that the new path does not
+/// have, such as an invalid or a duplicate version, since the rename
+/// resolves it.
 ///
 /// # Errors
 ///
 /// Refuses remote identities, files that have not been moved, an untracked
 /// destination, independent destination declarations, ambiguous on-file
 /// provenance, sources that cannot be re-expressed, conflicting reviewed
-/// members, broken seals, other errors that either path already has, and
-/// newly introduced configuration or integrity errors. A nearest lockfile of
+/// members, broken seals, series errors that the new path has, other errors
+/// that either path already has, and newly introduced configuration or
+/// integrity errors. A nearest lockfile of
 /// the destination that cannot be read also refuses
 /// ([`MutateError::InvalidLockfile`]), since it may already list the
 /// destination. Fails when the backend cannot read the repository.
@@ -251,10 +255,19 @@ fn refused(request: &RenameRequest, reason: &'static str) -> MutateError {
 	}
 }
 
+/// The errors about a document's place in its series. They come from its
+/// path, so a rename can resolve them; [`validate::integrity`] refuses those
+/// that the new path has.
+const SERIES: &[DiagnosticKind] = &[
+	DiagnosticKind::InvalidVersion,
+	DiagnosticKind::SeriesOverlap,
+	DiagnosticKind::DuplicateVersion,
+];
+
 /// The declaration to carry and its original site. A missing origin, the
-/// requested pair's temporary duplicate version and the [`CARRIED`] errors
-/// are tolerated; other errors must be corrected first. `old` and `new` are
-/// the request's two paths.
+/// [`CARRIED`] errors and the [`SERIES`] errors of the old path are
+/// tolerated; other errors must be corrected first. `old` and `new` are the
+/// request's two paths.
 fn origin<S: Snapshot, H: History>(
 	repo: &Repo<'_, S>,
 	history: &H,
@@ -271,9 +284,7 @@ fn origin<S: Snapshot, H: History>(
 			DiagnosticKind::MissingRecord,
 		];
 		tolerated.extend_from_slice(CARRIED);
-		if requested_pair_duplicates(repo.inventory, old, new) {
-			tolerated.push(DiagnosticKind::DuplicateVersion);
-		}
+		tolerated.extend_from_slice(SERIES);
 		repo.refuse_errors(&request.old, &tolerated)?;
 		if repo.inventory.claims_of(&request.new).next().is_some() {
 			return Err(refused(
@@ -332,28 +343,6 @@ fn origin<S: Snapshot, H: History>(
 		Placed::OnFile(old.clone()),
 		Location::field(old.clone(), crate::claims::FRONTMATTER_FIELD),
 	))
-}
-
-/// A temporary duplicate consists of exactly the requested missing old path
-/// and present destination in the same series and version. Other duplicates
-/// remain errors, and final verification still checks the destination.
-fn requested_pair_duplicates(
-	inventory: &Inventory,
-	old: &RepoPath,
-	new: &RepoPath,
-) -> bool {
-	inventory.series.iter().any(|series| {
-		let Some(member) = series.members.iter().find(|member| &member.path == old)
-		else {
-			return false;
-		};
-		let group: Vec<_> = series
-			.members
-			.iter()
-			.filter(|other| other.version == member.version)
-			.collect();
-		group.len() == 2 && group.iter().any(|member| &member.path == new)
-	})
 }
 
 /// Reads a path's declaration at `HEAD` when its configured adapter carries

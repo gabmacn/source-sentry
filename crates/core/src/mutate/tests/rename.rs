@@ -1202,6 +1202,129 @@ fn duplicate_versions_refuse_even_if_the_destination_was_already_unclaimed() {
 	);
 }
 
+/// Two series whose patterns overlap at `proposals/v<digits>-x.md`. The
+/// first also matches versions that its kind cannot read.
+const LOOSE_SERIES: &str = "series:\n  proposals:\n    pattern: 'proposals/v(?P<version>[^/]+)\\.md'\n    version-kind: integer\n    lifecycle: records-only\n  extras:\n    pattern: 'proposals/v(?P<version>\\d+)-x\\.md'\n    version-kind: integer\n    lifecycle: records-only\n";
+
+/// `check` advises renaming a file whose version is invalid or shared, or
+/// that matches two series, so the rename that resolves the error is
+/// accepted. One after which the document still has such an error is
+/// refused, and names the new path.
+#[test]
+fn a_rename_resolves_a_series_error_of_the_old_path() {
+	let config = format!("{BASE}{LOOSE_SERIES}");
+	let plan_beside = |old: &str, new: &str, others: &[&str]| {
+		let entries: Vec<_> = others
+			.iter()
+			.chain([&old])
+			.map(|document| (*document, "{}"))
+			.collect();
+		let lock = lockfile(&entries, &[]);
+		let mut files = vec![
+			(".source-sentry/source-sentry.yaml", config.as_str()),
+			("source-sentry.lock", &lock),
+			(new, PLAIN),
+		];
+		files.extend(others.iter().map(|other| (*other, PLAIN)));
+		let tree = Tree::new(&files);
+		let result = plan(&tree, old, new);
+		(tree, result)
+	};
+
+	for (old, new, others) in [
+		("proposals/vdraft.md", "proposals/v2.md", &[][..]),
+		("proposals/v1-x.md", "proposals/v2.md", &[]),
+		("proposals/v01.md", "proposals/v2.md", &["proposals/v1.md"]),
+		("proposals/v1.md", "proposals/v2.md", &["proposals/v01.md"]),
+		("proposals/vdraft.md", "docs/guide.md", &[]),
+	] {
+		let (tree, result) = plan_beside(old, new, others);
+		assert!(tree.inventory.has_errors(), "{old}");
+		let planned = result.unwrap_or_else(|error| panic!("{old}: {error}"));
+		tree.apply(&planned.plan).assert_clean();
+	}
+
+	for (old, new, others, kind) in [
+		(
+			"proposals/vdraft.md",
+			"proposals/vnext.md",
+			&[][..],
+			DiagnosticKind::InvalidVersion,
+		),
+		(
+			"proposals/vdraft.md",
+			"proposals/v1-x.md",
+			&[],
+			DiagnosticKind::SeriesOverlap,
+		),
+		(
+			"proposals/v01.md",
+			"proposals/v001.md",
+			&["proposals/v1.md"],
+			DiagnosticKind::DuplicateVersion,
+		),
+		(
+			"proposals/vdraft.md",
+			"proposals/v2.md",
+			&["proposals/v02.md"],
+			DiagnosticKind::DuplicateVersion,
+		),
+	] {
+		let (_, result) = plan_beside(old, new, others);
+		let Err(MutateError::DocumentHasErrors {
+			document,
+			diagnostics,
+		}) = result
+		else {
+			panic!("{old} to {new} must refuse: {result:?}");
+		};
+		assert_eq!(document, local(new));
+		assert!(
+			diagnostics.iter().all(|diagnostic| diagnostic.kind == kind),
+			"{old} to {new}: {diagnostics:?}"
+		);
+	}
+}
+
+/// Renaming one of three files with the same version leaves the other two,
+/// whose error was there before.
+#[test]
+fn a_rename_out_of_a_larger_group_of_equal_versions_is_accepted() {
+	for old in ["proposals/v001.md", "proposals/v01.md", "proposals/v1.md"] {
+		let members = ["proposals/v001.md", "proposals/v01.md", "proposals/v1.md"];
+		let mut files = vec![
+			(
+				".source-sentry/source-sentry.yaml",
+				series_config("records-only"),
+			),
+			(
+				"source-sentry.lock",
+				lockfile(&members.map(|member| (member, "{}")), &[]),
+			),
+			("proposals/v2.md", PLAIN.to_owned()),
+		];
+		files.extend(
+			members
+				.into_iter()
+				.filter(|member| *member != old)
+				.map(|member| (member, PLAIN.to_owned())),
+		);
+		let files: Vec<_> = files
+			.iter()
+			.map(|(file, contents)| (*file, contents.as_str()))
+			.collect();
+		let tree = Tree::new(&files);
+
+		let planned = plan(&tree, old, "proposals/v2.md")
+			.unwrap_or_else(|error| panic!("{old}: {error}"));
+
+		let after = tree.apply(&planned.plan);
+		assert!(after.inventory.diagnostics.iter().all(|diagnostic| {
+			diagnostic.document != Some(local("proposals/v2.md"))
+		}));
+	}
+}
+
 /// The old file must be absent and declared; the new one must be present
 /// and unclaimed. Remote identities are refused by the core too.
 #[test]
