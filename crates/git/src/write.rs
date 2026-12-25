@@ -56,8 +56,8 @@ use std::{
 	io,
 };
 
-use source_sentry_core::model::RecordedPaths;
-use source_sentry_core::mutate::canonical_problem;
+use source_sentry_core::model::{PathDisplay, RecordedPaths};
+use source_sentry_core::mutate::{RenderContext, canonical_problem};
 use source_sentry_core::ports::{
 	BackendError, Canonical, ObjectId, PlannedWrite, Precondition, Refusal,
 	RepoPath, WritePlan,
@@ -79,14 +79,16 @@ use crate::{
 ///
 /// Every variant except [`ApplyError::RollbackFailed`] guarantees that no file
 /// was changed.
+///
+/// Its `Display` names files by their repository paths;
+/// [`ApplyError::message`] names them as a given reader sees them.
 #[derive(Debug, thiserror::Error)]
+#[error("{}", self.message(&RecordedPaths))]
 pub enum ApplyError {
 	/// The plan names the same path more than once: twice among its writes,
 	/// twice among its deletes, or once in each.
-	#[error("the write plan names {0} more than once")]
 	DuplicatePath(RepoPath),
 	/// A target cannot be written or deleted safely.
-	#[error("cannot change {path}: {reason}")]
 	Unwritable {
 		/// The target.
 		path: RepoPath,
@@ -101,7 +103,6 @@ pub enum ApplyError {
 	/// they were read for the plan, although git would store them as the
 	/// same object: line endings, or the text inside an `$Id$` keyword, are
 	/// content another program wrote, so the file is kept.
-	#[error("{}", stale(path, expected.as_ref(), actual.as_ref()))]
 	Stale {
 		/// The target.
 		path: RepoPath,
@@ -113,10 +114,6 @@ pub enum ApplyError {
 	},
 	/// A target's current content cannot be canonicalized, so the plan's
 	/// expectation cannot be checked.
-	#[error(
-		"cannot verify {path}: {}",
-		canonical_problem(&RecordedPaths, path, reason)
-	)]
 	Unverifiable {
 		/// The target.
 		path: RepoPath,
@@ -124,14 +121,12 @@ pub enum ApplyError {
 		reason: Refusal,
 	},
 	/// A target changed during verification or appeared at placement time.
-	#[error("{0} changed while the write plan was being verified")]
 	ChangedDuringVerification(RepoPath),
 	/// The backend failed before anything was changed.
 	#[error(transparent)]
 	Backend(#[from] BackendError),
 	/// Writing a file failed. Every change already made was undone, so
 	/// nothing changed.
-	#[error("cannot write {path}; nothing was changed")]
 	WriteFailed {
 		/// The target that could not be written.
 		path: RepoPath,
@@ -143,7 +138,6 @@ pub enum ApplyError {
 	/// change already made was undone, the index included, so nothing
 	/// changed; the plan can be applied again once the cause, such as another
 	/// git process holding `index.lock`, is gone.
-	#[error("cannot mark {} intent-to-add; nothing was changed", list(paths))]
 	IntentToAddFailed {
 		/// The files the plan would have created.
 		paths: Vec<RepoPath>,
@@ -153,7 +147,6 @@ pub enum ApplyError {
 	},
 	/// Deleting a file failed. Every change already made was undone, so
 	/// nothing changed.
-	#[error("cannot delete {path}; nothing was changed")]
 	DeleteFailed {
 		/// The file that could not be deleted.
 		path: RepoPath,
@@ -175,7 +168,6 @@ pub enum ApplyError {
 	/// to its first 64 bytes. Backup recovery details appear in the error
 	/// chain. When marking failed, `path` is the first created file and the
 	/// error chain includes the [`BackendError`].
-	#[error("{}", rollback_failure(path, unrestored, changed))]
 	RollbackFailed {
 		/// The target whose change failed.
 		path: RepoPath,
@@ -188,6 +180,52 @@ pub enum ApplyError {
 		/// or deleted them, which were left as they are rather than restored.
 		changed: Vec<RepoPath>,
 	},
+}
+
+impl ApplyError {
+	/// The message, with its files and any command it advises written by
+	/// `context`.
+	pub fn message<C: RenderContext + ?Sized>(&self, context: &C) -> String {
+		match self {
+			Self::DuplicatePath(path) => {
+				format!("the write plan names {} more than once", context.path(path))
+			}
+			Self::Unwritable { path, reason } => {
+				format!("cannot change {}: {reason}", context.path(path))
+			}
+			Self::Stale {
+				path,
+				expected,
+				actual,
+			} => stale(&context.path(path), expected.as_ref(), actual.as_ref()),
+			Self::Unverifiable { path, reason } => format!(
+				"cannot verify {}: {}",
+				context.path(path),
+				canonical_problem(context, path, reason)
+			),
+			Self::ChangedDuringVerification(path) => format!(
+				"{} changed while the write plan was being verified",
+				context.path(path)
+			),
+			Self::Backend(error) => error.to_string(),
+			Self::WriteFailed { path, .. } => {
+				format!("cannot write {}; nothing was changed", context.path(path))
+			}
+			Self::IntentToAddFailed { paths, .. } => format!(
+				"cannot mark {} intent-to-add; nothing was changed",
+				list(context, paths)
+			),
+			Self::DeleteFailed { path, .. } => {
+				format!("cannot delete {}; nothing was changed", context.path(path))
+			}
+			Self::RollbackFailed {
+				path,
+				unrestored,
+				changed,
+				..
+			} => rollback_failure(context, path, unrestored, changed),
+		}
+	}
 }
 
 /// A checked application failed in the backend or in the caller's validator.
@@ -248,9 +286,9 @@ fn describe(id: Option<&ObjectId>) -> String {
 	id.map_or_else(|| "no file".to_owned(), ToString::to_string)
 }
 
-/// The message of an [`ApplyError::Stale`].
+/// The message of an [`ApplyError::Stale`] for the file shown as `path`.
 fn stale(
-	path: &RepoPath,
+	path: &str,
 	expected: Option<&ObjectId>,
 	actual: Option<&ObjectId>,
 ) -> String {
@@ -331,11 +369,11 @@ fn saved_as_same_object(path: &RepoPath, expected: &ObjectId) -> ApplyError {
 	}
 }
 
-/// Joins paths for a message.
-fn list(paths: &[RepoPath]) -> String {
+/// Joins paths, as `context` shows them, for a message.
+fn list<C: PathDisplay + ?Sized>(context: &C, paths: &[RepoPath]) -> String {
 	paths
 		.iter()
-		.map(ToString::to_string)
+		.map(|path| context.path(path))
 		.collect::<Vec<_>>()
 		.join(", ")
 }
@@ -343,14 +381,15 @@ fn list(paths: &[RepoPath]) -> String {
 /// The message of an [`ApplyError::RollbackFailed`]: the change that failed,
 /// the paths that could not be restored, and those left as another program
 /// changed them.
-fn rollback_failure(
+fn rollback_failure<C: PathDisplay + ?Sized>(
+	context: &C,
 	path: &RepoPath,
 	unrestored: &[RepoPath],
 	changed: &[RepoPath],
 ) -> String {
-	let mut parts = vec![format!("cannot change {path}")];
+	let mut parts = vec![format!("cannot change {}", context.path(path))];
 	if !unrestored.is_empty() {
-		parts.push(format!("cannot restore {}", list(unrestored)));
+		parts.push(format!("cannot restore {}", list(context, unrestored)));
 	}
 	if !changed.is_empty() {
 		let (state, pronoun) = if changed.len() == 1 {
@@ -361,7 +400,7 @@ fn rollback_failure(
 		parts.push(format!(
 			"left {} as {state}, because another program changed {pronoun} \
 			 meanwhile",
-			list(changed)
+			list(context, changed)
 		));
 	}
 	match parts.split_last() {

@@ -10,9 +10,7 @@ use std::io::{self, BufRead as _, IsTerminal as _};
 
 use source_sentry_core::mutate::{CompletionCheck, MutateError, Planned};
 use source_sentry_core::ports::{Precondition, RepoPath, Snapshot, WritePlan};
-use source_sentry_git::{
-	ApplyError, CheckedApplyError, Unwritable, WorkingTreeSnapshot,
-};
+use source_sentry_git::{ApplyError, CheckedApplyError, WorkingTreeSnapshot};
 
 use crate::cli::ConfirmArgs;
 use crate::exit::{self, Failure};
@@ -277,13 +275,7 @@ fn preview_notes(workspace: &Workspace, plan: &WritePlan, text: &mut String) {
 	};
 	for blocker in blockers {
 		match blocker {
-			ApplyError::Unwritable {
-				path,
-				reason:
-					reason @ (Unwritable::Ignored
-					| Unwritable::SparseCheckout
-					| Unwritable::TemporaryIndex),
-			} => {
+			ApplyError::Unwritable { path, reason } => {
 				let _ = write!(
 					text,
 					"\n\nPreview note: cannot currently change {}: {reason}.",

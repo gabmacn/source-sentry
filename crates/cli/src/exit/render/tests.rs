@@ -19,8 +19,10 @@ use source_sentry_core::model::{
 use source_sentry_core::mutate::{
 	Expectation, Mismatch, MutateError, Placement, Target,
 };
-use source_sentry_core::ports::{BackendError, BackendErrorKind, Refusal};
-use source_sentry_git::{ApplyError, AssumeUnchangedPlaceholder};
+use source_sentry_core::ports::{
+	BackendError, BackendErrorKind, HashAlgorithm, ObjectId, Refusal,
+};
+use source_sentry_git::{ApplyError, AssumeUnchangedPlaceholder, Unwritable};
 
 use super::super::Failure;
 use crate::commands::load;
@@ -671,6 +673,89 @@ fn other_failures_print_exactly() {
 
 	assert_eq!(text, OTHER_FAILURES, "\n{text}");
 }
+
+/// Every failure to apply a plan names its files from the directory the
+/// command runs in, as the plan does, also when it is the cause of a failed
+/// rollback.
+#[test]
+fn failures_to_apply_a_plan_name_files_from_the_current_directory() {
+	let repository = repository();
+	let workspace =
+		Workspace::open(Some(&repository.path().join("docs/sub"))).unwrap();
+	let path = |name: &str| RepoPath::new(name).unwrap();
+	let lockfile = || path("docs/sub/a.lock");
+	let denied = || std::io::Error::other("denied");
+	let oid = |digit: &str| {
+		Some(ObjectId::new(HashAlgorithm::Sha1, &digit.repeat(40)).unwrap())
+	};
+
+	let failures = [
+		ApplyError::DuplicatePath(lockfile()),
+		ApplyError::Unwritable {
+			path: lockfile(),
+			reason: Unwritable::NotAFile,
+		},
+		ApplyError::Stale {
+			path: lockfile(),
+			expected: oid("a"),
+			actual: None,
+		},
+		ApplyError::Stale {
+			path: lockfile(),
+			expected: oid("a"),
+			actual: oid("a"),
+		},
+		ApplyError::ChangedDuringVerification(lockfile()),
+		ApplyError::WriteFailed {
+			path: lockfile(),
+			source: denied(),
+		},
+		ApplyError::DeleteFailed {
+			path: lockfile(),
+			source: denied(),
+		},
+		ApplyError::IntentToAddFailed {
+			paths: vec![lockfile(), path("src/b.lock")],
+			source: BackendError::new(BackendErrorKind::GitExecutable, denied()),
+		},
+		ApplyError::RollbackFailed {
+			path: lockfile(),
+			source: std::io::Error::other(ApplyError::ChangedDuringVerification(
+				path("docs/c.lock"),
+			)),
+			unrestored: vec![path("docs/d.lock")],
+			changed: vec![path("src/b.lock")],
+		},
+	];
+	let text: String = failures
+		.iter()
+		.map(|error| Failure::apply(&workspace, error).message + "\n")
+		.collect();
+
+	assert_eq!(text, APPLY_FAILURES, "\n{text}");
+}
+
+/// The expected messages of
+/// [`failures_to_apply_a_plan_name_files_from_the_current_directory`].
+const APPLY_FAILURES: &str = "\
+the write plan names a.lock more than once; nothing was changed
+cannot change a.lock: it is not a regular file; nothing was changed
+a.lock changed since the plan was made: expected \
+sha1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, found no file; nothing was \
+changed. Run the command again for a fresh preview
+a.lock changed since the plan was made: its bytes differ, although git would \
+store them as the same object, sha1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; \
+nothing was changed. Run the command again for a fresh preview
+a.lock changed while the write plan was being verified; nothing was changed. \
+Run the command again for a fresh preview
+cannot write a.lock; nothing was changed: denied
+cannot delete a.lock; nothing was changed: denied
+cannot mark a.lock, ../../src/b.lock intent-to-add; nothing was changed: the \
+repository backend failed (the git executable is missing or failed): denied
+cannot change a.lock, cannot restore ../d.lock, and left ../../src/b.lock as \
+it is, because another program changed it meanwhile: ../c.lock changed while \
+the write plan was being verified
+";
 
 /// The expected transcript of [`refusals_print_exactly_from_the_root`].
 const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration cannot be placed in src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`

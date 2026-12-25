@@ -125,16 +125,7 @@ impl Failure {
 	/// that an earlier command created and git does not track yet: snapshots
 	/// list git's index, so the hint says to add it.
 	pub(crate) fn apply(workspace: &Workspace, error: &ApplyError) -> Self {
-		let mut message = match error {
-			// The advice names a command, which is written to run where the
-			// user started.
-			ApplyError::Unverifiable { path, reason } => format!(
-				"cannot verify {}: {}",
-				workspace.display_path(path),
-				canonical_problem(workspace, path, reason)
-			),
-			_ => chain_in(workspace, error),
-		};
+		let mut message = chain_in(workspace, error);
 		// A failed write, deletion or intent-to-add already says that nothing
 		// was changed, and a failed rollback must not say it.
 		if !matches!(
@@ -215,22 +206,22 @@ fn refusal_code(error: &MutateError) -> u8 {
 
 /// An error and each of its sources, joined with `: `, skipping a source
 /// whose message the error already includes.
-fn chain(error: &dyn Error) -> String {
+fn chain(error: &(dyn Error + 'static)) -> String {
 	chain_shown(error, ToString::to_string)
 }
 
-/// [`chain`], with any git command a source advises written to run where
-/// the user started.
-fn chain_in(workspace: &Workspace, error: &dyn Error) -> String {
+/// [`chain`], with any git command an error advises written to run where the
+/// user started, and the files of a failed write plan displayed from there.
+fn chain_in(workspace: &Workspace, error: &(dyn Error + 'static)) -> String {
 	chain_shown(error, |cause| render::cause(workspace, cause))
 }
 
-/// [`chain`], with each source's message written by `show`.
+/// [`chain`], with the message of each error written by `show`.
 fn chain_shown(
-	error: &dyn Error,
+	error: &(dyn Error + 'static),
 	show: impl Fn(&(dyn Error + 'static)) -> String,
 ) -> String {
-	let mut message = error.to_string();
+	let mut message = show(error);
 	let mut source = error.source();
 	while let Some(cause) = source {
 		let text = show(cause);

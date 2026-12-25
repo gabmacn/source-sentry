@@ -4,12 +4,14 @@ mod mutation;
 #[cfg(test)]
 mod tests;
 
+use std::io;
+
 use source_sentry_core::claims::Inventory;
 use source_sentry_core::config::ConfigError;
 use source_sentry_core::model::RepoPath;
 use source_sentry_core::mutate::MutateError;
 use source_sentry_core::ports::Refusal;
-use source_sentry_git::AssumeUnchangedPlaceholder;
+use source_sentry_git::{ApplyError, AssumeUnchangedPlaceholder};
 
 use self::mutation::WorkspaceContext;
 use crate::workspace::Workspace;
@@ -35,17 +37,32 @@ pub(crate) fn canonical_problem(
 	)
 }
 
-/// One source of an error, with any git command it advises written to run
-/// where the user started.
+/// An error or one of its sources, with any git command it advises written
+/// to run where the user started, and the files of a failed write plan
+/// displayed from there.
 pub(super) fn cause(
 	workspace: &Workspace,
 	cause: &(dyn std::error::Error + 'static),
 ) -> String {
-	match cause.downcast_ref::<AssumeUnchangedPlaceholder>() {
-		Some(placeholder) => {
-			placeholder.message(&WorkspaceContext::new(workspace, None))
-		}
-		None => cause.to_string(),
+	let context = WorkspaceContext::new(workspace, None);
+
+	// The I/O error of a failed rollback can wrap the failure that caused the
+	// rollback.
+	let plan_failure = cause.downcast_ref::<ApplyError>().or_else(|| {
+		cause
+			.downcast_ref::<io::Error>()?
+			.get_ref()?
+			.downcast_ref::<ApplyError>()
+	});
+
+	if let Some(error) = plan_failure {
+		error.message(&context)
+	} else if let Some(placeholder) =
+		cause.downcast_ref::<AssumeUnchangedPlaceholder>()
+	{
+		placeholder.message(&context)
+	} else {
+		cause.to_string()
 	}
 }
 

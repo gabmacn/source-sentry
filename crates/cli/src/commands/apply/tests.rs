@@ -11,7 +11,7 @@ use source_sentry_git::ApplyError;
 use crate::exit::Failure;
 use crate::workspace::Workspace;
 
-use super::{applied, exit, files, write_confirmation};
+use super::{applied, exit, files, preview_notes, write_confirmation};
 
 /// A plan that creates both a new file and a tracked file deleted from the
 /// working tree speaks of the mark for the new file only.
@@ -123,6 +123,28 @@ fn a_confirmation_that_cannot_be_shown_fails() {
 		failure.message.contains("standard error"),
 		"{}",
 		failure.message
+	);
+}
+
+/// A dry run states a target that cannot be written as the blocker it is,
+/// naming the file from the directory the command runs in, as the plan does.
+#[test]
+fn a_preview_states_an_unwritable_target_from_the_current_directory() {
+	let repo = Repo::new();
+	fs::create_dir_all(repo.path("docs/source-sentry.lock")).unwrap();
+	let workspace = Workspace::open(Some(&repo.path("docs"))).unwrap();
+
+	let mut text = String::new();
+	preview_notes(
+		&workspace,
+		&creating(&["docs/source-sentry.lock"]),
+		&mut text,
+	);
+
+	assert_eq!(
+		text,
+		"\n\nPreview note: cannot currently change source-sentry.lock: it is \
+		 not a regular file."
 	);
 }
 
