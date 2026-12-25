@@ -306,6 +306,9 @@ the source as declared. A file that is no document but that documents cite,
 such as `explain src/auth.rs`, is explained as a source, by the same list. A
 context named with `--context` must exist in the source's own project.
 An unknown context is reported alongside the citations and sets exit 3.
+A document that an error keeps out of the evaluation, such as a declaration
+that `check` reports as `outside-authority`, is explained by that error,
+with the exit code that `check` gives.
 If the source's own project has an invalid config, `explain` reports the
 configuration error and exits 3. It lists the direct citations it could
 read from projects that loaded and names the invalid project as the
@@ -320,8 +323,9 @@ run from the same place, the two commands then agree. A note names the
 projects that were not searched. An unreadable lockfile or config among the
 searched projects, which may hide a citing document, sets the exit code to
 3, as it does for `impact`. With a valid context, a name that matches
-nothing and that no document cites exits 2. The message names any error
-in the search, since it may hide a document that cites the name.
+nothing, that no error is about and that no document cites exits 2. The
+message names any error in the search, since it may hide a document that
+cites the name.
 
 ## Comparing documentation policy
 

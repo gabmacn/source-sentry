@@ -865,6 +865,97 @@ fn stranded_declaration_advice_uses_the_nearest_lockfile_in_its_project() {
 	}
 }
 
+/// A declaration that an outer lockfile still holds for a document of a
+/// nested project is an error, not a tracked document. `explain` shows that
+/// error with the exit code `check` gives, for a document that others cite
+/// too.
+#[test]
+fn a_stranded_declaration_is_explained_by_its_error() {
+	let repo = nested();
+	repo.write("app/child/cited.md", "# Cited\n");
+	repo.write("app/child/stranded.md", "# Stranded\n");
+	repo.write(
+		"app/source-sentry.lock",
+		r#"{"schema":1,"documents":{"guide.md":{"sources":[
+			{"path":"child/cited.md"}
+		]}},"retired":{}}"#,
+	);
+	repo.write(
+		"source-sentry.lock",
+		&reviewed_lockfile(&["app/child/cited.md", "app/child/stranded.md"]),
+	);
+	repo.commit_at("2026-11-01T12:00:00Z");
+
+	for (prefix, directory) in [(&[][..], "app/"), (&["-C", "app"][..], "")] {
+		for (file, citing) in [("cited.md", true), ("stranded.md", false)] {
+			let path = format!("{directory}child/{file}");
+			let explain = [prefix, &["explain", &path, "--at", AT]].concat();
+			let run = repo.run(&explain);
+			run.expect_code(3);
+			let text = &run.stdout;
+			assert!(text.starts_with(&path), "{text}");
+			assert_eq!(outside_authority_lines(text).len(), 1, "{text}");
+			assert!(
+				outside_authority_lines(text)[0]
+					.contains(&format!("track {path} --from")),
+				"{text}"
+			);
+			assert_eq!(
+				text.contains("cited directly by 1 document"),
+				citing,
+				"{text}"
+			);
+			assert!(
+				text.contains("not evaluated, because of the errors below"),
+				"{text}"
+			);
+
+			let quiet = repo.run(&[&["--quiet"], explain.as_slice()].concat());
+			quiet.expect_code(3);
+			assert_eq!(quiet.stdout, "");
+			assert_eq!(
+				outside_authority_lines(&quiet.stderr).len(),
+				1,
+				"{}",
+				quiet.stderr
+			);
+		}
+	}
+
+	repo
+		.run(&["explain", "app/child/other.md", "--at", AT])
+		.expect_code(2);
+}
+
+/// A document outside every documentation root whose on-file declaration
+/// cannot be read is neither tracked nor unclaimed, so the error about its
+/// declaration explains it.
+#[test]
+fn an_unreadable_declaration_outside_every_root_is_explained_by_its_error() {
+	let repo = TestRepo::init();
+	repo.write(
+		"notes/page.md",
+		"---\nsource-sentry:\n  sources: 3\n---\n# Page\n",
+	);
+	repo.commit_at("2026-11-01T12:00:00Z");
+
+	let check = repo.run(&["check", "--at", AT]);
+	check.expect_code(3);
+	assert!(
+		check.stdout.contains("invalid-declaration"),
+		"{}",
+		check.stdout
+	);
+
+	let explain = repo.run(&["explain", "notes/page.md", "--at", AT]);
+	explain.expect_code(3);
+	assert!(
+		explain.stdout.contains("invalid-declaration"),
+		"{}",
+		explain.stdout
+	);
+}
+
 /// A document declared both in its own project and in the project above
 /// fails two authority checks that give the same advice: the advice is
 /// printed once, and the summary and the JSON report still count both.

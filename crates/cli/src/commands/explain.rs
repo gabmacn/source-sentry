@@ -40,8 +40,8 @@ const WINDOWS_SHOWN: usize = 12;
 ///
 /// # Errors
 ///
-/// Exit 2 when nothing evaluated matches the argument, and the evaluation's
-/// failures otherwise.
+/// Exit 2 when nothing evaluated, no error and no citation matches the
+/// argument, and the evaluation's failures otherwise.
 ///
 /// The documents that cite a file are searched from `origin`, where the
 /// command runs, and the projects nested in it, whatever the file's own
@@ -121,13 +121,7 @@ fn run_in<S: Snapshot>(
 	let mut errors = Vec::new();
 	for subject in subjects {
 		let own = own_diagnostics(&evaluation, subject);
-		for diagnostic in &own {
-			code = code.max(match diagnostic.severity() {
-				Severity::Warning => exit::SUCCESS,
-				Severity::Configuration | Severity::Integrity => exit::CONFIGURATION,
-				Severity::Operational => exit::OPERATIONAL,
-			});
-		}
+		code = code.max(errors_code(own.iter().copied()));
 		errors.extend(super::check::diagnostic_lines(
 			workspace,
 			own
@@ -205,8 +199,11 @@ fn partial_citations<S: Snapshot>(
 	Ok(())
 }
 
-/// Explains a file by its direct citations when it has no subject of its own.
-/// The selected context must still be valid in the file's project.
+/// Explains a name that has no subject of its own: by the errors about that
+/// document, which kept it from being evaluated, such as a declaration that
+/// lies outside the document's project, by the documents that cite it
+/// directly, or by both. The selected context must still be valid in the
+/// file's project.
 fn explain_source<S: Snapshot>(
 	workspace: &Workspace,
 	snapshot: &S,
@@ -216,64 +213,116 @@ fn explain_source<S: Snapshot>(
 	failure: Failure,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	let context_errors = super::check::diagnostic_lines(
-		workspace,
-		evaluation.diagnostics.iter().filter(|diagnostic| {
-			evaluation.context.is_none() && stops_judgement(diagnostic)
-		}),
-	);
+	let named = parse_document(&args.subject)
+		.ok()
+		.and_then(|document| workspace.document(&document).ok());
+	let is_about = |diagnostic: &Diagnostic| {
+		named
+			.as_ref()
+			.is_some_and(|document| diagnostic.concerns(document))
+	};
+	let errors: Vec<&Diagnostic> = evaluation
+		.diagnostics
+		.iter()
+		.filter(|diagnostic| diagnostic.severity().is_fatal())
+		.filter(|diagnostic| {
+			is_about(diagnostic)
+				|| (evaluation.context.is_none() && stops_judgement(diagnostic))
+		})
+		.collect();
+	let is_unevaluated = errors.iter().any(|diagnostic| is_about(diagnostic));
+	let error_code = errors_code(errors.iter().copied());
+	let error_lines = super::check::diagnostic_lines(workspace, errors);
 	let refusing = |failure| {
-		if context_errors.is_empty() {
+		if error_lines.is_empty() {
 			failure
 		} else {
-			Failure::new(exit::CONFIGURATION, context_errors.join("\n"))
+			Failure::new(error_code, error_lines.join("\n"))
 		}
 	};
 
-	let rev = args.evaluation.rev.as_deref();
-	let Some((path, _)) =
-		local_path(workspace, snapshot, rev.is_none(), &args.subject)?
-	else {
+	let Some(document) = &named else {
 		return Err(refusing(failure));
 	};
-	let (answer, search) =
-		super::impact::citations_in(workspace, snapshot, origin, &path)?;
-	// A warning about a file that is no subject is why it is none.
-	let document = DocumentId::Local(path.clone());
-	let warnings = super::check::diagnostic_lines(
-		workspace,
-		evaluation.diagnostics.iter().filter(|diagnostic| {
-			diagnostic.severity() == Severity::Warning
-				&& diagnostic.concerns(&document)
-		}),
-	);
-	if answer.documents.is_empty() {
-		let mut failure = failure;
-		for warning in &warnings {
-			let _ = write!(failure.message, "\n  {warning}");
+	let rev = args.evaluation.rev.as_deref();
+	let citations =
+		match local_path(workspace, snapshot, rev.is_none(), &args.subject)? {
+			Some((path, _)) => {
+				let (answer, search) =
+					super::impact::citations_in(workspace, snapshot, origin, &path)?;
+				Some((path, answer, search))
+			}
+			None => None,
+		};
+	let warnings = warnings_about(workspace, evaluation, document);
+	if !is_unevaluated {
+		match &citations {
+			None => return Err(refusing(failure)),
+			Some((_, answer, search)) if answer.documents.is_empty() => {
+				let mut failure = failure;
+				for warning in &warnings {
+					let _ = write!(failure.message, "\n  {warning}");
+				}
+				return Err(refusing(unanswered(workspace, failure, search)));
+			}
+			Some(_) => {}
 		}
-		return Err(refusing(unanswered(workspace, failure, &search)));
 	}
 
-	let mut code = search.code();
-	if !context_errors.is_empty() {
-		code = code.max(exit::CONFIGURATION);
+	let mut code = error_code;
+	let mut search_lines = Vec::new();
+	if let Some((_, _, search)) = &citations {
+		code = code.max(search.code());
+		search_lines = search.error_lines(workspace);
 	}
 	if printer.is_quiet() {
-		write_errors(
-			context_errors
-				.into_iter()
-				.chain(search.error_lines(workspace)),
-		);
-	} else {
-		let mut text = source(workspace, evaluation, &path, rev, &answer, &search);
-		append_diagnostics(
-			&mut text,
-			context_errors.into_iter().chain(warnings).collect(),
-		);
-		printer.print(&text);
+		write_errors(error_lines.into_iter().chain(search_lines));
+		return Ok(code);
 	}
+
+	let mut text = without_subject(
+		workspace,
+		evaluation,
+		document,
+		rev,
+		is_unevaluated,
+		citations.as_ref(),
+	);
+	append_diagnostics(
+		&mut text,
+		error_lines.into_iter().chain(warnings).collect(),
+	);
+	printer.print(&text);
 	Ok(code)
+}
+
+/// The warnings about a document without a subject of its own, which say why
+/// it has none.
+fn warnings_about(
+	workspace: &Workspace,
+	evaluation: &Evaluation,
+	document: &DocumentId,
+) -> Vec<String> {
+	let warnings = evaluation.diagnostics.iter().filter(|diagnostic| {
+		diagnostic.severity() == Severity::Warning && diagnostic.concerns(document)
+	});
+	super::check::diagnostic_lines(workspace, warnings)
+}
+
+/// The exit code that `diagnostics` give the explanation they belong to, by
+/// the rule of `check`.
+fn errors_code<'a>(
+	diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
+) -> u8 {
+	diagnostics
+		.into_iter()
+		.map(|diagnostic| match diagnostic.severity() {
+			Severity::Warning => exit::SUCCESS,
+			Severity::Configuration | Severity::Integrity => exit::CONFIGURATION,
+			Severity::Operational => exit::OPERATIONAL,
+		})
+		.max()
+		.unwrap_or(exit::SUCCESS)
 }
 
 /// Adds the explanation's diagnostics when any concern the subject.
@@ -358,34 +407,48 @@ fn local_path<S: Snapshot>(
 	Ok((!directory).then_some((path, tracked)))
 }
 
-/// A file that is no document but that documents cite: the documents that
-/// cite it directly, in the snapshot that `rev` selects.
-fn source(
+/// A name without a subject of its own: whether errors keep it from being
+/// evaluated, and the documents that cite it directly, in the snapshot that
+/// `rev` selects. A remote document has no path to cite, so no `citations`.
+fn without_subject(
 	workspace: &Workspace,
 	evaluation: &Evaluation,
-	path: &RepoPath,
+	document: &DocumentId,
 	rev: Option<&str>,
-	answer: &Impact,
-	search: &Search,
+	is_unevaluated: bool,
+	citations: Option<&(RepoPath, Impact, Search)>,
 ) -> String {
-	let mut text = output::bold(&workspace.display_path(path));
+	let mut text = output::bold(&workspace.display_document(document));
 	text.push('\n');
 	text.push_str(&output::dim(&describe::header(evaluation)));
 	text.push_str("\n\n");
-	table(
-		&mut text,
-		&[(
+
+	let mut rows = Vec::new();
+	if is_unevaluated {
+		rows.push((
+			"Document",
+			"not evaluated, because of the errors below".to_owned(),
+		));
+	}
+	if let Some((_, answer, _)) = citations
+		&& !answer.documents.is_empty()
+	{
+		rows.push((
 			"File",
 			format!(
 				"a source, cited directly by {}",
 				describe::count(answer.documents.len(), "document", "documents")
 			),
-		)],
-	);
-	heading(&mut text, "Cited by");
-	text.push_str(&super::impact::cited_by(
-		workspace, path, rev, answer, search,
-	));
+		));
+	}
+	table(&mut text, &rows);
+
+	if let Some((path, answer, search)) = citations {
+		heading(&mut text, "Cited by");
+		text.push_str(&super::impact::cited_by(
+			workspace, path, rev, answer, search,
+		));
+	}
 	text
 }
 
