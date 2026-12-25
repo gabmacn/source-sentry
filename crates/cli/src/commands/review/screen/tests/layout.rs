@@ -28,6 +28,20 @@ fn rows_wrap_by_the_cells_each_character_takes() {
 	assert_eq!(text::wrap("", 5), [""]);
 }
 
+/// Text cut at its start keeps its end within the cells it is given: a wide
+/// character is kept or cut whole, and a combining mark stays with its
+/// letter.
+#[test]
+fn text_cut_at_its_start_keeps_its_end() {
+	assert_eq!(text::fit_end("abcdef", 6), "abcdef");
+	assert_eq!(text::fit_end("abcdef", 5), "…cdef");
+	assert_eq!(text::fit_end("名字名字", 5), "…名字");
+	assert_eq!(text::fit_end("名字名字", 6), "…名字");
+	assert_eq!(text::fit_end("abe\u{301}f", 3), "…e\u{301}f");
+	assert_eq!(text::fit_end("ab", 1), "…");
+	assert_eq!(text::fit_end("ab", 0), "");
+}
+
 /// A sentence breaks between its words, measured in the cells they take,
 /// and a word longer than a row breaks within itself.
 #[test]

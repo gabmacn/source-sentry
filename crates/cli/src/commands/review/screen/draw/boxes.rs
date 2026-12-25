@@ -11,7 +11,7 @@ use super::super::super::session::Comparison;
 use super::super::super::state::{Key as Id, Named as _};
 use super::super::super::{Batch, BulkReread};
 use super::super::app::{App, Kept, Listed, Overlay, Past, Shown, Target};
-use super::super::text::{fit, fit_path, width, wrap, wrap_words};
+use super::super::text::{fit, fit_end, fit_path, width, wrap, wrap_words};
 use super::pane::thumb;
 use super::{
 	ADDED, BLUE, CREAM, DIM, DIM_BLUE, FAINT, INK, NOT_DUE, Pen, REMOVED, dim,
@@ -154,13 +154,11 @@ pub(super) fn overlay_box(
 			]) {
 				pen.text(inside.x, y, line, dim(), inside.width);
 			}
-			let end = pen.text(
-				inside.x,
-				inside.y + 2,
-				name,
-				strong(),
-				inside.width.saturating_sub(1),
-			);
+			// The end of a long name stays in sight, where it is typed, with a
+			// cell after it for the cursor.
+			let room = inside.width.saturating_sub(1);
+			let end =
+				pen.text(inside.x, inside.y + 2, &fit_end(name, room), strong(), room);
 			pen.text(end, inside.y + 2, "█", text(), 1);
 			pen.keys(
 				inside.x,

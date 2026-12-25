@@ -663,3 +663,47 @@ fn the_confirmation_of_a_shows_its_question_its_note_and_its_keys_whole() {
 		press(&mut app, &[Key::Char('r')]);
 	}
 }
+
+/// The box of the reviewer's name keeps the end of the name and the cursor
+/// in sight while a name longer than its row is typed, so that each
+/// character typed or erased shows. A name that fits is shown whole.
+#[test]
+fn a_long_reviewer_name_shows_its_end_as_it_is_typed() {
+	let repo = fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Up, Key::Enter]);
+	assert_eq!(
+		app.overlay(),
+		Some(&Overlay::Reviewer("Test Reviewer".to_owned()))
+	);
+	let field = |app: &mut App| {
+		let drawn = boxed(app, 80, 20);
+		let inside = drawn.inside();
+		assert!(inside.concat().contains("Enter  keep and remember"));
+		assert!(inside.concat().contains("Esc  cancel"));
+		inside[4].trim().to_owned()
+	};
+	assert_eq!(field(&mut app), "Test Reviewer█");
+
+	for character in
+		" of a name that goes on well past the end of its row".chars()
+	{
+		press(&mut app, &[Key::Char(character)]);
+	}
+	let long = field(&mut app);
+	assert!(long.starts_with('…'), "{long}");
+	assert!(long.ends_with("past the end of its row█"), "{long}");
+	press(&mut app, &[Key::Char('s')]);
+	assert!(field(&mut app).ends_with("the end of its rows█"));
+	press(&mut app, &[Key::Backspace, Key::Backspace]);
+	assert!(field(&mut app).ends_with("the end of its ro█"));
+
+	// Wide characters take two cells each, and the grid leaves the second
+	// one blank.
+	press(&mut app, &[Key::Char('名'); 40]);
+	press(&mut app, &[Key::Char('字')]);
+	let wide = field(&mut app);
+	assert!(wide.starts_with('…'), "{wide}");
+	assert!(wide.replace(' ', "").ends_with("名名字█"), "{wide}");
+}

@@ -68,6 +68,30 @@ pub(super) fn fit(text: &str, columns: u16) -> String {
 	cut
 }
 
+/// `text` cut to `columns` at its start, so that its end stays, with an
+/// ellipsis when something was cut.
+pub(super) fn fit_end(text: &str, columns: u16) -> String {
+	if width(text) <= columns {
+		return text.to_owned();
+	}
+	if columns == 0 {
+		return String::new();
+	}
+	let mut used: u16 = 1;
+	let mut end: Vec<&str> = graphemes(text)
+		.into_iter()
+		.rev()
+		.take_while(|(_, cells)| {
+			used = used.saturating_add(*cells);
+			used <= columns
+		})
+		.map(|(symbol, _)| symbol)
+		.collect();
+	end.push("…");
+	end.reverse();
+	end.concat()
+}
+
 /// A path cut to `columns` in its middle, so that the file's name stays.
 pub(super) fn fit_path(path: &str, columns: u16) -> String {
 	if width(path) <= columns {
