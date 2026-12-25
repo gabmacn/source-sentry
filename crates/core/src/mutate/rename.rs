@@ -124,10 +124,11 @@ pub struct RenameSummary {
 /// provenance, sources that cannot be re-expressed, conflicting reviewed
 /// members, broken seals, series errors that the new path has, other errors
 /// that either path already has, and newly introduced configuration or
-/// integrity errors. A nearest lockfile of
-/// the destination that cannot be read also refuses
-/// ([`MutateError::InvalidLockfile`]), since it may already list the
-/// destination. Fails when the backend cannot read the repository.
+/// integrity errors. A nearest lockfile of the destination that cannot be
+/// read also refuses ([`MutateError::InvalidLockfile`]), since it may already
+/// list the destination. So does one of the old path when no declaration of
+/// the document is found, since it may hold that declaration. Fails when the
+/// backend cannot read the repository.
 pub fn rename<S: Snapshot, H: History>(
 	snapshot: &S,
 	history: &H,
@@ -312,6 +313,8 @@ fn origin<S: Snapshot, H: History>(
 	}
 	let previous = committed_declaration(repo.snapshot, history, configs, old)?;
 	let Some(previous) = previous else {
+		// An unreadable lockfile may hold the declaration.
+		readable_nearest_lockfile(repo, &mut Edits::default(), old)?;
 		return Err(refused(
 			request,
 			"the old path has no live declaration; restore it, or commit its on-file declaration before moving it",

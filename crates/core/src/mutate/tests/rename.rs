@@ -357,6 +357,42 @@ fn an_unreadable_nearest_lockfile_refuses_the_destination() {
 	}
 }
 
+/// An old path without a declaration may be listed by its nearest lockfile
+/// when that cannot be read, so the refusal names the lockfile to correct. A
+/// readable lockfile, or an unreadable one without authority over the old
+/// path, leaves the document undeclared.
+#[test]
+fn an_unreadable_lockfile_of_the_old_path_is_named() {
+	let attempt = |lock: &str, contents: &str| {
+		let tree = Tree::new(&[(lock, contents), ("archive/guide.md", PLAIN)]);
+		plan(&tree, "docs/deep/guide.md", "archive/guide.md")
+	};
+	let conflict = "{\n<<<<<<< HEAD\n";
+
+	for lock in ["docs/deep/source-sentry.lock", "docs/source-sentry.lock"] {
+		let result = attempt(lock, conflict);
+		assert!(
+			matches!(
+				&result,
+				Err(MutateError::InvalidLockfile { path: found, .. })
+					if *found == path(lock)
+			),
+			"{lock}: {result:?}"
+		);
+	}
+
+	for (lock, contents) in [
+		("docs/source-sentry.lock", lockfile(&[], &[])),
+		("other/source-sentry.lock", conflict.to_owned()),
+	] {
+		let result = attempt(lock, &contents);
+		assert!(
+			matches!(&result, Err(MutateError::RenameRefused { .. })),
+			"{lock}: {result:?}"
+		);
+	}
+}
+
 /// Dependents may be declared in frontmatter or sealed lockfile entries;
 /// updating their source metadata preserves every review and seal.
 #[test]
