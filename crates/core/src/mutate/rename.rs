@@ -5,7 +5,7 @@ mod validate;
 
 use super::edits::Edits;
 use super::repo::{LockfileEntry, Placed, Repo};
-use super::track::rediscovered;
+use super::track::{on_file_allowed, readable_nearest_lockfile, rediscovered};
 use super::verify::{CARRIED, validate_contexts, verify_renamed};
 use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
@@ -115,8 +115,10 @@ pub struct RenameSummary {
 /// destination, independent destination declarations, ambiguous on-file
 /// provenance, sources that cannot be re-expressed, conflicting reviewed
 /// members, broken seals, other errors that either path already has, and
-/// newly introduced configuration or integrity errors. Fails when the
-/// backend cannot read the repository.
+/// newly introduced configuration or integrity errors. A nearest lockfile of
+/// the destination that cannot be read also refuses
+/// ([`MutateError::InvalidLockfile`]), since it may already list the
+/// destination. Fails when the backend cannot read the repository.
 pub fn rename<S: Snapshot, H: History>(
 	snapshot: &S,
 	history: &H,
@@ -139,7 +141,9 @@ pub fn rename<S: Snapshot, H: History>(
 		old,
 		new,
 	)?;
-	let destination = destination(&repo, &original, &destination_configs, new)?;
+	let mut edits = Edits::default();
+	let destination =
+		destination(&repo, &mut edits, &original, &destination_configs, new)?;
 	let to = destination.location()?;
 	let unmoved = declaration.clone();
 	let mut changes = Vec::new();
@@ -168,7 +172,6 @@ pub fn rename<S: Snapshot, H: History>(
 		(&destination_configs, &destination, &declaration, &to),
 	)?;
 	let carried = matches!(original, Placed::OnFile(_));
-	let mut edits = Edits::default();
 	if !carried {
 		edits.place(&repo, &original, None)?;
 	}
@@ -470,22 +473,32 @@ fn all_projects<S: Snapshot>(
 /// path, under the destination project's adapters: on file, or in the
 /// nearest lockfile of `new`. Both paths are local, so a declaration in a
 /// lockfile is a local entry.
+///
+/// # Errors
+///
+/// Fails when `new` cannot carry a declaration on file, and with
+/// [`MutateError::InvalidLockfile`] when its nearest lockfile cannot be
+/// read, since that lockfile may already list `new`.
 fn destination<S: Snapshot>(
 	repo: &Repo<'_, S>,
+	edits: &mut Edits,
 	original: &Placed,
 	configs: &ConfigSet,
 	new: &RepoPath,
 ) -> Result<Placed, MutateError> {
-	match original {
-		Placed::OnFile(_) => {
-			super::track::on_file_allowed(repo, configs, new)?;
-			Ok(Placed::OnFile(new.clone()))
-		}
-		Placed::Lockfile(_) => Ok(Placed::Lockfile(LockfileEntry::Local {
-			path: new.clone(),
-			directory: repo
-				.nearest_lockfile(new)
-				.unwrap_or_else(|| new.parent().unwrap_or(RepoPath::ROOT)),
-		})),
+	let on_file = matches!(original, Placed::OnFile(_));
+	if on_file {
+		on_file_allowed(repo, configs, new)?;
 	}
+
+	let nearest = readable_nearest_lockfile(repo, edits, new)?;
+	if on_file {
+		return Ok(Placed::OnFile(new.clone()));
+	}
+
+	Ok(Placed::Lockfile(LockfileEntry::Local {
+		path: new.clone(),
+		directory: nearest
+			.unwrap_or_else(|| new.parent().unwrap_or(RepoPath::ROOT)),
+	}))
 }

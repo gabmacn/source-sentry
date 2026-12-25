@@ -1,8 +1,8 @@
 //! Document renames preserve reviews while changing their path identities.
 
 use super::{
-	PLAIN, REVIEW, SOURCE, Tree, at, attested, local, lockfile, markdown, oid,
-	path, remote, seal_of, series_config,
+	BASE, PLAIN, REVIEW, SOURCE, Tree, at, attested, local, lockfile, markdown,
+	oid, path, remote, seal_of, series_config,
 };
 use crate::adapters::frontmatter;
 use crate::claims::DiagnosticKind;
@@ -284,6 +284,77 @@ fn an_on_file_destination_requires_a_declaration_adapter() {
 		matches!(result, Err(MutateError::NotDeclarationCapable { .. })),
 		"{result:?}"
 	);
+}
+
+/// The nearest lockfile of the destination may already list it, so no
+/// declaration moves there until that lockfile can be read, wherever the
+/// declaration is written, whether or not the document changes directory or
+/// project. A lockfile that has no authority over the destination does not
+/// matter, even when it has authority over the old path.
+#[test]
+fn an_unreadable_nearest_lockfile_refuses_the_destination() {
+	let declared = markdown("  sources: []\n");
+	let attempt = |on_file: bool, broken: &str, new: &str| {
+		let old = "docs/guide.md";
+		let listed = lockfile(&[("guide.md", "{}")], &[]);
+		let mut history = FakeHistory::new();
+		let committed = if on_file { declared.as_str() } else { PLAIN };
+		let head = history.commit(at(), &[(old, Some(committed.as_bytes()))]);
+		let mut snapshot = FakeSnapshot::working_tree(Some(head))
+			.with_file("app/.source-sentry/source-sentry.yaml", BASE.as_bytes())
+			.with_file(new, committed.as_bytes())
+			.with_file(broken, b"{\n<<<<<<< HEAD\n");
+		if !on_file {
+			snapshot =
+				snapshot.with_file("docs/source-sentry.lock", listed.as_bytes());
+		}
+		let tree = Tree::of(snapshot);
+		rename(
+			&tree.snapshot,
+			&history,
+			&tree.configs,
+			&tree.inventory,
+			&RenameRequest {
+				at: at(),
+				by: Some(super::REVIEWER.to_owned()),
+				old: local(old),
+				new: local(new),
+			},
+		)
+	};
+
+	for (on_file, broken, new) in [
+		(true, "archive/source-sentry.lock", "archive/guide.md"),
+		(true, "archive/source-sentry.lock", "archive/deep/guide.md"),
+		(true, "source-sentry.lock", "archive/guide.md"),
+		(true, "docs/source-sentry.lock", "docs/manual.md"),
+		(true, "app/source-sentry.lock", "app/guide.md"),
+		(false, "archive/source-sentry.lock", "archive/guide.md"),
+		(false, "app/source-sentry.lock", "app/guide.md"),
+	] {
+		let result = attempt(on_file, broken, new);
+		assert!(
+			matches!(
+				&result,
+				Err(MutateError::InvalidLockfile { path: found, .. })
+					if *found == path(broken)
+			),
+			"{broken}, {new}, on-file {on_file}: {result:?}"
+		);
+	}
+
+	for (on_file, broken, new) in [
+		(true, "docs/source-sentry.lock", "archive/guide.md"),
+		(true, "source-sentry.lock", "app/guide.md"),
+		(true, "archive/deep/source-sentry.lock", "archive/guide.md"),
+		(false, "archive/deep/source-sentry.lock", "archive/guide.md"),
+	] {
+		let result = attempt(on_file, broken, new);
+		assert!(
+			result.is_ok(),
+			"{broken}, {new}, on-file {on_file}: {result:?}"
+		);
+	}
 }
 
 /// Dependents may be declared in frontmatter or sealed lockfile entries;
