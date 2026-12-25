@@ -14,6 +14,7 @@ use super::declaration::declaration;
 use super::extend::{add, extend};
 use super::lockfiles::{
 	lockfile_directory, prepare_lockfile, readable_nearest_lockfile,
+	readable_owner_lockfiles,
 };
 use super::{
 	CarriedTombstone, PatternMatches, Pending, Registered, Target, TrackRequest,
@@ -128,6 +129,7 @@ fn register_new<S: Snapshot>(
 		(DocumentId::Remote(identity), Target::Remote { project, owner }) => {
 			unclaimed(repo, document)?;
 			let path = remote_lockfile_path(project, owner)?;
+			readable_owner_lockfiles(repo, edits)?;
 			let created = !repo.tracked.contains(&path);
 			let entry = LockfileEntry::Remote {
 				identity: identity.clone(),

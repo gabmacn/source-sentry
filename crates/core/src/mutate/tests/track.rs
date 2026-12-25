@@ -536,6 +536,71 @@ fn a_remote_identity_that_another_project_tracks_is_refused() {
 	);
 }
 
+/// An owner lockfile that cannot be read may already list the identity, in
+/// whichever project it lies, so nothing is registered until it is
+/// corrected. An identity that is tracked already can still be extended, and
+/// a file that is no owner lockfile does not matter.
+#[test]
+fn an_unreadable_owner_lockfile_refuses_a_new_remote_identity() {
+	let conflict = "{\n<<<<<<< HEAD\n";
+	let listed = lockfile(&[("abstract:audio", "{}")], &[]);
+	let marker = "app/.source-sentry/source-sentry.yaml";
+	let attempt = |file: &str, contents: &str, identity: &str| {
+		let tree = fixture(&[
+			(marker, "version: 1\n"),
+			(".source-sentry/remotes/legal.lock", &listed),
+			(file, contents),
+		]);
+		let request = TrackRequest {
+			owners: vec!["legal".to_owned()],
+			..request(
+				remote(identity),
+				Target::Remote {
+					project: crate::model::RepoPath::ROOT,
+					owner: "legal".to_owned(),
+				},
+				Vec::new(),
+			)
+		};
+		track(&tree.snapshot, &tree.configs, &tree.inventory, &request)
+	};
+
+	for file in [
+		".source-sentry/remotes/team.lock",
+		"app/.source-sentry/remotes/team.lock",
+	] {
+		let result = attempt(file, conflict, "abstract:video");
+		assert!(
+			matches!(
+				&result,
+				Err(MutateError::InvalidLockfile { path: found, .. })
+					if *found == path(file)
+			),
+			"{file}: {result:?}"
+		);
+		attempt(file, &lockfile(&[], &[]), "abstract:video").unwrap();
+		attempt(file, conflict, "abstract:audio").unwrap();
+	}
+
+	let misnamed = "app/.source-sentry/remotes/con.lock";
+	let result = attempt(misnamed, &listed, "abstract:video");
+	assert!(
+		matches!(
+			&result,
+			Err(MutateError::InvalidOwnerLockfileName { path: found, .. })
+				if *found == path(misnamed)
+		),
+		"{result:?}"
+	);
+
+	attempt(
+		"docs/.source-sentry/remotes/team.lock",
+		conflict,
+		"abstract:video",
+	)
+	.unwrap();
+}
+
 /// A document used as a source must be lockfile-tracked.
 #[test]
 fn a_source_of_another_document_cannot_go_on_file() {

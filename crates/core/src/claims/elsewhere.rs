@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::read::{self, lockfile_kind};
-use super::{Location, LockfileKind};
-use crate::DIR_NAME;
+use super::{Location, LockfileKind, in_tool_directory};
 use crate::config::{ConfigSet, project_of};
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::{BackendError, Snapshot};
@@ -16,6 +15,24 @@ pub(super) struct RemoteSites {
 	pub(super) claims: BTreeMap<DocumentId, BTreeSet<Location>>,
 	/// Tombstone locations, indexed by remote identity.
 	pub(super) tombstones: BTreeMap<DocumentId, BTreeSet<Location>>,
+}
+
+/// The project and the owner whose lockfile `path` is, or `None` when it is
+/// no owner lockfile. The owner is the file's name as written, valid or not.
+pub(crate) fn owner_lockfile(
+	projects: &BTreeSet<RepoPath>,
+	path: &RepoPath,
+) -> Option<(RepoPath, String)> {
+	if !in_tool_directory(path) {
+		return None;
+	}
+
+	let project = project_of(projects, path);
+	let relative = path.strip_prefix(&project).unwrap_or(path.as_str());
+	match lockfile_kind(&RepoPath::new(relative).ok()?)? {
+		LockfileKind::Remote { owner } => Some((project, owner)),
+		LockfileKind::Local { .. } => None,
+	}
 }
 
 /// Reads the owner lockfiles of every project but the one `configs`
@@ -36,20 +53,10 @@ pub(super) fn read<S: Snapshot>(
 	tracked: &BTreeSet<RepoPath>,
 ) -> Result<RemoteSites, BackendError> {
 	let mut owners: BTreeMap<RepoPath, Vec<RepoPath>> = BTreeMap::new();
-	for path in tracked
-		.iter()
-		.filter(|path| path.components().any(|part| part == DIR_NAME))
-	{
-		let project = project_of(configs.projects(), path);
-		if &project == configs.project() {
-			continue;
-		}
-		let relative = path.strip_prefix(&project).unwrap_or(path.as_str());
-		let remote = RepoPath::new(relative)
-			.ok()
-			.and_then(|relative| lockfile_kind(&relative))
-			.is_some_and(|kind| matches!(kind, LockfileKind::Remote { .. }));
-		if remote {
+	for path in tracked {
+		if let Some((project, _)) = owner_lockfile(configs.projects(), path)
+			&& &project != configs.project()
+		{
 			owners.entry(project).or_default().push(path.clone());
 		}
 	}

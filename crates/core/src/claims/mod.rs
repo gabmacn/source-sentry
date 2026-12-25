@@ -83,6 +83,8 @@ pub use inventory::{
 pub use read::{FRONTMATTER_FIELD, entry_field};
 pub use version::{Version, VersionError};
 
+pub(crate) use elsewhere::owner_lockfile;
+
 use crate::config::{ConfigSet, DirectorySettings};
 use crate::model::{DocumentId, RepoPath};
 use crate::ports::{BackendError, Snapshot};

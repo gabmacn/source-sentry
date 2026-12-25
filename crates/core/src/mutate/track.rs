@@ -236,6 +236,10 @@ pub struct CarriedTombstone {
 ///   from the working tree ([`MutateError::LockfileDeleted`]), or may stand
 ///   in one that is missing in a merge conflict
 ///   ([`MutateError::LockfileUnmerged`]);
+/// - a remote document while an owner lockfile of any project cannot be read
+///   ([`MutateError::InvalidLockfile`],
+///   [`MutateError::InvalidOwnerLockfileName`]), since it may already list
+///   the identity;
 /// - a source path that does not resolve or is not tracked, a remote
 ///   document's source that is not `/`-rooted, a source that is
 ///   the document itself, a repeated source, and a new pattern that matches

@@ -7,8 +7,8 @@ use super::super::MutateError;
 use super::super::edits::Edits;
 use super::super::repo::{Repo, lockfile_path};
 use super::CarriedTombstone;
-use crate::claims::Mode;
-use crate::model::{DocumentId, RepoPath};
+use crate::claims::{Mode, owner_lockfile};
+use crate::model::{DocumentId, RepoPath, is_owner_name};
 use crate::ports::Snapshot;
 
 /// The directory of the local lockfile that will list `document`: `requested`,
@@ -98,6 +98,38 @@ pub(in crate::mutate) fn readable_nearest_lockfile<S: Snapshot>(
 	}
 
 	Ok(nearest)
+}
+
+/// Checks that every owner lockfile in the repository can be read. A remote
+/// identity is declared in one of them at most, whichever project holds it,
+/// so one that cannot be read may already list an identity that no other
+/// does.
+///
+/// # Errors
+///
+/// Fails with [`MutateError::InvalidOwnerLockfileName`] for an owner lockfile
+/// that discovery does not read because of its name, and as
+/// [`Edits::remote`] does.
+pub(super) fn readable_owner_lockfiles<S: Snapshot>(
+	repo: &Repo<'_, S>,
+	edits: &mut Edits,
+) -> Result<(), MutateError> {
+	for path in &repo.tracked {
+		let Some((project, owner)) = owner_lockfile(&repo.inventory.projects, path)
+		else {
+			continue;
+		};
+		if !is_owner_name(&owner) {
+			return Err(MutateError::InvalidOwnerLockfileName {
+				path: path.clone(),
+				owner,
+			});
+		}
+
+		edits.remote(repo, &project, &owner)?;
+	}
+
+	Ok(())
 }
 
 /// Prepares the lockfile of `directory` to receive `document`, after
