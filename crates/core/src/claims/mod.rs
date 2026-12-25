@@ -66,7 +66,7 @@ pub(crate) mod graph;
 mod inventory;
 mod read;
 mod series;
-mod sources;
+pub(crate) mod sources;
 mod stranded;
 mod unclaimed;
 mod validate;

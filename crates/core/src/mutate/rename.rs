@@ -6,7 +6,7 @@ mod validate;
 use super::edits::Edits;
 use super::repo::{LockfileEntry, Placed, Repo};
 use super::track::rediscovered;
-use super::verify::{validate_contexts, verify_renamed};
+use super::verify::{CARRIED, validate_contexts, verify_renamed};
 use super::{MutateError, Planned};
 use crate::adapters::frontmatter;
 use crate::claims::{DiagnosticKind, Inventory, Location, Mode, Version};
@@ -93,17 +93,6 @@ pub struct RenameSummary {
 	pub series_after: Option<RenameSeries>,
 }
 
-/// The errors about the document's own sources that a rename carries along
-/// unchanged. Each source keeps its target, so the errors stay as they were,
-/// and `untrack` can remove the source under the new path.
-const CARRIED: &[DiagnosticKind] = &[
-	DiagnosticKind::MissingSource,
-	DiagnosticKind::LockfileSource,
-	DiagnosticKind::InvalidPattern,
-	DiagnosticKind::SelfDependency,
-	DiagnosticKind::DependencyCycle,
-];
-
 /// Plans updating Source Sentry's records after a document is moved.
 ///
 /// Both identities must be local. The old file must be absent, and the new
@@ -152,10 +141,9 @@ pub fn rename<S: Snapshot, H: History>(
 	)?;
 	let destination = destination(&repo, &original, &destination_configs, new)?;
 	let to = destination.location()?;
+	let unmoved = declaration.clone();
 	let mut changes = Vec::new();
 	super::settings::validate_classes(&destination_configs, &declaration)?;
-	let before =
-		super::settings::effective(configs, &original, &declaration, &from);
 	sources::rebase(
 		&mut declaration,
 		configs.project(),
@@ -175,18 +163,9 @@ pub fn rename<S: Snapshot, H: History>(
 			.strip_prefix(destination_configs.project())
 			.map_or_else(|| format!(":/{old}"), |relative| format!("/{relative}")),
 	});
-	let mut settings = super::settings::preview(
-		before,
-		super::settings::effective(
-			&destination_configs,
-			&destination,
-			&declaration,
-			&to,
-		),
-	);
-	settings.configuration = super::settings::configuration_changes(
-		(configs, &original),
-		(&destination_configs, &destination),
+	let settings = settings_preview(
+		(configs, &original, &unmoved, &from),
+		(&destination_configs, &destination, &declaration, &to),
 	)?;
 	let carried = matches!(original, Placed::OnFile(_));
 	let mut edits = Edits::default();
@@ -201,6 +180,11 @@ pub fn rename<S: Snapshot, H: History>(
 		new,
 		&mut changes,
 	)?;
+	let moved = sources::moved(
+		(old, configs.project(), &unmoved),
+		(new, destination_configs.project(), &declaration),
+		&repo.tracked,
+	);
 	if carried {
 		edits.renamed_frontmatter(old, new, declaration);
 	} else {
@@ -216,7 +200,7 @@ pub fn rename<S: Snapshot, H: History>(
 		&mut changes,
 	)?;
 	let plan = edits.finish(&repo)?;
-	let after = verify_renamed(&repo, &plan, old, new)?;
+	let after = verify_renamed(&repo, &plan, &moved)?;
 	let renamed = rediscovered(&after, &destination, &to)?;
 	validate::integrity(&repo, &after, renamed, configs, old, new)?;
 	Ok(Planned {
@@ -234,6 +218,25 @@ pub fn rename<S: Snapshot, H: History>(
 			series_after: membership(&after, new, &destination_configs),
 		},
 	})
+}
+
+/// The declaration's settings before and after the rename, each read from
+/// its configs, placement, declaration and location.
+fn settings_preview(
+	before: (&ConfigSet, &Placed, &Declaration, &Location),
+	after: (&ConfigSet, &Placed, &Declaration, &Location),
+) -> Result<super::SettingsPreview, MutateError> {
+	let effective = |(configs, placed, declaration, location)| {
+		super::settings::effective(configs, placed, declaration, location)
+	};
+	let mut settings =
+		super::settings::preview(effective(before), effective(after));
+	settings.configuration = super::settings::configuration_changes(
+		(before.0, before.1),
+		(after.0, after.1),
+	)?;
+
+	Ok(settings)
 }
 
 /// An actionable refusal tied to both requested identities.

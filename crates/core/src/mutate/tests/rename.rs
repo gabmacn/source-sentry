@@ -943,6 +943,135 @@ fn a_missing_source_of_an_on_file_document_is_carried() {
 	);
 }
 
+/// Plans moving `old`, which declares `sources`, to `new` in a repository
+/// that also holds `src/a.rs`. The declaration is written in a root lockfile
+/// or, when `on_file` is set, in the document, committed at the old path.
+fn plan_with_sources(
+	on_file: bool,
+	sources: &str,
+	old: &str,
+	new: &str,
+) -> (Tree, Result<Planned<RenameSummary>, MutateError>) {
+	let mut history = FakeHistory::new();
+	let tree = if on_file {
+		let declared = markdown(&format!("  sources: {sources}\n"));
+		let head = history.commit(at(), &[(old, Some(declared.as_bytes()))]);
+		Tree::of(
+			FakeSnapshot::working_tree(Some(head))
+				.with_file(new, declared.as_bytes())
+				.with_file("src/a.rs", SOURCE.as_bytes()),
+		)
+	} else {
+		let entry = format!(r#"{{"sources": {sources}}}"#);
+		let lock = lockfile(&[(old, &entry)], &[]);
+		Tree::new(&[
+			("source-sentry.lock", &lock),
+			(new, PLAIN),
+			("src/a.rs", SOURCE),
+		])
+	};
+
+	let result = rename(
+		&tree.snapshot,
+		&history,
+		&tree.configs,
+		&tree.inventory,
+		&RenameRequest {
+			at: at(),
+			by: Some(super::REVIEWER.to_owned()),
+			old: local(old),
+			new: local(new),
+		},
+	);
+	(tree, result)
+}
+
+/// A source whose target becomes the document itself is a new error, even
+/// though an on-file declaration, once moved, already resolves it to itself
+/// at the new path. An error of another source does not hide it.
+#[test]
+fn a_self_dependency_that_the_rename_creates_is_refused() {
+	for (sources, old, new) in [
+		(r#"[{"path": "gone.md"}]"#, "d/a.md", "d/gone.md"),
+		(r#"[{"path": "/d/gone.md"}]"#, "d/a.md", "d/gone.md"),
+		(r#"[{"path": "../e/b.md"}]"#, "d/a.md", "e/b.md"),
+		(r#"[{"pattern": "g*.md"}]"#, "d/a.md", "d/gone.md"),
+		(r#"[{"pattern": "/e/*.md"}]"#, "d/a.md", "e/b.md"),
+		(
+			r#"[{"path": "/d/gone.md"}, {"pattern": "/d/a*.md"}]"#,
+			"d/a.md",
+			"d/gone.md",
+		),
+	] {
+		for on_file in [false, true] {
+			let (_, result) = plan_with_sources(on_file, sources, old, new);
+			let Err(MutateError::WouldIntroduce { diagnostics }) = result else {
+				panic!("{sources}, on-file {on_file} must refuse: {result:?}");
+			};
+			let kinds: Vec<_> = diagnostics
+				.iter()
+				.map(|diagnostic| diagnostic.kind)
+				.collect();
+			assert_eq!(
+				kinds,
+				[DiagnosticKind::SelfDependency],
+				"{sources}, on-file {on_file}"
+			);
+		}
+	}
+}
+
+/// An error that a source had at the old path stays with it, wherever the
+/// declaration is written and whatever its spelling means at the new path
+/// before it is re-expressed.
+#[test]
+fn source_errors_of_the_old_path_are_carried_in_both_modes() {
+	for (sources, old, new, kind) in [
+		(
+			r#"[{"path": "b.md"}]"#,
+			"d/a.md",
+			"e/b.md",
+			DiagnosticKind::MissingSource,
+		),
+		(
+			r#"[{"path": "../source-sentry.lock"}]"#,
+			"d/a.md",
+			"e/f/b.md",
+			DiagnosticKind::LockfileSource,
+		),
+		(
+			r#"[{"pattern": "/src/["}]"#,
+			"d/a.md",
+			"e/b.md",
+			DiagnosticKind::InvalidPattern,
+		),
+		(
+			r#"[{"path": "a.md"}]"#,
+			"d/a.md",
+			"e/b.md",
+			DiagnosticKind::SelfDependency,
+		),
+		(
+			r#"[{"pattern": "*.md"}]"#,
+			"d/a.md",
+			"d/b.md",
+			DiagnosticKind::SelfDependency,
+		),
+	] {
+		for on_file in [false, true] {
+			let (tree, result) = plan_with_sources(on_file, sources, old, new);
+			let planned = result.unwrap_or_else(|error| {
+				panic!("{sources}, on-file {on_file}: {error}")
+			});
+			assert_eq!(
+				errors_about(&tree.apply(&planned.plan), new),
+				[kind],
+				"{sources}, on-file {on_file}"
+			);
+		}
+	}
+}
+
 /// A cycle that existed before the rename is not introduced by it, whichever
 /// of its documents is renamed.
 #[test]

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-	Attestation, Claim, Diagnostic, DiagnosticKind, ResolvedPath,
-	ResolvedPattern, ResolvedSource,
+	Attestation, Claim, Diagnostic, DiagnosticKind, FRONTMATTER_FIELD, Mode,
+	Presence, ResolvedPath, ResolvedPattern, ResolvedSource,
 };
 use crate::model::SourceGlob;
 use crate::model::{
-	DocumentId, PathError, PathSource, PatternSource, RepoPath, SourceDecl,
-	resolve_project_source,
+	Declaration, DocumentId, PathError, PathSource, PatternSource, RepoPath,
+	SourceDecl, resolve_project_source,
 };
 
 /// Resolves the sources of every claim, and reports what is wrong with them.
@@ -41,6 +41,38 @@ pub(super) fn resolve(
 		.sources();
 		claim.sources = sources;
 	}
+}
+
+/// What discovery would report about the sources of `declaration` if it
+/// belonged to the document `path` in `project`, with `tracked` as the
+/// snapshot's files. The locations' fields identify each source by its
+/// position in `declaration`.
+pub(crate) fn errors_at(
+	path: &RepoPath,
+	project: &RepoPath,
+	declaration: &Declaration,
+	tracked: &BTreeSet<RepoPath>,
+) -> Vec<Diagnostic> {
+	let claim = Claim {
+		document: DocumentId::Local(path.clone()),
+		mode: Mode::OnFile,
+		declared_in: path.clone(),
+		field: FRONTMATTER_FIELD.to_owned(),
+		declaration: declaration.clone(),
+		sources: Vec::new(),
+		presence: Presence::Present,
+		lines: BTreeMap::new(),
+	};
+	let mut diagnostics = Vec::new();
+	Resolver {
+		project,
+		claim: &claim,
+		tracked,
+		diagnostics: &mut diagnostics,
+	}
+	.sources();
+
+	diagnostics
 }
 
 /// Resolves one claim's sources.

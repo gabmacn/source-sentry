@@ -98,8 +98,8 @@ pub(super) fn verify<S: Snapshot>(
 	verify_plan(repo, plan, None)
 }
 
-/// [`verify`] for a plan that renames the document `old` to `new`. An error
-/// or a dependency that the document already had under its old path is not
+/// [`verify`] for a plan that renames a document. An error of its sources or
+/// a dependency that the document already had under its old path is not
 /// introduced by the rename.
 ///
 /// # Errors
@@ -108,17 +108,16 @@ pub(super) fn verify<S: Snapshot>(
 pub(super) fn verify_renamed<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	plan: &WritePlan,
-	old: &RepoPath,
-	new: &RepoPath,
+	renamed: &Renamed<'_>,
 ) -> Result<Inventory, MutateError> {
-	verify_plan(repo, plan, Some(Renamed { old, new }))
+	verify_plan(repo, plan, Some(renamed))
 }
 
 /// Verifies `plan`, following the document it renames, if any.
 fn verify_plan<S: Snapshot>(
 	repo: &Repo<'_, S>,
 	plan: &WritePlan,
-	renamed: Option<Renamed<'_>>,
+	renamed: Option<&Renamed<'_>>,
 ) -> Result<Inventory, MutateError> {
 	let overlay = Overlay {
 		inner: repo.snapshot,
@@ -243,19 +242,55 @@ fn load_after<S: Snapshot>(
 	})
 }
 
-/// The old and new paths of the document that a plan renames.
-#[derive(Clone, Copy)]
-struct Renamed<'a> {
-	old: &'a RepoPath,
-	new: &'a RepoPath,
+/// The errors about a document's own sources that a rename carries along
+/// unchanged when the document had them under its old path. Each source
+/// keeps its target, so the errors stay as they were, and `untrack` can
+/// remove the source under the new path.
+pub(super) const CARRIED: &[DiagnosticKind] = &[
+	DiagnosticKind::MissingSource,
+	DiagnosticKind::LockfileSource,
+	DiagnosticKind::InvalidPattern,
+	DiagnosticKind::SelfDependency,
+	DiagnosticKind::DependencyCycle,
+];
+
+/// The document that a plan renames.
+pub(super) struct Renamed<'a> {
+	/// Its old path.
+	pub(super) old: &'a RepoPath,
+	/// Its new path.
+	pub(super) new: &'a RepoPath,
+	/// The errors that its sources have under the new path, and already had
+	/// under the old one.
+	pub(super) source_errors: Vec<Diagnostic>,
 }
 
 impl Renamed<'_> {
 	/// The path that `path` has once the document is renamed.
-	fn follow(self, path: &mut RepoPath) {
+	fn follow(&self, path: &mut RepoPath) {
 		if path == self.old {
 			path.clone_from(self.new);
 		}
+	}
+
+	/// Whether `diagnostic` is a [`CARRIED`] error of the document at its new
+	/// path. The inventory read before the plan cannot tell whether the
+	/// document had such an error before it moved: an on-file declaration is
+	/// already read at the new path, where its relative sources can have
+	/// other targets.
+	fn has_source_error(&self, diagnostic: &Diagnostic) -> bool {
+		CARRIED.contains(&diagnostic.kind)
+			&& matches!(
+				&diagnostic.document,
+				Some(DocumentId::Local(path)) if path == self.new
+			)
+	}
+
+	/// Whether the document already had `error` under its old path.
+	fn carries(&self, error: &Diagnostic) -> bool {
+		self.source_errors.iter().any(|carried| {
+			carried.kind == error.kind && carried.message == error.message
+		})
 	}
 }
 
@@ -263,7 +298,7 @@ impl Renamed<'_> {
 /// it.
 fn followed(
 	edges: BTreeSet<Dependency>,
-	renamed: Option<Renamed<'_>>,
+	renamed: Option<&Renamed<'_>>,
 ) -> BTreeSet<Dependency> {
 	let Some(renamed) = renamed else {
 		return edges;
@@ -299,11 +334,12 @@ fn key(diagnostic: &Diagnostic) -> Key {
 
 /// The new fatal diagnostics, counting repeats. Cycle diagnostics are
 /// compared separately using the dependency edges that can form cycles. The
-/// diagnostics of a `renamed` document count under its new path.
+/// source errors of a `renamed` document are compared with those it had under
+/// its old path.
 fn introduced(
 	before: &[Diagnostic],
 	after: &[Diagnostic],
-	renamed: Option<Renamed<'_>>,
+	renamed: Option<&Renamed<'_>>,
 ) -> Vec<Diagnostic> {
 	let comparable = |diagnostic: &Diagnostic| {
 		diagnostic.severity().is_fatal()
@@ -311,17 +347,19 @@ fn introduced(
 	};
 	let mut known: BTreeMap<Key, usize> = BTreeMap::new();
 	for diagnostic in before.iter().filter(|diagnostic| comparable(diagnostic)) {
-		let mut key = key(diagnostic);
-		if let (Some(renamed), Some(DocumentId::Local(path))) =
-			(renamed, &mut key.1)
-		{
-			renamed.follow(path);
-		}
-
-		*known.entry(key).or_default() += 1;
+		*known.entry(key(diagnostic)).or_default() += 1;
 	}
 	let mut introduced = Vec::new();
 	for diagnostic in after.iter().filter(|diagnostic| comparable(diagnostic)) {
+		if let Some(renamed) =
+			renamed.filter(|renamed| renamed.has_source_error(diagnostic))
+		{
+			if !renamed.carries(diagnostic) {
+				introduced.push(diagnostic.clone());
+			}
+			continue;
+		}
+
 		match known.get_mut(&key(diagnostic)) {
 			Some(count) if *count > 0 => *count -= 1,
 			_ => introduced.push(diagnostic.clone()),

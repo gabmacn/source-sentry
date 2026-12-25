@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use super::{RenameSourceKind, RenamedSource};
+use crate::claims::sources::errors_at;
 use crate::model::SourceGlob;
 use crate::model::{
 	Declaration, DocumentId, RebaseError, RepoPath, Retired, SourceDecl,
 	rebase_path, rebase_pattern,
 };
 use crate::mutate::MutateError;
+use crate::mutate::verify::Renamed;
 
 /// Re-expresses every relative spelling, including reviewed members, for
 /// the renamed document's new directory. Rooted spellings stay rooted.
@@ -225,6 +227,37 @@ pub(super) fn update(
 		}
 	}
 	Ok(modified)
+}
+
+/// The renamed document, with the errors that its sources have at the new
+/// path and already had when the document was still at its old path.
+///
+/// Each side is the document's path, its project and its declaration there.
+/// Both declarations list the same sources in the same order. The document
+/// has already moved in `tracked`, so the sources declared before the rename
+/// are resolved with the old path tracked in place of the new one.
+pub(super) fn moved<'a>(
+	(old, old_project, original): (&'a RepoPath, &RepoPath, &Declaration),
+	(new, new_project, renamed): (&'a RepoPath, &RepoPath, &Declaration),
+	tracked: &BTreeSet<RepoPath>,
+) -> Renamed<'a> {
+	let mut unmoved = tracked.clone();
+	unmoved.remove(new);
+	unmoved.insert(old.clone());
+
+	let known = errors_at(old, old_project, original, &unmoved);
+	let mut source_errors = errors_at(new, new_project, renamed, tracked);
+	source_errors.retain(|error| {
+		known.iter().any(|known| {
+			known.kind == error.kind && known.location.field == error.location.field
+		})
+	});
+
+	Renamed {
+		old,
+		new,
+		source_errors,
+	}
 }
 
 /// Resolves a spelling without changing invalid sources unrelated to this
