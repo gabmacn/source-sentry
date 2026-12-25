@@ -122,7 +122,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 2. `--dry-run`: print the plan on stdout even under `--quiet` and exit
    `0` (takes precedence over `--yes`).
 3. `--yes`: print the plan unless `--quiet`, then apply.
-4. Interactive confirmation: require `stdin.is_terminal()` (otherwise exit `1`), print the plan (routing it to `stderr` under `--quiet` so a user is never asked to confirm blind), prompt `Apply these changes? [y/N]` on `stderr`, and apply only on `y` or `yes`.
+4. Interactive confirmation: require `stdin.is_terminal()` (otherwise exit `1`), print the plan (routing it to `stderr` under `--quiet`, and repeating it there when only `stdout` is redirected, so a user is never asked to confirm blind), prompt `Apply these changes? [y/N]` on `stderr`, and apply only on `y` or `yes`.
 
 The command checks that the plan was written and flushed before asking for confirmation or applying the change. A failed write or flush of the question also stops the command with exit 4. Once staging succeeds, the command checks the inputs its approval depended on using a fresh snapshot. If those inputs changed, the staged files are discarded and the command exits 4 with a fresh-preview instruction. Existing confirmation-time refusals keep their own exit codes.
 

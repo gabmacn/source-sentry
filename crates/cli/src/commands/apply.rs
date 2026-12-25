@@ -23,6 +23,7 @@ use crate::workspace::Workspace;
 /// Returns 0 when the plan was applied, was empty, or `--dry-run` was
 /// given, and 1 when the user declined. Under `--quiet`, an explicit
 /// dry run still prints to stdout, and a plan with a question goes to stderr.
+/// A plan with a question also goes to stderr when only stdout is redirected.
 ///
 /// # Errors
 ///
@@ -177,13 +178,17 @@ pub(super) fn confirm_and_apply_with(
 				 apply, or --dry-run to preview",
 			));
 		}
-		// The question is never asked blind, so the plan is shown even under
-		// `--quiet`, on standard error with the question.
-		if printer.is_quiet() {
+		// The question is never asked blind, so the plan is also shown on
+		// standard error, with the question, when standard output does not
+		// show it to the person who answers.
+		printer.print(&text);
+		output::flush_out()?;
+		if plan_joins_question(
+			printer,
+			io::stdout().is_terminal(),
+			io::stderr().is_terminal(),
+		) {
 			write_confirmation(anstream::stderr(), format_args!("{text}\n"))?;
-		} else {
-			printer.print(&text);
-			output::flush_out()?;
 		}
 		if !ask("Apply these changes? [y/N] ")? {
 			printer.note("Nothing was changed.");
@@ -193,6 +198,19 @@ pub(super) fn confirm_and_apply_with(
 	apply()?;
 	printer.print(&applied(workspace, plan, &marked));
 	Ok(exit::SUCCESS)
+}
+
+/// Whether the plan is shown on standard error with the question: always
+/// under `--quiet`, which keeps it off standard output, and otherwise when
+/// standard output is redirected and the question alone would appear on the
+/// terminal. With both streams redirected, the plan stays where standard
+/// output goes, so that a file or pipe that receives both holds it once.
+fn plan_joins_question(
+	printer: Printer,
+	stdout_is_terminal: bool,
+	stderr_is_terminal: bool,
+) -> bool {
+	printer.is_quiet() || (!stdout_is_terminal && stderr_is_terminal)
 }
 
 /// Checks whether the approved living-series completion decision still

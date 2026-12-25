@@ -9,9 +9,12 @@ use source_sentry_core::ports::{
 use source_sentry_git::ApplyError;
 
 use crate::exit::Failure;
+use crate::output::Printer;
 use crate::workspace::Workspace;
 
-use super::{applied, exit, files, preview_notes, write_confirmation};
+use super::{
+	applied, exit, files, plan_joins_question, preview_notes, write_confirmation,
+};
 
 /// A plan that creates both a new file and a tracked file deleted from the
 /// working tree speaks of the mark for the new file only.
@@ -146,6 +149,30 @@ fn a_preview_states_an_unwritable_target_from_the_current_directory() {
 		"\n\nPreview note: cannot currently change source-sentry.lock: it is \
 		 not a regular file."
 	);
+}
+
+/// The plan accompanies the question on standard error whenever the
+/// question alone would reach the terminal, and is not repeated otherwise.
+#[test]
+fn the_plan_accompanies_a_question_that_would_appear_alone() {
+	let shown = Printer::new(false);
+	for (stdout_is_terminal, stderr_is_terminal, joins) in [
+		(true, true, false),
+		(false, true, true),
+		(true, false, false),
+		(false, false, false),
+	] {
+		assert_eq!(
+			plan_joins_question(shown, stdout_is_terminal, stderr_is_terminal),
+			joins,
+			"stdout {stdout_is_terminal}, stderr {stderr_is_terminal}"
+		);
+		assert!(plan_joins_question(
+			Printer::new(true),
+			stdout_is_terminal,
+			stderr_is_terminal
+		));
+	}
 }
 
 thread_local! {
