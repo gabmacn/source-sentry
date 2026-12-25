@@ -4,6 +4,9 @@ use serde_json::json;
 
 use super::super::{Answer, session};
 use super::support::{Repo, Script, local};
+use crate::cli::DocumentArg;
+use crate::exit;
+use crate::workspace::Workspace;
 
 /// Each traversed project uses its own context and announces a default fallback.
 #[test]
@@ -139,4 +142,62 @@ fn a_stranded_declaration_stops_the_review_with_a_runnable_command() {
 	);
 	assert!(error.message.contains(&arguments), "{}", error.message);
 	assert_eq!(script.shown, []);
+}
+
+/// A named document that the session does not traverse is refused with where
+/// it is tracked, and only one that nothing tracks is called untracked.
+#[test]
+fn a_document_outside_the_traversal_is_refused_with_its_project() {
+	let repo = Repo::new(json!({"docs/a.md": {}}));
+	repo.write("docs/untracked.md", "# Untracked\n");
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write(
+		"app/.source-sentry/remotes/team.lock",
+		r#"{"schema":1,"documents":{"abstract:video":{}},"retired":{}}"#,
+	);
+	repo.write("other/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("other/b.md", "# Sibling\n");
+	repo.write(
+		"other/source-sentry.lock",
+		r#"{"schema":1,"documents":{"b.md":{}},"retired":{}}"#,
+	);
+	repo.commit();
+	let root = repo.directory.path();
+	let local = |path: &str| DocumentArg::Path(root.join(path));
+	let remote = DocumentArg::Remote("abstract:video".parse().unwrap());
+
+	for (start, document, tracked, detail) in [
+		("app", local("docs/a.md"), true, "source-sentry.lock:1)"),
+		(
+			"app",
+			local("other/b.md"),
+			true,
+			"other/source-sentry.lock:1)",
+		),
+		("", remote, true, "app/.source-sentry/remotes/team.lock:1)"),
+		(
+			"app",
+			local("docs/untracked.md"),
+			false,
+			"with `track` first",
+		),
+		("", local("docs/untracked.md"), false, "with `track` first"),
+	] {
+		let workspace = Workspace::open(Some(&root.join(start))).unwrap();
+		let mut args = repo.args(&[]);
+		args.documents = vec![document];
+		let mut script = Script::answers(&repo, &[Answer::Quit]);
+		let failure = session::run(&workspace, &args, &mut script).unwrap_err();
+
+		let message = &failure.message;
+		assert_eq!(failure.code, exit::REFUSED, "{message}");
+		assert_eq!(
+			message.contains("is tracked in another project ("),
+			tracked,
+			"{message}"
+		);
+		assert_eq!(message.contains("is not tracked"), !tracked, "{message}");
+		assert!(message.contains(detail), "{message}");
+		assert_eq!(script.shown, []);
+	}
 }

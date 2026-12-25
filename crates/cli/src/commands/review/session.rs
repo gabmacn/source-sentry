@@ -355,10 +355,7 @@ impl<'a> Session<'a> {
 		}
 		for id in &selected {
 			if !state.tracked.contains(id) {
-				return Err(Failure::new(
-					exit::REFUSED,
-					format!("`{}` is not tracked", id.display(workspace)),
-				));
+				return Err(untracked(workspace, &state, &snapshot, id));
 			}
 		}
 		let initial = state
@@ -1692,6 +1689,55 @@ fn batch_names(mut names: impl Iterator<Item = String>) -> String {
 		list.push_str(&name);
 	}
 	list
+}
+
+/// The refusal of a named document that no traversed project tracks as `id`.
+/// A document of an outer or a sibling project may still be tracked there:
+/// the refusal then names its declaration. Otherwise it is the refusal that
+/// `diff` gives for the document.
+fn untracked(
+	workspace: &Workspace,
+	state: &State,
+	snapshot: &WorkingTreeSnapshot<'_>,
+	id: &DocumentId,
+) -> Failure {
+	let loaded;
+	let inventory = if let Some(inventory) = state.inventories.get(&id.project) {
+		inventory
+	} else {
+		match load_project(workspace, snapshot, &id.project) {
+			Ok((_, inventory)) => {
+				loaded = inventory;
+				&loaded
+			}
+			Err(failure) => return failure,
+		}
+	};
+
+	let sites: Vec<_> = inventory
+		.claims_of(id)
+		.map(|claim| crate::workspace::location(workspace, &claim.location()))
+		.collect();
+	if sites.is_empty()
+		&& let Err(error) = diff(
+			snapshot,
+			&workspace.repository,
+			inventory,
+			id,
+			&Selection::All,
+		) {
+		return Failure::mutate(workspace, &error);
+	}
+
+	Failure::new(
+		exit::REFUSED,
+		format!(
+			"`{}` is tracked in another project ({}). Run the command from that \
+			 project",
+			id.display(workspace),
+			sites.join(", ")
+		),
+	)
 }
 
 /// Refuses a reviewer under whose name no review can be recorded, as
