@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use source_sentry_core::evaluate::Timing;
+use source_sentry_core::model::RepoPath;
 use source_sentry_core::mutate::{Baseline, Current};
 use source_sentry_core::ports::History as _;
 use source_sentry_git::PathCommit;
@@ -519,11 +520,12 @@ impl App<'_> {
 			),
 			_ => (None, "Showing latest commits.".to_owned()),
 		};
-		let repository = &self.workspace().repository;
 		let listed = if matches!(timing, Some(Timing::NotStarted(_))) {
 			source_sentry_git::PathCommits::default()
 		} else {
-			repository
+			self
+				.workspace()
+				.repository
 				.source_commits(
 					&entry.path,
 					report.map_or(&[], |report| report.history.as_slice()),
@@ -532,26 +534,8 @@ impl App<'_> {
 				)
 				.map_err(|error| Failure::backend_in(self.workspace(), &error))?
 		};
-		// What the newest commit holds tells whether the working tree changes
-		// the source further.
-		let uncommitted = match repository
-			.head()
-			.map_err(|error| Failure::backend_in(self.workspace(), &error))?
-		{
-			Some(tip) => {
-				let committed = repository
-					.blobs_at(&tip, std::slice::from_ref(&entry.path))
-					.map_err(|error| Failure::backend_in(self.workspace(), &error))?
-					.pop()
-					.flatten();
-				let now = match &entry.current {
-					Current::Present { oid, .. } => Some(oid),
-					Current::Missing => None,
-				};
-				committed.as_ref() != now
-			}
-			None => true,
-		};
+		let uncommitted = self.is_uncommitted(&entry.path, &entry.current)?;
+
 		Ok(Some(Past {
 			path: self.workspace().display_path(&entry.path),
 			head,
@@ -559,6 +543,32 @@ impl App<'_> {
 			commits: listed.commits,
 			more: listed.more,
 		}))
+	}
+
+	/// Whether the working tree changes the source at `path` further than the
+	/// newest commit does.
+	fn is_uncommitted(
+		&self,
+		path: &RepoPath,
+		current: &Current,
+	) -> Result<bool, Failure> {
+		let repository = &self.workspace().repository;
+		let failed = |error| Failure::backend_in(self.workspace(), &error);
+		let Some(tip) = repository.head().map_err(failed)? else {
+			return Ok(true);
+		};
+
+		let committed = repository
+			.blobs_at(&tip, std::slice::from_ref(path))
+			.map_err(failed)?
+			.pop()
+			.flatten();
+		let now = match current {
+			Current::Present { oid, .. } => Some(oid),
+			Current::Missing => None,
+		};
+
+		Ok(committed.as_ref() != now)
 	}
 
 	/// Opens the box with the whole name of the document on display.
