@@ -27,7 +27,9 @@ that version's section, so a release cannot be made without one.
 
 - `changes --base main` shows which documents gain or lose obligations
   and how their rule outcomes change, even when they pass today. Use
-  `--rev` to compare two commits and `--format json` for scripts.
+  `--rev` to compare two commits and `--format json` for scripts. A base
+  with errors is compared as far as it can be read; the errors and what
+  could not be compared are listed.
 - `review --by-source` groups identical source comparisons and keeps a
   separate answer for each document. In the full screen, use `[` and `]`
   to browse changes and `n` to follow one change across documents.
@@ -159,6 +161,68 @@ that version's section, so a release cannot be made without one.
   hard link so that it never replaces another file. On a volume that
   cannot make hard links, such as exFAT, these writes are refused with an
   error naming the limitation.
+- Dates and times in human output are shown in the project's time zone and
+  always name it, for example `2026-11-07 19:00 CET`. The headers of
+  `check` and `explain` add the full name of the zone. JSON, lockfiles and
+  frontmatter stay in UTC.
+- A tracked document that has been deleted reads `not judged`, shows no
+  deadline and is not counted, beside its `missing-document` error. So
+  does a series whose cadence cannot be computed, or whose newest entry is
+  missing.
+- A source pattern that was never reviewed and matches no file keeps a
+  reviewed document `stale`, instead of letting it read `fresh`.
+- A duplicate version is an error of every entry that has it, in `check`,
+  `explain` and the commands that change a declaration.
+- `review` exits non-zero when an answer could not be recorded, also when
+  the reviewer then quits. It goes on after such an answer and names it at
+  the end.
+- Commands refuse to recreate a tracked lockfile that was deleted only
+  from the working tree, or to declare one of its documents elsewhere, and
+  print the `git restore` command. Before, its earlier entries were lost
+  silently.
+- `attest` and `review` refuse a source that git still lists as unmerged.
+- `untrack --pattern`, `diff --source` and `attest --source` read a
+  relative pattern from the current directory first, as `track` does, and
+  by its declared spelling if that finds nothing. The plan shows which
+  pattern was selected.
+- Owner names must not contain control characters, such as line breaks and
+  tabs, in configs, lockfiles, frontmatter, `track --owner` and `init
+  --owner`.
+- An owner lockfile or paired config must not be named after a device that
+  Windows reserves, such as `con` or `com1`.
+- `track` refuses a grace period, cadence or reread schedule whose
+  deadline `check` could not compute, and a blank `--url`.
+- `track --remote` refuses a new identity while an owner lockfile that may
+  already hold it cannot be read, in any project.
+- `track` and `rename` refuse to put an on-file document, and `track` a
+  new nested lockfile, where the nearest lockfile cannot be read.
+- `track --on-file`, and a move to on-file, refuse a UTF-16 or UTF-32
+  document instead of corrupting it.
+- `init` refuses `--class`, `--owner` and `--yes` without paths or
+  `--all`, since it would ignore them.
+- An empty `classes:` in a rule and an empty `rules.<context>:` are
+  configuration errors. `[]` still means any class.
+- A config named `source-sentry.yml`, or a paired config that ends in
+  `.yml`, is a configuration error that says to rename it, unless the
+  `.yaml` file exists too.
+- A merge conflict marker or stray line inside an on-file declaration is
+  an `invalid-declaration` error. Before, the sources after it were
+  ignored.
+- In a source pattern, `?` and a character class match one character
+  instead of one byte, so `docs/caf?.md` selects `docs/café.md`. Config
+  patterns still match bytes, as git does.
+- `impact -` reads the first path correctly behind a byte order mark. With
+  `-z`, names after a mark are refused.
+- `review` refuses an unusable reviewer name before a line-mode session
+  starts, and asks for another in the full screen.
+- In the JSON of `diff`, `attest` is `null` when `attest` would refuse the
+  selection, and the text prints no command.
+- In the `source-sentry-core` crate, the `History` trait gains a required
+  method, `trees_in`. `TimeZone` formats every date that people read, and
+  `TimeZone::local_time` is gone. `Diagnostic::documents` and
+  `Diagnostic::concerns` say whom an error is about. In the
+  `source-sentry-git` crate, `PathCommit::committed` is a timestamp and
+  replaces `date`.
 
 ### Fixed
 
@@ -417,6 +481,78 @@ that version's section, so a release cannot be made without one.
   failing document and continue recording the remaining eligible reviews.
 - `review` documents that a save to the lockfile by another program just
   before the write makes it ask the question again.
+- Editing a source pattern no longer restarts the clocks of members it
+  still matches.
+- Adding or removing a nested project's marker no longer restarts the
+  clocks of documents whose sources were respelled to name the same files,
+  nor the clock of a remote document.
+- A quote or bracket left unclosed in another frontmatter key no longer
+  hides the declaration below it. A lone carriage return above the
+  declaration no longer makes it unreadable.
+- A lockfile that starts with a UTF-8 byte order mark can be read, and
+  keeps the mark when it is rewritten.
+- `check` and `explain` warn when a UTF-16 or UTF-32 document holds a
+  declaration, which is read only in UTF-8.
+- On Windows, tracked files below a directory junction are read, as git
+  reads them. Before, they counted as absent, and `check` could pass
+  without judging anything.
+- A project whose directory name holds glob characters, such as `pkg[1]`,
+  recognises its own patterns, and `rename` keeps the files that they
+  match. JSON reports show patterns with `..` inside braces in full.
+- `impact` and `explain` report a lockfile or declaration that cannot be
+  read because of an invalid start date.
+- `explain` shows the error when a deadline cannot be computed, the errors
+  of a series' own entries, and the errors that keep a document out of the
+  evaluation, with the exit code that `check` gives.
+- `explain` shows `Facts none` for a series with nothing wrong, and marks
+  its retired entries.
+- A grace period that leads past the calendar is reported where it is
+  written, for each document that declares one.
+- `check` and `explain` no longer suggest a `track` command that would be
+  refused, nor renaming a retired file that is gone.
+- The advice for a value that starts with `*` or `!`, a blank `--reviewer`
+  or `--by`, and a pattern that matches nothing can now be followed as
+  printed.
+- `rename` accepts a document with an invalid or duplicate version, or a
+  match with several series, when the rename resolves it. It no longer
+  refuses because of a source that was already missing or a dependency
+  cycle that already existed.
+- The plan of `rename` says when a completed entry leaves its series and
+  its window loses the credit.
+- `rename` suggests `git mv` only when git would accept it, and names a
+  lockfile that cannot be read.
+- `track --from` moves a document's tombstones into the local lockfile
+  that it joins, also from on-file.
+- `untrack` says that a source is named more than once, instead of
+  claiming that it is not declared.
+- Failed writes name files relative to the current directory, and dry runs
+  state every unwritable target.
+- A refused change says that git ignores a new path, also when a file
+  already exists there. Commands no longer say that they mark a file
+  intent-to-add when git's index already holds it.
+- Printed `git add` commands no longer stage other files when a path
+  contains pattern characters. The advice to complete a shallow clone
+  repeats the `-C` options, and printed words that begin with `=` are
+  quoted, since zsh would replace them.
+- The confirmation shows the plan on the terminal when only standard
+  output is redirected.
+- Control characters in owner and reviewer names, series patterns, urls
+  and refused names are shown escaped, so they cannot imitate other
+  output.
+- Tables stay aligned beside names with wide characters.
+- `review` shows review and commit times in the project's time zone, and
+  lists the latest commits of a file that was never reviewed. The commits
+  it lists no longer depend on the user's `git log` settings.
+- `review` says when a pattern matches no file, and which project tracks a
+  document that it cannot reach.
+- On Windows, `review` starts an editor or pager whose path is in single
+  quotation marks.
+- The full-screen `review` shows long questions, notices and reviewer
+  names whole, and its `?` box scrolls on a short terminal.
+- When the terminal fails during the full-screen `review`, the reviews
+  already recorded are still listed.
+- Bash completes option values that are file names with spaces or glob
+  characters, and continues into directories.
 
 ## [0.2.0] - 2026-11-22
 
