@@ -231,6 +231,29 @@ fn without_a_repository_config_only_built_ins_are_declared() {
 	);
 }
 
+/// The correction asks for a new repository config only when there is none.
+#[test]
+fn a_repository_config_without_definitions_is_not_to_be_created() {
+	for files in [
+		[
+			(REPOSITORY, "version: 1\n"),
+			("docs/source-sentry.yaml", "classes: ['privacy']\n"),
+		],
+		[
+			(REPOSITORY, "version: 1\nclasses: ['privacy']\n"),
+			("docs/source-sentry.yaml", "owners: ['team']\n"),
+		],
+	] {
+		assert_eq!(
+			only_error(&files).correction.as_deref(),
+			Some(
+				"Declare it under `define.classes` in \
+				 .source-sentry/source-sentry.yaml"
+			)
+		);
+	}
+}
+
 #[test]
 fn an_invalid_repository_config_does_not_cascade() {
 	let found = errors(&[

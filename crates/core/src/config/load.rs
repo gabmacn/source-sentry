@@ -454,7 +454,8 @@ impl ConfigSet {
 		let intended = found.repository.is_some()
 			|| found.misnamed_projects.contains_key(&project);
 		if !intended || files.repository.is_some() {
-			let declarations = Declarations::of(&definitions);
+			let declarations =
+				Declarations::of(&definitions, files.repository.is_some());
 			for file in files.all() {
 				declarations.check(file, &mut errors);
 			}
@@ -594,7 +595,7 @@ struct Declarations {
 impl Declarations {
 	/// The repository config's declarations, plus the built-in default
 	/// context.
-	fn of(definitions: &[Expanded]) -> Self {
+	fn of(definitions: &[Expanded], has_repository: bool) -> Self {
 		let mut classes = BTreeSet::new();
 		let mut contexts = BTreeSet::from([DEFAULT_CONTEXT.to_owned()]);
 		for definition in definitions {
@@ -606,7 +607,7 @@ impl Declarations {
 		Self {
 			classes,
 			contexts,
-			has_repository: !definitions.is_empty(),
+			has_repository,
 		}
 	}
 
