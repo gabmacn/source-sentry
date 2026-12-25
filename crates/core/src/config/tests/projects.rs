@@ -61,6 +61,59 @@ fn source_roots_and_globs_use_the_document_project() {
 	);
 }
 
+/// A nested project's config that ends in `.yml` does not mark a project, so
+/// the containing project reports it, from its own root and from inside the
+/// directory. The directory's other configs cause no errors of their own.
+#[test]
+fn a_misnamed_nested_project_config_is_an_error() {
+	let misnamed = "app/.source-sentry/source-sentry.yml";
+	let nested = [
+		(misnamed, "version: 1\ndefine:\n  classes: {secret: {}}\n"),
+		(
+			"app/docs/source-sentry.yaml",
+			"imports: [shared]\nclasses: [secret]\n",
+		),
+		("app/.source-sentry/presets/shared.yaml", "owners: [team]\n"),
+	];
+	let outer = (".source-sentry/source-sentry.yaml", "version: 1\n");
+	let with_outer = [&[outer], nested.as_slice()].concat();
+
+	for files in [nested.as_slice(), with_outer.as_slice()] {
+		for start in ["", "app", "app/docs"] {
+			let Err(LoadError::Invalid(errors)) =
+				ConfigSet::load_project(&snapshot(files), &path(start))
+			else {
+				panic!("the misnamed config is refused from `{start}`");
+			};
+			let [error] = errors.as_slice() else {
+				panic!("one error from `{start}`: {errors:?}");
+			};
+			assert_eq!(
+				error.to_string(),
+				format!(
+					"{misnamed}: `source-sentry.yml` is not a valid config file name. \
+					 Rename {misnamed} to end in `.yaml`"
+				)
+			);
+		}
+	}
+}
+
+/// A nested project's `.yml` file beside its `.yaml` config is left alone, in
+/// that project and in the one containing it.
+#[test]
+fn a_yml_file_beside_a_nested_project_config_is_ignored() {
+	let files = snapshot(&[
+		("app/.source-sentry/source-sentry.yaml", "version: 1\n"),
+		("app/.source-sentry/source-sentry.yml", "not: [a, config\n"),
+	]);
+
+	for start in ["", "app"] {
+		let configs = ConfigSet::load_project(&files, &path(start)).unwrap();
+		assert_eq!(configs.project(), &path(start));
+	}
+}
+
 /// A paired config whose owner name the commands could not write is
 /// refused, the placement separator `@` included.
 #[test]

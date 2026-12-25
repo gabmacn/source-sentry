@@ -15,10 +15,14 @@ pub fn project_roots(paths: &[RepoPath]) -> BTreeSet<RepoPath> {
 
 /// The project root marked by a project config at `path`.
 pub(super) fn project_marker(path: &RepoPath) -> Option<RepoPath> {
+	root_marked_by(path, CONFIG_NAME)
+}
+
+/// The directory whose `.source-sentry/` holds `path`, when `path` is the
+/// file `name` directly inside it.
+pub(super) fn root_marked_by(path: &RepoPath, name: &str) -> Option<RepoPath> {
 	let parent = path.parent()?;
-	if path.file_name() == Some(CONFIG_NAME)
-		&& parent.file_name() == Some(DIR_NAME)
-	{
+	if path.file_name() == Some(name) && parent.file_name() == Some(DIR_NAME) {
 		parent.parent()
 	} else {
 		None

@@ -93,16 +93,17 @@ pub(super) struct Expanded {
 	pub(super) chain: Vec<RepoPath>,
 }
 
-/// The name that a repository config misnamed with the `.yml` extension
-/// has. It is never read; see [`check_misnamed`].
+/// The name that a project config misnamed with the `.yml` extension has. It
+/// is never read and marks no project; see [`check_misnamed`].
 const MISNAMED_CONFIG_NAME: &str = "source-sentry.yml";
 
 /// The config files and lockfiles among a snapshot's paths.
 #[derive(Debug, Default)]
 struct Found {
 	repository: Option<RepoPath>,
-	/// The repository config, when it ends in `.yml`, for a correction.
-	misnamed_repository: Option<RepoPath>,
+	/// Project configs that end in `.yml` and have no `.yaml` file beside them,
+	/// by the directory they were meant to govern, for a correction.
+	misnamed_projects: BTreeMap<RepoPath, RepoPath>,
 	/// Names owned by this project; all are parsed, even when unused.
 	own_presets: BTreeSet<String>,
 	/// Presets, by import identifier.
@@ -126,6 +127,12 @@ struct Found {
 fn discover(paths: Vec<RepoPath>, project: &RepoPath) -> Found {
 	let mut found = Found::default();
 	for path in paths {
+		if let Some(root) =
+			super::projects::root_marked_by(&path, MISNAMED_CONFIG_NAME)
+		{
+			found.misnamed_projects.insert(root, path);
+			continue;
+		}
 		if let Some(inside) = path
 			.strip_prefix(project)
 			.and_then(|path| path.strip_prefix(DIR_NAME))
@@ -150,17 +157,19 @@ fn discover(paths: Vec<RepoPath>, project: &RepoPath) -> Found {
 			_ => {}
 		}
 	}
+
+	if found.repository.is_some() {
+		found.misnamed_projects.remove(project);
+	}
 	found
 }
 
-/// Sorts a path inside `.source-sentry/`, given relative to it. A
-/// repository config, preset or paired config that ends in `.yml` is
-/// recorded apart, so that loading can suggest the `.yaml` name.
+/// Sorts a path inside `.source-sentry/`, given relative to it. A preset or
+/// paired config that ends in `.yml` is recorded apart, so that loading can
+/// suggest the `.yaml` name.
 fn discover_inside(found: &mut Found, path: &RepoPath, inside: &str) {
 	if inside == CONFIG_NAME {
 		found.repository = Some(path.clone());
-	} else if inside == MISNAMED_CONFIG_NAME {
-		found.misnamed_repository = Some(path.clone());
 	} else if let Some(preset) = inside
 		.strip_prefix(PRESETS_DIR_NAME)
 		.and_then(|rest| rest.strip_prefix('/'))
@@ -402,6 +411,17 @@ impl ConfigSet {
 			.cloned()
 			.collect();
 		let mut found = discover(owned, &project);
+
+		// A directory whose project config ends in `.yml` was meant to be a
+		// project of its own. Its directory configs are not read, because this
+		// project's declarations and presets do not apply to them.
+		let misnamed_projects = &found.misnamed_projects;
+		found.directories.retain(|directory, _| {
+			!misnamed_projects
+				.keys()
+				.any(|root| *root != project && directory.starts_with(root))
+		});
+
 		sharing::find_presets(&mut found, &paths, &projects, &project);
 		let mut errors = Vec::new();
 		check_misnamed(&found, &mut errors);
@@ -431,8 +451,8 @@ impl ConfigSet {
 		// Without a valid repository config, declarations are unknown, and
 		// checking against them would only repeat its own errors. A
 		// repository config that ends in `.yml` counts as an invalid one.
-		let intended =
-			found.repository.is_some() || found.misnamed_repository.is_some();
+		let intended = found.repository.is_some()
+			|| found.misnamed_projects.contains_key(&project);
 		if !intended || files.repository.is_some() {
 			let declarations = Declarations::of(&definitions);
 			for file in files.all() {
@@ -782,22 +802,20 @@ impl<'a> OwnDeclarations<'a> {
 	}
 }
 
-/// Reports the repository config and paired configs that end in `.yml`,
-/// which are never read, with the correction that a misnamed preset gets.
-/// One beside a `.yaml` file of the same name is left alone, as a misnamed
-/// preset is, since the `.yaml` file is read in its place.
+/// Reports the project configs and paired configs that end in `.yml`, which
+/// are never read, with the correction that a misnamed preset gets. The
+/// project that contains a misnamed project config reports it, because the
+/// file does not make its directory a project. One beside a `.yaml` file of
+/// the same name is left alone, as a misnamed preset is, since the `.yaml`
+/// file is read in its place.
 fn check_misnamed(found: &Found, errors: &mut Vec<ConfigError>) {
-	let repository = found
-		.misnamed_repository
-		.iter()
-		.filter(|_| found.repository.is_none());
 	let remotes = found
 		.misnamed_remotes
 		.iter()
 		.filter(|(owner, _)| !found.remotes.contains_key(*owner))
 		.map(|(_, path)| path);
 
-	for path in repository.chain(remotes) {
+	for path in found.misnamed_projects.values().chain(remotes) {
 		let error = ConfigError::new(
 			path,
 			ConfigErrorKind::InvalidName {
