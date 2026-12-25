@@ -356,6 +356,15 @@ pub struct PatternSource {
 	pub reviewed: Option<Review>,
 }
 
+impl PatternSource {
+	/// Whether the pattern was never reviewed: it has neither attested members
+	/// nor a review of its own.
+	#[must_use]
+	pub fn is_unattested(&self) -> bool {
+		self.members.is_empty() && self.reviewed.is_none()
+	}
+}
+
 /// One attested member of a pattern source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]

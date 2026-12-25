@@ -231,6 +231,106 @@ fn pattern_and_member_reviews_clear_unattested_independently() {
 	}
 }
 
+/// A pattern that matches no file and was never reviewed makes a reviewed
+/// document stale, on the clock of its own declaration, whether or not it
+/// matched a file before. Reviewing the document's other sources or rereading
+/// it does not clear the pattern, and removing the pattern does.
+#[test]
+fn a_never_reviewed_empty_pattern_makes_a_reviewed_document_stale() {
+	let lock = |document: serde_json::Value| lockfile(&json!({"a.md": document}));
+	let path_source = attested("/src/a.rs", "v1");
+	let pattern = json!({"pattern": "/gone/*.rs"});
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		("src/a.rs", "v1"),
+		("gone/b.rs", "b"),
+		("docs/a.md", "# A\n"),
+		(
+			DOCS_LOCK,
+			&lock(json!({"schedule": {"grace": 3}, "sources": [path_source]})),
+		),
+	]);
+	let declared = repo.commit(
+		2,
+		&[(
+			DOCS_LOCK,
+			Some(&lock(json!({
+				"schedule": {"grace": 3},
+				"reviewed": review(),
+				"sources": [path_source, pattern],
+			}))),
+		)],
+	);
+	repo.commit(4, &[("gone/b.rs", None)]);
+
+	for (at, expected) in [
+		(day(4), vec![Fact::Stale]),
+		(day(5), vec![Fact::Stale, Fact::Due]),
+		(day(6), vec![Fact::Stale, Fact::Due, Fact::Overdue]),
+	] {
+		let evaluation = repo.evaluate(at, None);
+		let kinds: Vec<_> = evaluation
+			.diagnostics
+			.iter()
+			.map(|diagnostic| diagnostic.kind)
+			.collect();
+		assert_eq!(kinds, [DiagnosticKind::EmptyPattern]);
+		let subject = document(&evaluation, "docs/a.md");
+		assert_eq!(facts(subject), expected);
+		// Declared on 3 January with three days of grace.
+		assert_eq!(subject.deadline.unwrap().due, Date::new(2026, 1, 6).ok());
+		let Some(DocumentState::Live(live)) =
+			subject.document().map(|document| &document.state)
+		else {
+			panic!("a live document");
+		};
+		let [pattern] = live.unattested_patterns.as_slice() else {
+			panic!("one pattern: {live:?}");
+		};
+		assert_eq!((pattern.index, pattern.pattern.as_str()), (1, "/gone/*.rs"));
+		assert_eq!(started(&pattern.timing), (&declared, day(2)));
+	}
+
+	repo.commit(
+		7,
+		&[(
+			DOCS_LOCK,
+			Some(&lock(
+				json!({"schedule": {"grace": 3}, "sources": [path_source]}),
+			)),
+		)],
+	);
+	let evaluation = repo.evaluate(day(8), None);
+	assert_clean(&evaluation);
+	assert_eq!(facts(document(&evaluation, "docs/a.md")), [Fact::Fresh]);
+}
+
+/// While nothing about a document was ever reviewed, the clock of its
+/// declaration is its only one, even with a pattern that matches no file.
+#[test]
+fn an_empty_pattern_of_an_unattested_document_has_no_clock_of_its_own() {
+	let repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		("docs/a.md", "# A\n"),
+		(
+			DOCS_LOCK,
+			&lockfile(&json!({"a.md": {
+				"schedule": {"grace": 3}, "sources": [{"pattern": "/gone/*.rs"}],
+			}})),
+		),
+	]);
+	let evaluation = repo.evaluate(day(1), None);
+	let subject = document(&evaluation, "docs/a.md");
+	assert_eq!(facts(subject), [Fact::Unattested]);
+	let Some(DocumentState::Live(live)) =
+		subject.document().map(|document| &document.state)
+	else {
+		panic!("a live document");
+	};
+	assert_eq!(live.unattested_patterns.len(), 1);
+	assert_eq!(live.unattested_patterns[0].timing, Timing::Idle);
+}
+
 /// A pattern review never attests new matches, and its timestamp dates no clock.
 #[test]
 fn a_reviewed_empty_patterns_new_match_starts_at_the_files_commit() {

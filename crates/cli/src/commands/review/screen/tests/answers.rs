@@ -806,10 +806,10 @@ fn a_pattern_that_matches_no_file_is_not_shown_as_no_source() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 
-	// The one with a reviewed source is among the other documents.
-	let others = [Key::Escape, Key::Char('o'), Key::Down, Key::Down];
+	// Both need review: the reviewed source leaves the pattern to correct.
+	let next = [Key::Escape, Key::Down];
 	for (keys, name, total) in
-		[(&[][..], "docs/b.md", 0), (&others[..], "docs/a.md", 1)]
+		[(&[][..], "docs/a.md", 1), (&next[..], "docs/b.md", 0)]
 	{
 		press(&mut app, keys);
 		let shown = app.shown.as_ref().unwrap();

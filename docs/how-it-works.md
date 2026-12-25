@@ -703,10 +703,16 @@ its files.
 
 **A pattern that matches nothing is only a warning** (`empty-pattern`).
 `track` and `attest` refuse a new pattern that matches nothing, but a
-pattern whose last file was deleted is an ordinary change to acknowledge.
+reviewed pattern whose last file was deleted is an ordinary change to
+acknowledge.
 
 > **Why.** If an empty pattern were an error, the removal of its last file
 > could never be reviewed.
+
+A pattern that matches nothing and was never reviewed is still a source
+that was never reviewed: it makes a reviewed document `stale`, counted from
+the pattern's declaration. `attest` refuses it, so correct the pattern or
+remove it with `untrack`.
 
 A broad pattern makes many reviews for small changes, and reviews that come
 too often stop being read. Prefer the narrowest pattern that covers what

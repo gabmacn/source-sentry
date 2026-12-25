@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::clocks::Requests;
+use super::super::clocks::{Requests, Slot};
 use super::super::hashing::Hashes;
 use super::super::history::{
 	Condition, PatternMembership, Query, Site, TombstoneLineage,
 };
 use super::super::model::{
 	RecordCheck, RecordState, SourceReport, SourceState, Timing,
+	UnattestedPattern,
 };
 use super::super::scopes::Scopes;
 use super::lineage::{
@@ -90,10 +91,17 @@ impl<'i> Planner<'i, '_, '_> {
 			DeclaredClock::Unneeded
 		};
 		let mut sources = Vec::new();
+		let mut unattested_patterns = Vec::new();
 		for source in &claim.sources {
 			match source {
 				ResolvedSource::Path(source) => {
 					sources.push(self.path(claim, source, &sites, unattested));
+				}
+				ResolvedSource::Pattern(source)
+					if is_unattested_and_empty(claim, source) =>
+				{
+					unattested_patterns
+						.push(self.empty_pattern(claim, source, &sites, unattested));
 				}
 				ResolvedSource::Pattern(source) => {
 					self.pattern(claim, source, &sites, unattested, &mut sources);
@@ -106,7 +114,11 @@ impl<'i> Planner<'i, '_, '_> {
 			scoped,
 			schedule,
 			reread,
-			body: Body::Live { declared, sources },
+			body: Body::Live {
+				declared,
+				sources,
+				unattested_patterns,
+			},
 		}
 	}
 
@@ -208,6 +220,36 @@ impl<'i> Planner<'i, '_, '_> {
 			slot,
 			field,
 		}
+	}
+
+	/// Plans a pattern source that matches no file and was never reviewed. It
+	/// is an unattested source, whose clock starts where it was declared, as a
+	/// path source's does.
+	fn empty_pattern(
+		&mut self,
+		claim: &Claim,
+		source: &ResolvedPattern,
+		sites: &[Site],
+		unattested: bool,
+	) -> (UnattestedPattern, Option<Slot>) {
+		let slot = (!unattested).then(|| {
+			let obligation = self.obligation(
+				claim,
+				sites,
+				Condition::PatternSource {
+					pattern: source.glob.clone(),
+				},
+			);
+			self.requests.start(obligation)
+		});
+
+		let pattern = UnattestedPattern {
+			index: source.index,
+			pattern: source.glob.clone(),
+			declared: declared(claim, source.index, &source.glob),
+			timing: Timing::Idle,
+		};
+		(pattern, slot)
 	}
 
 	/// Plans each current match and attested member of a pattern source. A new
@@ -434,15 +476,22 @@ fn declared(claim: &Claim, index: usize, fallback: &str) -> String {
 		.to_owned()
 }
 
+/// Whether a pattern source matches no file and was never reviewed.
+fn is_unattested_and_empty(claim: &Claim, source: &ResolvedPattern) -> bool {
+	source.matches.as_ref().is_some_and(BTreeSet::is_empty)
+		&& matches!(
+			claim.declaration.sources.get(source.index),
+			Some(SourceDecl::Pattern(written)) if written.is_unattested()
+		)
+}
+
 /// Whether a declaration has never been reviewed: no document-level
 /// `reviewed`, no reviewed pattern and no attested source or member.
 fn is_unattested(declaration: &Declaration) -> bool {
 	declaration.reviewed.is_none()
 		&& declaration.sources.iter().all(|source| match source {
 			SourceDecl::Path(source) => source.attestation.is_none(),
-			SourceDecl::Pattern(source) => {
-				source.reviewed.is_none() && source.members.is_empty()
-			}
+			SourceDecl::Pattern(source) => source.is_unattested(),
 		})
 }
 

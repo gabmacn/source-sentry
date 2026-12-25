@@ -490,10 +490,11 @@ fn source_changes(
 	lines
 }
 
-/// The stale sources of a reviewed document and its stale upstreams.
-/// An unattested document's sources are all unattested, which
-/// its facts already say. An upstream document that is due is named with
-/// the reason it is due, from `upstreams`, even through intermediate sources.
+/// The stale sources of a reviewed document, its patterns that match no file
+/// and were never attested, and its stale upstreams. An unattested document's
+/// sources are all unattested, which its facts already say. An upstream
+/// document that is due is named with the reason it is due, from `upstreams`,
+/// even through intermediate sources.
 pub(crate) fn changes<'a>(
 	workspace: &Workspace,
 	upstreams: &Upstreams<'a>,
@@ -507,7 +508,15 @@ pub(crate) fn changes<'a>(
 	};
 	let mut mentioned = BTreeSet::new();
 	let sources = if live.unattested.is_none() {
-		source_changes(workspace, &live.sources)
+		let mut lines = source_changes(workspace, &live.sources);
+		lines.extend(live.unattested_patterns.iter().map(|source| {
+			format!(
+				"{} matches no file and was never attested, declared{}",
+				source.declared,
+				timing_suffix(&source.timing)
+			)
+		}));
+		lines
 	} else {
 		Vec::new()
 	};
@@ -904,6 +913,7 @@ mod tests {
 					unattested: None,
 					reread: None,
 					sources: Vec::new(),
+					unattested_patterns: Vec::new(),
 					stale_upstreams: Vec::new(),
 					due_upstreams: Vec::new(),
 				}),

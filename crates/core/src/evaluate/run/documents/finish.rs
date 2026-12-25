@@ -5,14 +5,16 @@ use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 
-use super::super::clocks::{Answer, Answers, ClockContext, clock_diagnostic};
+use super::super::clocks::{
+	Answer, Answers, ClockContext, Slot, clock_diagnostic,
+};
 use super::super::model::{
 	DocumentState, DocumentSubject, LiveDocument, RecordState, RereadBase,
 	RereadClock, SourceReport, StartedClock, Subject, SubjectKind, Timing,
-	earliest,
+	UnattestedPattern, earliest,
 };
 use super::super::scopes::{deadline_errors, schedule_diagnostic};
-use super::{Body, DeclaredClock, DocumentPlan, REREAD_FIELD};
+use super::{Body, DeclaredClock, DocumentPlan, Pending, REREAD_FIELD};
 use crate::claims::{Claim, Diagnostic, DiagnosticKind};
 use crate::evaluate::schedule::{
 	Deadline, Recurrence, TimeZone, reread_deadline,
@@ -58,7 +60,11 @@ impl Finisher<'_> {
 				};
 				(DocumentState::Record(check), facts, None)
 			}
-			Body::Live { declared, sources } => {
+			Body::Live {
+				declared,
+				sources,
+				unattested_patterns,
+			} => {
 				let context = ClockContext {
 					schedule: schedule.as_ref(),
 					zone: self.zone,
@@ -84,23 +90,11 @@ impl Finisher<'_> {
 				};
 				let sources: Vec<SourceReport> = sources
 					.into_iter()
-					.map(|pending| {
-						let mut report = pending.report;
-						if let Some(slot) = pending.slot {
-							report.history = self.answers.source_history(slot).to_vec();
-							let location = claim.location_of(pending.field);
-							report.timing = context.timing(
-								self.answers.get(slot),
-								&location,
-								&format!(
-									"the source `{}` of `{}`",
-									report.path, claim.document
-								),
-								self.diagnostics,
-							);
-						}
-						report
-					})
+					.map(|pending| self.source(&context, pending))
+					.collect();
+				let unattested_patterns = unattested_patterns
+					.into_iter()
+					.map(|(pattern, slot)| self.pattern(&context, pattern, slot))
 					.collect();
 				let reread = self
 					.reread(claim, &settings, reread.as_ref(), declared)
@@ -110,6 +104,7 @@ impl Finisher<'_> {
 					unattested,
 					reread,
 					sources,
+					unattested_patterns,
 					stale_upstreams: Vec::new(),
 					due_upstreams: Vec::new(),
 				};
@@ -137,6 +132,50 @@ impl Finisher<'_> {
 }
 
 impl Finisher<'_> {
+	/// One source, with its clock answered.
+	fn source(
+		&mut self,
+		context: &ClockContext<'_>,
+		pending: Pending,
+	) -> SourceReport {
+		let claim = context.claim;
+		let mut report = pending.report;
+		if let Some(slot) = pending.slot {
+			report.history = self.answers.source_history(slot).to_vec();
+			report.timing = context.timing(
+				self.answers.get(slot),
+				&claim.location_of(pending.field),
+				&format!("the source `{}` of `{}`", report.path, claim.document),
+				self.diagnostics,
+			);
+		}
+		report
+	}
+
+	/// One pattern that matches no file and was never reviewed, with its clock
+	/// answered.
+	fn pattern(
+		&mut self,
+		context: &ClockContext<'_>,
+		mut pattern: UnattestedPattern,
+		slot: Option<Slot>,
+	) -> UnattestedPattern {
+		let claim = context.claim;
+		if let Some(slot) = slot {
+			let field = format!("{}.sources[{}].pattern", claim.field, pattern.index);
+			pattern.timing = context.timing(
+				self.answers.get(slot),
+				&claim.location_of(field),
+				&format!(
+					"the source pattern `{}` of `{}`",
+					pattern.declared, claim.document
+				),
+				self.diagnostics,
+			);
+		}
+		pattern
+	}
+
 	/// The reread schedule of a live document, evaluated, or `None` when no
 	/// reread schedule applies to it: it has none, it is a series entry
 	/// awaiting its seal, it is only cited by the project evaluated, or its
@@ -270,9 +309,10 @@ fn future_reread(
 ///
 /// - An unattested document carries `unattested`, and its declaration's
 ///   clock is its only change clock.
-/// - Otherwise a drifted, unattested, added or removed source makes it
-///   `stale`, and a source whose timing is unknown makes it
-///   `timing-unknown`, `stale`, `due` and `overdue` at once.
+/// - Otherwise a drifted, unattested, added or removed source, or a pattern
+///   that matches no file and was never reviewed, makes it `stale`, and a
+///   source whose timing is unknown makes it `timing-unknown`, `stale`,
+///   `due` and `overdue` at once.
 /// - The document is `due` once `at` reaches the earliest instant any
 ///   change deadline is due, provisional deadlines included, and `overdue`
 ///   once `at` reaches a change deadline that is not provisional. An
@@ -297,7 +337,9 @@ fn live_facts(
 	if live.unattested.is_some() {
 		facts.insert(Fact::Unattested);
 	} else {
-		if live.sources.iter().any(|source| source.state.is_stale()) {
+		if !live.unattested_patterns.is_empty()
+			|| live.sources.iter().any(|source| source.state.is_stale())
+		{
 			facts.insert(Fact::Stale);
 		}
 		if live

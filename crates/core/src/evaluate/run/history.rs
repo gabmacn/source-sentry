@@ -125,6 +125,12 @@ pub(super) enum Condition {
 		/// Declaration history of a source that follows a rename.
 		lineage: Option<Box<Query>>,
 	},
+	/// The declaration has a pattern source that resolves to this pattern,
+	/// whether or not it matches a file.
+	PatternSource {
+		/// The pattern resolved against the repository root.
+		pattern: String,
+	},
 	/// A pattern member's obligation, including a review retained after
 	/// the member stopped matching.
 	Pattern {
@@ -208,7 +214,10 @@ impl Condition {
 	/// a file must never advance.
 	fn is_obligation(&self) -> bool {
 		match self {
-			Self::Declared | Self::PathSource { .. } | Self::Pattern { .. } => true,
+			Self::Declared
+			| Self::PathSource { .. }
+			| Self::PatternSource { .. }
+			| Self::Pattern { .. } => true,
 			Self::Sealed { .. } | Self::Completed { .. } => false,
 		}
 	}
@@ -219,7 +228,10 @@ impl Condition {
 			Self::Sealed { occurrence, .. } | Self::Completed { occurrence, .. } => {
 				*occurrence
 			}
-			Self::Declared | Self::PathSource { .. } | Self::Pattern { .. } => 1,
+			Self::Declared
+			| Self::PathSource { .. }
+			| Self::PatternSource { .. }
+			| Self::Pattern { .. } => 1,
 		}
 	}
 }
@@ -767,6 +779,10 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 					})
 				}))
 			}
+			Condition::PatternSource { pattern } => {
+				let local = local_path(document);
+				usize::from(declares_pattern(declaration, project, local, pattern))
+			}
 			Condition::Pattern {
 				pattern,
 				member,
@@ -848,6 +864,24 @@ impl<'q, 'r, H> Predicate<'q, 'r, H> {
 			}
 		}
 	}
+}
+
+/// Whether there is a declaration with a pattern source that resolves to
+/// `pattern`.
+fn declares_pattern(
+	declaration: Option<&Declaration>,
+	project: &RepoPath,
+	document: Option<&RepoPath>,
+	pattern: &str,
+) -> bool {
+	let mut sources = declaration.iter().flat_map(|found| &found.sources);
+	sources.any(|source| match source {
+		SourceDecl::Pattern(source) => {
+			SourceGlob::compile_project(project, document, &source.pattern)
+				.is_ok_and(|glob| glob.rooted() == pattern)
+		}
+		SourceDecl::Path(_) => false,
+	})
 }
 
 /// The retained review connects a reviewed member across glob edits.

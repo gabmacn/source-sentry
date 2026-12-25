@@ -656,7 +656,7 @@ fn lacks_deadline(subject: &Subject) -> bool {
 			live
 				.unattested
 				.iter()
-				.chain(live.sources.iter().map(|source| &source.timing))
+				.chain(live.source_timings())
 				.any(|timing| {
 					timing.deadline().is_none()
 						&& !matches!(timing, Timing::Idle | Timing::Unknown)
@@ -827,7 +827,7 @@ fn clock(timing: &Timing) -> String {
 /// Each source with its oids, state and clock.
 fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 	heading(text, "Sources");
-	if live.sources.is_empty() {
+	if live.sources.is_empty() && live.unattested_patterns.is_empty() {
 		text.push_str("  no source files to show\n");
 	}
 	if live
@@ -865,6 +865,17 @@ fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 		let evidence = clock(&source.timing);
 		if !evidence.is_empty() {
 			let _ = writeln!(text, "      changed{evidence}");
+		}
+	}
+	for source in &live.unattested_patterns {
+		let _ = writeln!(
+			text,
+			"  {}  matches no file, never attested",
+			output::bold(&source.declared)
+		);
+		let evidence = clock(&source.timing);
+		if !evidence.is_empty() {
+			let _ = writeln!(text, "      declared{evidence}");
 		}
 	}
 	for upstream in &live.stale_upstreams {

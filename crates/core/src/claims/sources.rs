@@ -200,15 +200,21 @@ impl Resolver<'_> {
 		} else {
 			let matches = glob.expand(self.tracked);
 			if matches.is_empty() {
-				self.report(
-					DiagnosticKind::EmptyPattern,
-					field.clone(),
+				let message = if source.is_unattested() {
+					format!(
+						"`{}` matches no tracked file and was never attested, and \
+						 `attest` refuses it. Correct the pattern, or remove it with \
+						 `untrack`",
+						source.pattern
+					)
+				} else {
 					format!(
 						"`{}` matches no tracked file. Correct the pattern, or remove it \
 						 once its members are gone for good",
 						source.pattern
-					),
-				);
+					)
+				};
+				self.report(DiagnosticKind::EmptyPattern, field.clone(), message);
 			}
 			if self
 				.document()

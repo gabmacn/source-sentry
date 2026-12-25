@@ -295,7 +295,11 @@ fn example_evaluation() -> Evaluation {
 					"path": "/db/schema.sql",
 					"reviewed": review,
 				},
-				{"members": [], "pattern": "/db/legacy/*.sql"},
+				{
+					"members": [],
+					"pattern": "/db/legacy/*.sql",
+					"reviewed": {"at": "2026-10-01T10:00:00Z", "by": null},
+				},
 			],
 		},
 	}));

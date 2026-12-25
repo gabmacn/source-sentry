@@ -335,6 +335,10 @@ pub struct LiveDocument {
 	/// Each source path, in declared order; a pattern contributes each of
 	/// its current matches and attested members, sorted by path.
 	pub sources: Vec<SourceReport>,
+	/// Each pattern source that matches no file and was never reviewed, in
+	/// declared order. It has no file to list among `sources`, but it is a
+	/// source that was never reviewed all the same.
+	pub unattested_patterns: Vec<UnattestedPattern>,
 	/// The direct upstream documents that carry `stale`, `overdue`,
 	/// `unattested`, `timing-unknown` or `upstream-stale`, which make this
 	/// document `upstream-stale`.
@@ -356,8 +360,9 @@ impl LiveDocument {
 	}
 
 	/// The earliest outstanding deadline of its changes: its declaration's
-	/// while it has never been reviewed, otherwise its sources'. `None` when
-	/// no change clock runs. Its reread deadline is not among them.
+	/// while it has never been reviewed, otherwise its sources', patterns that
+	/// match no file and were never reviewed included. `None` when no change
+	/// clock runs. Its reread deadline is not among them.
 	#[must_use]
 	pub fn change_deadline(&self) -> Option<Deadline> {
 		earliest(self.change_deadlines())
@@ -369,8 +374,18 @@ impl LiveDocument {
 		self
 			.unattested
 			.iter()
-			.chain(self.sources.iter().map(|source| &source.timing))
+			.chain(self.source_timings())
 			.filter_map(Timing::deadline)
+	}
+
+	/// The clock of each of its sources, then of each pattern that matches no
+	/// file and was never reviewed.
+	pub fn source_timings(&self) -> impl Iterator<Item = &Timing> + '_ {
+		self
+			.sources
+			.iter()
+			.map(|source| &source.timing)
+			.chain(self.unattested_patterns.iter().map(|source| &source.timing))
 	}
 
 	/// Its reread deadline, when it has one.
@@ -447,6 +462,24 @@ pub struct SourceReport {
 	/// The source's paths in the committed drift window, newest first.
 	/// Empty when the clock did not have to follow a rename lineage.
 	pub history: Vec<HistoricalSourcePath>,
+}
+
+/// A pattern source of a live document that matches no file and was never
+/// reviewed: it has neither members nor a review of its own. `attest`
+/// refuses it, so it stays until it is corrected or removed. A reviewed
+/// pattern whose last file was removed is not one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnattestedPattern {
+	/// The source's index in the declaration's `sources`.
+	pub index: usize,
+	/// The pattern resolved against the repository root, such as
+	/// `/docs/*.md`.
+	pub pattern: String,
+	/// The pattern as the declaration writes it.
+	pub declared: String,
+	/// The clock of its declaration, or [`Timing::Idle`] when the document
+	/// was never reviewed and its own declaration's clock applies.
+	pub timing: Timing,
 }
 
 /// A path that a renamed source occupied during the clock's history walk.

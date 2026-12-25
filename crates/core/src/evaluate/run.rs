@@ -45,7 +45,7 @@ pub use self::model::{
 	Evaluation, Gates, HistoricalSourcePath, LiveDocument, MemberCompletion,
 	RecordCheck, RecordState, RereadBase, RereadClock, RuleOrigin, SeriesCadence,
 	SeriesKey, SeriesSubject, SourceReport, SourceState, StartedClock, Subject,
-	SubjectKind, Timing,
+	SubjectKind, Timing, UnattestedPattern,
 };
 use self::{
 	clocks::Requests,

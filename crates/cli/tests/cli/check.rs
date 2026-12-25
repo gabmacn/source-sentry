@@ -661,6 +661,91 @@ fn a_stale_document_warns_and_passes_the_continue_gate() {
 	);
 }
 
+/// A pattern that was never reviewed keeps the document stale after its only
+/// file is deleted. `attest` refuses the pattern, and removing it, as the
+/// report advises, clears the document.
+#[test]
+fn deleting_the_only_match_of_a_never_reviewed_pattern_is_not_fresh() {
+	let repo = TestRepo::init();
+	repo.write("data.dat", "data\n");
+	repo.write("extra/pending.dat", "pending\n");
+	repo.commit_at("2026-10-01T10:00:00Z");
+	repo
+		.run(&[
+			"track",
+			"docs/guide.md",
+			"--source",
+			"data.dat",
+			"--pattern",
+			"/extra/*.dat",
+			"--yes",
+		])
+		.expect_code(0);
+	repo
+		.run(&["attest", "docs/guide.md", "--source", "/data.dat", "--yes"])
+		.expect_code(0);
+	repo.commit_at("2026-10-02T10:00:00Z");
+	repo.git(&["rm", "extra/pending.dat"]);
+	repo.commit_at("2026-10-03T10:00:00Z");
+
+	let check = repo.run(&["check", "--at", AT]);
+	check.expect_code(1);
+	for text in [
+		"overdue (since 2026-10-02)",
+		"/extra/*.dat matches no file and was never attested, declared in ",
+		"counted from 2026-10-02",
+		"warning  empty-pattern",
+		"was never attested, and `attest` refuses it. Correct the pattern, or \
+		 remove it with `untrack`",
+	] {
+		assert!(check.stdout.contains(text), "{text}:\n{}", check.stdout);
+	}
+
+	let json = repo.run(&["check", "--format", "json", "--at", AT]);
+	json.expect_code(1);
+	let report = json.json();
+	let guide = document(&report, "docs/guide.md");
+	assert_eq!(guide["facts"], json!(["stale", "due", "overdue"]));
+	assert_eq!(guide["sources"][0]["state"], "fresh");
+	assert_eq!(guide["deadline"]["due-from"], "2026-10-02T10:00:00Z");
+
+	// The warning tells a reader of the JSON report what is stale.
+	let diagnostic = &report["diagnostics"][0];
+	assert_eq!(diagnostic["code"], "empty-pattern");
+	assert_eq!(diagnostic["severity"], "warning");
+	assert!(
+		diagnostic["message"]
+			.as_str()
+			.unwrap()
+			.contains("was never attested"),
+		"{diagnostic}"
+	);
+
+	let explain = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+	explain.expect_code(0);
+	assert!(
+		explain.stdout.contains(
+			"/extra/*.dat  matches no file, never attested\n      declared in "
+		),
+		"{}",
+		explain.stdout
+	);
+
+	repo
+		.run(&["attest", "docs/guide.md", "--yes"])
+		.expect_code(2);
+	repo
+		.run(&[
+			"untrack",
+			"docs/guide.md",
+			"--pattern",
+			"/extra/*.dat",
+			"--yes",
+		])
+		.expect_code(0);
+	repo.run(&["check", "--at", AT]).expect_code(0);
+}
+
 #[test]
 fn an_unattested_document_warns() {
 	let repo = TestRepo::init();

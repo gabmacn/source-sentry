@@ -902,6 +902,11 @@ fn a_pattern_without_matches_is_a_warning() {
 		Some("source-sentry.sources[0].pattern")
 	);
 	assert!(!inventory.has_errors());
+	assert!(
+		diagnostic.message.contains("was never attested"),
+		"{}",
+		diagnostic.message
+	);
 	assert_eq!(
 		patterns(&inventory, "docs/a.md")[0].matches,
 		Some(BTreeSet::new())

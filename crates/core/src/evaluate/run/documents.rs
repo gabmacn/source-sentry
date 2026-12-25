@@ -14,7 +14,7 @@ pub(super) use plan::Planner;
 pub(super) use propagate::propagate;
 
 use super::clocks::Slot;
-use super::model::{RecordCheck, SourceReport};
+use super::model::{RecordCheck, SourceReport, UnattestedPattern};
 use crate::claims::Claim;
 use crate::config::Resolved;
 use crate::evaluate::schedule::{EffectiveSchedule, Recurrence};
@@ -45,6 +45,9 @@ enum Body {
 		declared: DeclaredClock,
 		/// Each source, with its pending clock.
 		sources: Vec<Pending>,
+		/// Each pattern that matches no file and was never reviewed, with its
+		/// pending clock, which it lacks in an unattested document.
+		unattested_patterns: Vec<(UnattestedPattern, Option<Slot>)>,
 	},
 }
 

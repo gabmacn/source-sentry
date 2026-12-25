@@ -547,10 +547,11 @@ whether or not anything changed.
   to show, and binary content has no line diff. A working-tree file whose
   canonical text cannot be rebuilt is shown once it is staged.
 - **A document without sources** is reviewed by rereading it, so its command
-  carries `--reread`. A pattern that never matched a file and was never
-  attested cannot be attested: correct it, or `untrack` it. While such a
-  pattern is selected, `diff` gives no `attest` command, which would be
-  refused. To review the other sources alone, name them with `--source`.
+  carries `--reread`. A pattern that matches no file and was never attested
+  cannot be attested, and it keeps a reviewed document `stale`: correct it,
+  or `untrack` it. While such a pattern is selected, `diff` gives no
+  `attest` command, which would be refused. To review the other sources
+  alone, name them with `--source`.
   Acknowledging the removal of a previously reviewed pattern's last member
   records a new review on the pattern. It then has only the `empty-pattern`
   warning, without becoming `unattested` or regaining its declaration
