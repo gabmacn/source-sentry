@@ -711,9 +711,10 @@ impl<'a> Session<'a> {
 					)));
 				}
 				Err(AnswerCheck::Refused(error)) => {
-					// A batch reports its own failures.
+					// A batch reports its own failures, which name the document
+					// again.
+					self.forget_unrecorded(id, selection);
 					if !eligibility.is_batch() {
-						self.forget_unrecorded(id, selection);
 						self.unrecorded.push(Unrecorded {
 							id: id.clone(),
 							selection: selection.clone(),
@@ -1566,17 +1567,29 @@ impl<'a> Session<'a> {
 	///
 	/// # Errors
 	///
-	/// Fails when the final evaluation fails; the first part is shown then.
-	/// Fails after both parts when an answer could not be recorded and no
-	/// later answer recorded what it covered.
+	/// Fails when the final evaluation fails; the first part is shown then,
+	/// and the error names the answers that could not be recorded. Fails after
+	/// both parts when an answer could not be recorded and no later answer
+	/// recorded what it covered.
 	pub(super) fn finish(
 		&mut self,
 		mut show: impl FnMut(&Closing, Part),
 	) -> Result<(), Failure> {
 		show(&self.closing(), Part::Known);
-		self.refresh()?;
+		self
+			.refresh()
+			.map_err(|failure| self.with_unrecorded(failure))?;
 		show(&self.closing(), Part::Evaluated);
 		self.unrecorded_failure().map_or(Ok(()), Err)
+	}
+
+	/// Adds the answers that could not be recorded to `failure`, the error
+	/// that ends the session, whose exit code stands.
+	pub(super) fn with_unrecorded(&self, mut failure: Failure) -> Failure {
+		if let Some(unrecorded) = self.unrecorded_failure() {
+			let _ = write!(failure.message, "\n{}", unrecorded.message);
+		}
+		failure
 	}
 
 	/// The answers that could not be recorded, with the first one's exit
@@ -1758,7 +1771,9 @@ pub(super) fn check_reviewer(
 /// Runs the session through `ui`, unless its reviewer cannot be recorded:
 /// the line mode has no way to change the name. A final evaluation precedes
 /// both an empty queue's completion and a quit summary; answers never stand in
-/// for freshness.
+/// for freshness. An error that ends the session before its closing names the
+/// answers that could not be recorded: the reviews recorded before it were
+/// reported as they were made.
 pub(super) fn run(
 	workspace: &Workspace,
 	args: &ReviewArgs,
@@ -1773,6 +1788,20 @@ pub(super) fn run(
 	for project in &session.state.fallbacks {
 		ui.message(&format!("Project {} does not declare context `{}`; ordering its documents by its own `default`.", workspace.display_path(project), args.context));
 	}
+
+	if let Err(failure) = ask(&mut session, ui) {
+		return Err(session.with_unrecorded(failure));
+	}
+	session.finish(|closing, part| ui.close(closing, part))
+}
+
+/// Asks about each document of the queue until none is left or the reviewer
+/// quits, recording each answer as it is given.
+fn ask(
+	session: &mut Session<'_>,
+	ui: &mut impl Interface,
+) -> Result<(), Failure> {
+	let workspace = session.workspace;
 	let mut retry = None;
 	let mut previews = BTreeMap::new();
 	'session: loop {
@@ -1852,7 +1881,7 @@ pub(super) fn run(
 			}
 		}
 	}
-	session.finish(|closing, part| ui.close(closing, part))
+	Ok(())
 }
 
 #[cfg(test)]

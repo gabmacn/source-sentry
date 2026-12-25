@@ -84,7 +84,8 @@ fn review(app: &mut App, quiet: bool) -> Result<(), Failure> {
 /// then the failure that stopped the session, if any, is returned. A
 /// failure of the terminal itself, such as a keyboard that can no longer be
 /// read, stops the session as a failed write does. The reviews recorded
-/// before it are still listed, since the screen that reported them is gone.
+/// before it are still listed, since the screen that reported them is gone,
+/// and the failure names the answers that could not be recorded.
 fn close(
 	app: &mut App,
 	ran: Result<Option<Failure>, Failure>,
@@ -92,7 +93,10 @@ fn close(
 ) -> Result<(), Failure> {
 	let stopped = ran.unwrap_or_else(Some);
 	let closed = app.session.finish(show);
-	stopped.map_or(closed, Err)
+	match stopped {
+		Some(failure) => Err(app.session.with_unrecorded(failure)),
+		None => closed,
+	}
 }
 
 /// Takes the terminal over: the alternate screen, every key as it is

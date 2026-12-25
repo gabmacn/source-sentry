@@ -1041,7 +1041,8 @@ screen stays open on it. The error ends the session instead when it
 concerns more than that document, as when a file cannot be written or the
 repository cannot be read. A session that closes while such an answer is
 still not recorded names the document after the closing and exits with the
-error's status.
+error's status. When another error ends the session, its message names the
+document as well, and the session exits with the status of that other error.
 
 End of input or cancellation quits. Any other completed or quit session exits
 0; the closing lists what was recorded and what still needs review. Its mark

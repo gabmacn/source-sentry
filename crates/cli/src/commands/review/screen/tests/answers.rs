@@ -711,6 +711,81 @@ fn an_answer_that_cannot_be_recorded_leaves_the_screen_open() {
 	}
 }
 
+/// An error that ends the session keeps its own exit code and names the
+/// answers that could not be recorded before it. A batch that stops on the
+/// same document names it once.
+#[test]
+fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
+	use super::super::app::Flow;
+	use crate::exit::{self, Failure};
+
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]},
+		"docs/b.md": {},
+	}));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('y'), Key::Enter, Key::Escape]);
+
+	let failed = Failure::new(exit::OPERATIONAL, "cannot write the lockfile");
+	let failure =
+		super::super::close(&mut app, Ok(Some(failed)), |_, _| {}).unwrap_err();
+	assert_eq!(failure.code, exit::OPERATIONAL);
+	assert!(
+		failure.message.starts_with(
+			"cannot write the lockfile\n1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+		),
+		"{}",
+		failure.message
+	);
+
+	press(&mut app, &[Key::Char('a')]);
+	let Flow::Stop(stopped) = app.key(Key::Char('y')).unwrap() else {
+		panic!("expected the batch to stop the session");
+	};
+	let failure =
+		super::super::close(&mut app, Ok(Some(stopped)), |_, _| {}).unwrap_err();
+	assert_eq!(failure.code, exit::REFUSED);
+	assert_eq!(
+		failure
+			.message
+			.matches("docs/a.md was not recorded")
+			.count(),
+		1,
+		"{}",
+		failure.message
+	);
+	assert!(
+		!failure.message.contains("1 answer was not recorded"),
+		"{}",
+		failure.message
+	);
+}
+
+/// The final evaluation can fail too: its error then names the answers that
+/// could not be recorded.
+#[test]
+fn a_failed_final_evaluation_names_the_answers_not_recorded() {
+	use crate::exit;
+
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]}}));
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('y'), Key::Enter]);
+	repo.write(".source-sentry/source-sentry.yaml", "version: 999\n");
+
+	let failure = super::super::close(&mut app, Ok(None), |_, _| {}).unwrap_err();
+	assert_eq!(failure.code, exit::CONFIGURATION);
+	assert!(
+		failure
+			.message
+			.contains("\n1 answer was not recorded:\n  - docs/a.md: "),
+		"{}",
+		failure.message
+	);
+}
+
 /// A pattern that matches no file is a declared source: the pane says that
 /// it must be corrected, beside an unchanged source or alone and whole on
 /// the smallest screen, and the sources can be listed.

@@ -724,6 +724,54 @@ fn a_failed_write_ends_the_session() {
 	assert_eq!(script.shown, [local("docs/a.md")]);
 }
 
+/// An error that ends the session keeps its own exit code and names the
+/// answers that could not be recorded before it, whether it stops a single
+/// answer or a batch.
+#[test]
+fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
+	for batch in [false, true] {
+		let repo = Repo::new(json!({
+			"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]},
+		}));
+		repo.write("z/.source-sentry/source-sentry.yaml", "version: 1\n");
+		repo.write("z/b.md", "# B\n");
+		repo.write(
+			"z/source-sentry.lock",
+			r#"{"schema":1,"documents":{"b.md":{}},"retired":{}}"#,
+		);
+		repo.commit();
+		repo.git(&["update-index", "--skip-worktree", "z/source-sentry.lock"]);
+
+		let mut steps = vec![
+			Step::Answer(Some(Answer::Yes)),
+			Step::Answer(Some(Answer::Next)),
+		];
+		if batch {
+			steps.extend([Step::Answer(Some(Answer::All)), Step::ConfirmRereads]);
+		} else {
+			steps.push(Step::Answer(Some(Answer::Yes)));
+		}
+		let mut script = Script::new(&repo, steps);
+		let failure = repo.run(&[], &mut script).unwrap_err();
+
+		assert_eq!(failure.code, exit::OPERATIONAL);
+		assert!(
+			failure
+				.message
+				.contains("cannot change z/source-sentry.lock"),
+			"{}",
+			failure.message
+		);
+		assert!(
+			failure.message.contains(
+				"\n1 answer was not recorded:\n  - docs/a.md: the new pattern `/src/*.zig`"
+			),
+			"{}",
+			failure.message
+		);
+	}
+}
+
 /// A reviewer under whose name nothing can be recorded, named or taken from
 /// git's configuration, is refused before the first question, with the
 /// reason `attest` gives.
