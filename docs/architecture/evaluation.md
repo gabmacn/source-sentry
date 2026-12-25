@@ -157,7 +157,7 @@ When an authoritative historical file (current site, or the nearest existing loc
 - `Stale`, `Overdue`, `Unattested`, `TimingUnknown`, `UpstreamStale` → spread `Fact::UpstreamStale`.
 - `Due`, `UpstreamDue` → spread `Fact::UpstreamDue` (which also implies `UpstreamStale`).
 - `RereadDue`, `RereadOverdue`, and `AwaitingSeal` do **not** propagate.
-- A live document receives `Fact::Fresh` if and only if its fact set is empty and none of its sources are `Missing` or `Unhashable`.
+- A live document receives `Fact::Fresh` if and only if its fact set is empty, its file is not missing (`Presence::Missing`), and none of its sources are `Missing` or `Unhashable`.
 
 ## Modifying this subsystem
 

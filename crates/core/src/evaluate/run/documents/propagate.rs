@@ -26,10 +26,11 @@ const PROPAGATING_DUE: [Fact; 2] = [Fact::Due, Fact::UpstreamDue];
 /// Adds `upstream-stale` to every document with an upstream document that
 /// carries a propagating fact, and `upstream-due` to every document with an
 /// upstream document that is due, transitively, then `fresh` to every live
-/// document with none of its own facts whose sources could all be compared
-/// with their reviews. A document with a source that is missing or cannot be
-/// hashed is left with no fact at all, as a sealed record that cannot be
-/// checked is: an error says why, and `fresh` would claim more than is known.
+/// document with none of its own facts that exists and whose sources could all
+/// be compared with their reviews. A document that is missing, or has a source
+/// that is missing or cannot be hashed, is left with no fact at all, as a
+/// sealed record that cannot be checked is: an error says why, and `fresh`
+/// would claim more than is known.
 ///
 /// A document's facts are the union over its claims. Each propagation is a
 /// breadth-first search over the reversed dependency edges, so it ends even
@@ -97,7 +98,7 @@ pub(in crate::evaluate::run) fn propagate(
 				state: DocumentState::Live(live),
 				..
 			}) = &mut subject.kind
-				&& !live.has_unavailable_sources()
+				&& !live.is_unjudgeable()
 			{
 				subject.facts.remove(&Fact::Fresh);
 				// A due upstream document is always a stale one too.
@@ -120,7 +121,7 @@ pub(in crate::evaluate::run) fn propagate(
 			live.stale_upstreams.dedup();
 			live.due_upstreams.sort();
 			live.due_upstreams.dedup();
-			if subject.facts.is_empty() && !live.has_unavailable_sources() {
+			if subject.facts.is_empty() && !live.is_unjudgeable() {
 				subject.facts.insert(Fact::Fresh);
 			}
 		}

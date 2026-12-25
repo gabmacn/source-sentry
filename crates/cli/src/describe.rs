@@ -196,8 +196,9 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 	{
 		"none".to_owned()
 	} else if subject.facts.is_empty() {
-		// A document whose source or record could not be checked, or a series
-		// whose cadence could not be computed. An error says why.
+		// A document that is missing, or whose source or record could not be
+		// checked, or a series whose cadence could not be computed. An error
+		// says why.
 		"not judged".to_owned()
 	} else if phrases.is_empty() {
 		"fresh".to_owned()
@@ -831,7 +832,7 @@ mod tests {
 	use std::collections::BTreeSet;
 
 	use jiff::{Timestamp, civil::Date};
-	use source_sentry_core::claims::Mode;
+	use source_sentry_core::claims::{Mode, Presence};
 	use source_sentry_core::config::DocumentDefaults;
 	use source_sentry_core::evaluate::schedule::{Deadline, DeadlineKind};
 	use source_sentry_core::evaluate::settings::EffectiveSettings;
@@ -874,6 +875,7 @@ mod tests {
 				declared_in: path("source-sentry.lock"),
 				field: "documents[\"doc.md\"]".to_owned(),
 				state: DocumentState::Live(LiveDocument {
+					presence: Presence::Present,
 					unattested: None,
 					reread: None,
 					sources: Vec::new(),

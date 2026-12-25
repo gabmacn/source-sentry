@@ -106,6 +106,7 @@ impl Finisher<'_> {
 					.reread(claim, &settings, reread.as_ref(), declared)
 					.map(Box::new);
 				let live = LiveDocument {
+					presence: claim.presence,
 					unattested,
 					reread,
 					sources,
@@ -264,8 +265,8 @@ fn future_reread(
 	.about(claim.document.clone())
 }
 
-/// A live document's own facts and its next deadline. A missing or
-/// unhashable source leaves it without facts.
+/// A live document's own facts and its next deadline. A missing document, or
+/// one with a source that is missing or cannot be hashed, has no facts.
 ///
 /// - An unattested document carries `unattested`, and its declaration's
 ///   clock is its only change clock.
@@ -289,7 +290,7 @@ fn live_facts(
 	let changes: Vec<Deadline> = live.change_deadlines().collect();
 	let reread = live.reread_deadline().copied();
 	let mut facts = BTreeSet::new();
-	if live.has_unavailable_sources() {
+	if live.is_unjudgeable() {
 		return (facts, earliest(changes.into_iter().chain(reread)));
 	}
 

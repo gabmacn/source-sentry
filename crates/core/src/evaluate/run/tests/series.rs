@@ -140,6 +140,37 @@ fn a_sealed_living_head_is_a_configuration_error() {
 	);
 }
 
+/// A missing entry of a series has no fact, neither `awaiting-seal` for a
+/// superseded entry nor `fresh` for a living head, and no outcome. The
+/// series itself is still judged.
+#[test]
+fn a_missing_unsealed_entry_is_not_judged() {
+	let mut repo = Repo::new(&[
+		(REPOSITORY, &config("")),
+		("proposals/v1.md", "v1"),
+		("proposals/v2.md", "v2"),
+		(
+			PROPOSALS_LOCK,
+			&lockfile(&json!({
+				"v1.md": {"reviewed": review()},
+				"v2.md": {"reviewed": review()},
+			})),
+		),
+	]);
+	repo.commit(1, &[("proposals/v1.md", None), ("proposals/v2.md", None)]);
+	let evaluation = repo.evaluate(day(2), None);
+
+	let found = kinds(&evaluation);
+	assert_eq!(found.len(), 3, "{found:?}");
+	assert!(found.contains(&DiagnosticKind::MissingHead), "{found:?}");
+	for file in ["proposals/v1.md", "proposals/v2.md"] {
+		let subject = document(&evaluation, file);
+		assert_eq!(facts(subject), [], "{file}");
+		assert_eq!(subject.judgement, None, "{file}");
+	}
+	assert_eq!(outcome(series(&evaluation, "proposals")), Outcome::Pass);
+}
+
 /// A completion credits its window, a closed window without one is
 /// missed, and the series is overdue while its newest closed window has no
 /// credit. A seal that is not committed yet does not count.

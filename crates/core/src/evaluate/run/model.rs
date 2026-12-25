@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 
 use crate::claims::{
-	Dependency, Diagnostic, DiagnosticKind, Location, Mode, SeriesMember,
-	Unclaimed,
+	Dependency, Diagnostic, DiagnosticKind, Location, Mode, Presence,
+	SeriesMember, Unclaimed,
 };
 use crate::config::{Origin, Resolved, Scope, Series};
 use crate::evaluate::cadence::CadenceStatus;
@@ -246,7 +246,9 @@ pub struct Subject {
 	pub scoped_rules: Vec<Resolved<Rule>>,
 	/// The judgement under the applied context, or `None` when no context was
 	/// applied, or when an error stands in for the outcome: a record whose
-	/// seal is broken, whose file is missing, or which cannot be hashed.
+	/// seal is broken, whose file is missing, or which cannot be hashed, or a
+	/// live document that is missing or has a source that is missing or
+	/// cannot be hashed.
 	pub judgement: Option<Judgement>,
 }
 
@@ -318,6 +320,9 @@ pub enum DocumentState {
 /// The evidence for a live document's facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveDocument {
+	/// Whether the document exists. A missing one has no facts and no
+	/// judgement: `missing-document` stands in for them.
+	pub presence: Presence,
 	/// When the document has never been reviewed, the clock of its
 	/// declaration, which started at the commit that introduced it. `None`
 	/// when the document has been reviewed.
@@ -341,11 +346,13 @@ pub struct LiveDocument {
 }
 
 impl LiveDocument {
-	/// Whether a missing or unhashable source prevents a judgement.
-	pub(super) fn has_unavailable_sources(&self) -> bool {
-		self.sources.iter().any(|source| {
-			matches!(source.state, SourceState::Missing | SourceState::Unhashable)
-		})
+	/// Whether an error stands in for the document's facts and judgement: the
+	/// document is missing, or a source is missing or cannot be hashed.
+	pub(super) fn is_unjudgeable(&self) -> bool {
+		self.presence == Presence::Missing
+			|| self.sources.iter().any(|source| {
+				matches!(source.state, SourceState::Missing | SourceState::Unhashable)
+			})
 	}
 
 	/// The earliest outstanding deadline of its changes: its declaration's

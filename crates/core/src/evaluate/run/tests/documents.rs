@@ -6,9 +6,10 @@ use serde_json::json;
 
 use super::{
 	CONFIG, DOCS_LOCK, REPOSITORY, Repo, assert_clean, attested, day, document,
-	evaluate, facts, gates, lockfile, oid, outcome, review, started, timing,
+	evaluate, facts, gates, kinds, lockfile, oid, outcome, review, started,
+	timing,
 };
-use crate::claims::Mode;
+use crate::claims::{DiagnosticKind, Mode};
 use crate::config::{Origin, Scope};
 use crate::evaluate::run::{DocumentState, SourceState, Timing};
 use crate::evaluate::schedule::{Deadline, DeadlineKind};
@@ -31,6 +32,115 @@ fn one_source(extra: &serde_json::Value) -> Repo {
 		("docs/a.md", "# A\n"),
 		(DOCS_LOCK, &lockfile(&json!({"a.md": entry}))),
 	])
+}
+
+/// A tracked document that the snapshot lacks has no fact and no outcome,
+/// whatever its sources and its schedules say, and gives its dependants no
+/// `upstream-stale`. A document that names it as a source is not judged
+/// either; one whose pattern matched it is `stale`, as for any removed
+/// member. A remote document has no file to miss, so it is judged.
+#[test]
+fn a_missing_document_has_no_facts_and_no_outcome() {
+	let mut repo = Repo::new(&[
+		(REPOSITORY, CONFIG),
+		("src/a.rs", "v1"),
+		("src/b.rs", "v1"),
+		("docs/by-path.md", "by path"),
+		("docs/by-pattern.md", "by pattern"),
+		("docs/gone/drifted.md", "drifted"),
+		("docs/gone/matching.md", "matching"),
+		("docs/gone/reread.md", "reread"),
+		("docs/gone/unattested.md", "unattested"),
+		(
+			DOCS_LOCK,
+			&lockfile(&json!({
+				"by-path.md": {
+					"sources": [attested("/docs/gone/drifted.md", "drifted")],
+				},
+				"by-pattern.md": {
+					"sources": [{"pattern": "/docs/gone/d*.md", "members": [{
+						"path": "/docs/gone/drifted.md",
+						"oid": oid("drifted"),
+						"reviewed": review(),
+					}]}],
+				},
+				"gone/drifted.md": {"sources": [attested("/src/a.rs", "v1")]},
+				"gone/matching.md": {"sources": [attested("/src/b.rs", "v1")]},
+				"gone/reread.md": {
+					"reviewed": review(),
+					"schedule": {"reread": {
+						"dtstart": "2026-01-02",
+						"rrule": "FREQ=DAILY",
+					}},
+				},
+				"gone/unattested.md": {"sources": [{"path": "/src/b.rs"}]},
+			})),
+		),
+		(
+			".source-sentry/remotes/legal.lock",
+			&lockfile(&json!({"abstract:privacy-video": {
+				"sources": [attested("/src/b.rs", "v1")],
+			}})),
+		),
+	]);
+	repo.commit(2, &[("src/a.rs", Some("v2"))]);
+
+	let present = repo.evaluate(day(5), None);
+	assert_clean(&present);
+	for (file, expected) in [
+		(
+			"docs/gone/drifted.md",
+			&[Fact::Stale, Fact::Due, Fact::Overdue][..],
+		),
+		("docs/gone/matching.md", &[Fact::Fresh]),
+		(
+			"docs/gone/reread.md",
+			&[Fact::RereadDue, Fact::RereadOverdue],
+		),
+		(
+			"docs/gone/unattested.md",
+			&[Fact::Due, Fact::Overdue, Fact::Unattested],
+		),
+	] {
+		assert_eq!(facts(document(&present, file)), expected, "{file}");
+	}
+
+	let gone = [
+		"docs/gone/drifted.md",
+		"docs/gone/matching.md",
+		"docs/gone/reread.md",
+		"docs/gone/unattested.md",
+	];
+	repo.commit(5, &gone.map(|file| (file, None)));
+	let evaluation = repo.evaluate(day(6), None);
+
+	let found = kinds(&evaluation);
+	let count = |kind| found.iter().filter(|&&found| found == kind).count();
+	assert_eq!(count(DiagnosticKind::MissingDocument), 4, "{found:?}");
+	assert_eq!(count(DiagnosticKind::MissingSource), 1, "{found:?}");
+	assert_eq!(count(DiagnosticKind::EmptyPattern), 1, "{found:?}");
+	assert_eq!(found.len(), 6, "{found:?}");
+	for file in gone.into_iter().chain(["docs/by-path.md"]) {
+		let subject = document(&evaluation, file);
+		assert_eq!(facts(subject), [], "{file}");
+		assert_eq!(subject.judgement, None, "{file}");
+	}
+
+	assert_eq!(
+		facts(document(&evaluation, "docs/by-pattern.md")),
+		[Fact::Stale, Fact::Due, Fact::Overdue]
+	);
+	let remote = DocumentId::Remote("abstract:privacy-video".parse().unwrap());
+	let remote = evaluation.subjects_of(&remote).next().unwrap();
+	assert_eq!(facts(remote), [Fact::Fresh]);
+	assert_eq!(outcome(remote), Outcome::Pass);
+	assert_eq!(
+		gates(&evaluation),
+		(
+			ExitCode::ConfigurationOrIntegrity,
+			ExitCode::ConfigurationOrIntegrity
+		)
+	);
 }
 
 #[test]

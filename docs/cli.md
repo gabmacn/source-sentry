@@ -212,11 +212,12 @@ that is not due yet says when it will be (`review by`). A document on a
 [reread schedule](how-it-works.md#reread-schedules) reads
 `reread-due (reread by 2026-12-01)` or
 `reread-overdue (missed reread by 2026-12-01)`, with the date of its
-reread rather than that of a change. A document with a source that is
-missing or cannot be hashed has no fact at all and reads `not judged`,
-beside the error that says why. The JSON report lists every fact, and
-its `deadline`, the earliest of a document's change deadlines and its
-reread deadline, says which it is with `kind`: `change` or `reread`.
+reread rather than that of a change. A tracked document that is missing, or
+has a source that is missing or cannot be hashed, has no fact at all and
+reads `not judged`, beside the error that says why. The JSON report lists
+every fact, and its `deadline`, the earliest of a document's change
+deadlines and its reread deadline, says which it is with `kind`: `change`
+or `reread`.
 
 A change is dated by its clock, which counts from the earliest committer
 date from that commit to the one checked. A later commit dated earlier, for

@@ -447,11 +447,12 @@ fn judge_all(
 	summary
 }
 
-/// Whether a subject can be judged. A document with an unavailable source
-/// or an invalid seal has a diagnostic in place of a judgement.
+/// Whether a subject can be judged. A document that is missing, or has an
+/// unavailable source or an invalid seal, has a diagnostic in place of a
+/// judgement.
 fn is_judged(subject: &Subject) -> bool {
 	match subject.document().map(|document| &document.state) {
-		Some(DocumentState::Live(live)) => !live.has_unavailable_sources(),
+		Some(DocumentState::Live(live)) => !live.is_unjudgeable(),
 		Some(DocumentState::Record(record)) => record.state == RecordState::Intact,
 		None => true,
 	}
@@ -474,7 +475,7 @@ fn mark_awaiting_seal(
 			&& members.contains(&document.document)
 		{
 			document.awaiting_seal = Some(key.clone());
-			if !live.has_unavailable_sources() {
+			if !live.is_unjudgeable() {
 				subject.facts.insert(Fact::AwaitingSeal);
 			}
 		}

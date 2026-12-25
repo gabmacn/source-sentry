@@ -97,6 +97,52 @@ fn a_missing_source_is_shown_under_its_unjudged_document() {
 	);
 }
 
+/// A deleted document that was not sealed is not judged, in human and JSON
+/// output, and counts among no outcomes. `explain` agrees.
+#[test]
+fn a_deleted_document_is_not_judged() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.git(&["rm", "--quiet", "docs/guide.md"]);
+
+	let human = repo.run(&["check", "--at", AT]);
+	human.expect_code(3);
+	assert!(
+		human
+			.stdout
+			.lines()
+			.any(|line| line.starts_with("docs/guide.md")
+				&& line.ends_with("not judged")),
+		"{}",
+		human.stdout
+	);
+	assert!(
+		human
+			.stdout
+			.contains("0 passing · 1 configuration error · exit 3"),
+		"{}",
+		human.stdout
+	);
+
+	let json = repo.run(&["check", "--at", AT, "--format", "json"]);
+	json.expect_code(3);
+	let report = json.json();
+	assert_eq!(report["summary"]["outcomes"]["pass"], 0);
+	let guide = document(&report, "docs/guide.md");
+	assert_eq!(guide["facts"], json!([]));
+	assert_eq!(guide["outcome"], json!(null));
+	assert_eq!(guide["judgement"], json!(null));
+
+	let explain = repo.run(&["explain", "docs/guide.md", "--at", AT]);
+	explain.expect_code(3);
+	assert!(explain.stdout.contains("not judged"), "{}", explain.stdout);
+	assert!(
+		explain.stdout.contains("missing-document"),
+		"{}",
+		explain.stdout
+	);
+}
+
 #[test]
 fn downstream_details_name_a_due_document_through_an_unjudged_citation() {
 	let repo = TestRepo::init();
