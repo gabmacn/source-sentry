@@ -16,7 +16,6 @@ use super::super::super::state::{
 };
 use super::App;
 use super::browser::Browser;
-use crate::describe;
 use crate::workspace::Workspace;
 
 /// The document on display.
@@ -324,10 +323,11 @@ fn text_lines(text: &DocumentText) -> Result<Vec<String>, String> {
 impl App<'_> {
 	/// When `review` was made, in the time zone of the project of `id`.
 	pub(super) fn review_instant(&self, id: &Id, review: &Review) -> String {
-		describe::review_instant(
-			review.at,
-			self.session.state.time_zone(&id.project),
-		)
+		self
+			.session
+			.state
+			.time_zone(&id.project)
+			.display_instant(review.at)
 	}
 
 	/// When `review` of the document `id` was made, and by whom.

@@ -8,7 +8,7 @@
 //! are not serializable, so the report module maps them to its own JSON
 //! shapes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
@@ -16,10 +16,10 @@ use crate::claims::{
 	Dependency, Diagnostic, DiagnosticKind, Location, Mode, Presence,
 	SeriesMember, Unclaimed,
 };
-use crate::config::{Origin, Resolved, Scope, Series};
+use crate::config::{Origin, Resolved, Scope, Series, project_of};
 use crate::evaluate::cadence::CadenceStatus;
 use crate::evaluate::clock::ClockStart;
-use crate::evaluate::schedule::Deadline;
+use crate::evaluate::schedule::{Deadline, TimeZone};
 use crate::evaluate::settings::EffectiveSettings;
 use crate::model::{
 	CommitId, DocumentId, Fact, Lifecycle, ObjectId, Outcome, RepoPath, Review,
@@ -64,6 +64,9 @@ pub struct Evaluation {
 	/// dependant's report can name an upstream's deadline. They are neither
 	/// judged nor reported.
 	pub cited: Vec<Subject>,
+	/// The configured time zone of each project of a document in `cited`, as
+	/// written, by the project's root.
+	pub cited_time_zones: BTreeMap<RepoPath, String>,
 	/// Current dependencies among the evaluated and cited documents,
 	/// including edges whose upstream has no pending work.
 	pub dependencies: Vec<Dependency>,
@@ -96,6 +99,29 @@ impl Evaluation {
 	#[must_use]
 	pub fn is_complete(&self) -> bool {
 		self.summary.errors(ErrorKind::Operational) == 0
+	}
+
+	/// The time zone in which people read the dates of the evaluated project:
+	/// the configured one, or UTC when it is invalid.
+	#[must_use]
+	pub fn display_zone(&self) -> TimeZone {
+		TimeZone::for_display(&self.time_zone.value)
+	}
+
+	/// The time zone in which people read the dates of a document in
+	/// [`Evaluation::cited`], which is that of its own project.
+	#[must_use]
+	pub fn cited_display_zone(&self, document: &DocumentId) -> TimeZone {
+		match document {
+			DocumentId::Local(path) => self
+				.cited_time_zones
+				.get(&project_of(&self.projects, path))
+				.map_or_else(
+					|| self.display_zone(),
+					|zone| TimeZone::for_display(zone),
+				),
+			DocumentId::Remote(_) => self.display_zone(),
+		}
 	}
 
 	/// Every subject for `document`: one per claim, so more than one for a

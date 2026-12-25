@@ -12,7 +12,7 @@ use source_sentry_core::adapters::frontmatter::FrontmatterError;
 use source_sentry_core::adapters::lockfile::LockfileError;
 use source_sentry_core::claims::{Diagnostic, DiagnosticKind, Location};
 use source_sentry_core::config::{ConfigError, ConfigErrorKind, LoadError};
-use source_sentry_core::evaluate::schedule::ScheduleError;
+use source_sentry_core::evaluate::schedule::{ScheduleError, TimeZone};
 use source_sentry_core::model::{
 	ClassName, DocumentId, PathError, RebaseError, RepoPath,
 };
@@ -188,6 +188,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::AlreadySealed {
 			document: local("a.md"),
 			at: "2026-01-02T03:04:05Z".parse().unwrap(),
+			zone: TimeZone::utc(),
 		},
 		canonical(Refusal::UnsupportedFilter {
 			filter: "lfs".to_owned(),
@@ -802,7 +803,7 @@ const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] the source `x.rs` of `a.md` is named more than once; name it once
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-[2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+[2] `a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- a.rs`; no oid was guessed
@@ -909,7 +910,7 @@ const DIRECTORY_AT_ROOT: &str = r"[2] `docs/a.md` belongs to project docs, so it
 [2] `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] the source `x.rs` of `docs/a.md` is named more than once; name it once
 [2] `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-[2] `docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+[2] `docs/a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 [4] cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- docs/a.rs`; no oid was guessed
@@ -1016,7 +1017,7 @@ const DIRECTORY_IN_PROJECT: &str = r"[2] `a.md` belongs to project ., so its dec
 [2] `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] the source `x.rs` of `a.md` is named more than once; name it once
 [2] `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-[2] `a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+[2] `a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 [4] cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- a.rs`; no oid was guessed
@@ -1123,7 +1124,7 @@ const DIRECTORY_BELOW_PROJECT: &str = r"[2] `../a.md` belongs to project .., so 
 [2] `../a.md` declares no source `x.rs`; `explain` lists the sources it declares
 [2] the source `x.rs` of `../a.md` is named more than once; name it once
 [2] `../a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-[2] `../a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+[2] `../a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 [4] cannot canonicalize `../a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry -C <repo> check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 [4] cannot canonicalize `../a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 [4] cannot canonicalize `../a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git -C <repo> --literal-pathspecs add --renormalize -- ../a.rs`; no oid was guessed

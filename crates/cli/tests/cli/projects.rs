@@ -249,7 +249,7 @@ fn a_due_document_of_another_project_is_named_with_its_deadline() {
 	repo.commit_at("2026-10-01T10:00:00Z");
 	let own = repo.run(&["-C", "app", "check", "--at", AT]);
 	assert!(
-		own.stdout.contains("missed review by 2026-10-06"),
+		own.stdout.contains("missed review by 2026-10-06 UTC"),
 		"{}",
 		own.stdout
 	);
@@ -257,7 +257,7 @@ fn a_due_document_of_another_project_is_named_with_its_deadline() {
 	assert!(
 		run
 			.stdout
-			.contains("its source app/guide.md is due (review by 2026-10-06)"),
+			.contains("its source app/guide.md is due (review by 2026-10-06 UTC)"),
 		"{}",
 		run.stdout
 	);
@@ -285,7 +285,7 @@ fn a_report_follows_an_upstream_due_chain_into_another_project() {
 	let run = repo.run(&["check", "--at", AT]);
 	run.expect_code(1);
 	assert!(run.stdout.contains(
-		"its source app/relay.md waits on app/guide.md, which is due (review by 2026-10-06)"
+		"its source app/relay.md waits on app/guide.md, which is due (review by 2026-10-06 UTC)"
 	), "{}", run.stdout);
 }
 
@@ -345,7 +345,7 @@ fn a_report_names_each_due_document_once_across_citation_paths() {
 		.take_while(|line| line.starts_with("      "))
 		.collect();
 	assert_eq!(details.len(), 2, "{}", run.stdout);
-	assert!(details[0].contains("its source docs/left.md waits on app/guide.md, which is due (review by 2026-10-06) and app/leaf.md, which is due (review by 2026-10-08)"), "{}", run.stdout);
+	assert!(details[0].contains("its source docs/left.md waits on app/guide.md, which is due (review by 2026-10-06 UTC) and app/leaf.md, which is due (review by 2026-10-08 UTC)"), "{}", run.stdout);
 	assert!(
 		details[1].contains("its source docs/right.md"),
 		"{}",

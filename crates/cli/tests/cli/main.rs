@@ -55,6 +55,8 @@ mod suggested_commands;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
+mod time_zones;
+#[cfg(test)]
 mod tombstones;
 #[cfg(test)]
 mod track;

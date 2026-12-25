@@ -411,6 +411,16 @@ impl Diagnostic {
 	/// a cadence. Calendar overflow remains operational; other schedule errors
 	/// are configuration errors, which a grace period never causes.
 	pub(crate) fn schedule(error: &ScheduleError, location: Location) -> Self {
+		Self::schedule_as(error, &error.to_string(), location)
+	}
+
+	/// A schedule error as [`Diagnostic::schedule`] reports it, worded as
+	/// `shown`.
+	pub(crate) fn schedule_as(
+		error: &ScheduleError,
+		shown: &str,
+		location: Location,
+	) -> Self {
 		let names = |setting: &str| {
 			location
 				.field
@@ -430,7 +440,7 @@ impl Diagnostic {
 			ScheduleError::OutOfRange if reread => (
 				DiagnosticKind::DateOutOfRange,
 				format!(
-					"{error}, so the reread deadline could not be computed and the \
+					"{shown}, so the reread deadline could not be computed and the \
 					 evaluation is incomplete. Check the reread schedule's dates"
 				),
 			),
@@ -443,7 +453,7 @@ impl Diagnostic {
 				(
 					DiagnosticKind::DateOutOfRange,
 					format!(
-						"{error}, so a deadline or cadence window could not be computed \
+						"{shown}, so a deadline or cadence window could not be computed \
 						 and the evaluation is incomplete. {remedy}"
 					),
 				)
@@ -456,7 +466,7 @@ impl Diagnostic {
 			| ScheduleError::NoOccurrence { .. }
 			| ScheduleError::DtstartNotOccurrence { .. } => (
 				DiagnosticKind::InvalidSchedule,
-				format!("{error}. {consequence}"),
+				format!("{shown}. {consequence}"),
 			),
 		};
 		Self::new(kind, location, message)

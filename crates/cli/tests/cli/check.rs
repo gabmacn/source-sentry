@@ -235,7 +235,7 @@ fn downstream_details_name_a_due_document_through_an_unjudged_citation() {
 		run.stdout,
 	);
 	assert!(
-		run.stdout.contains("its source docs/relay.md waits on docs/upstream.md, which is due (review by 2026-10-07)"),
+		run.stdout.contains("its source docs/relay.md waits on docs/upstream.md, which is due (review by 2026-10-07 UTC)"),
 		"{}",
 		run.stdout,
 	);
@@ -704,7 +704,7 @@ fn a_stale_document_warns_and_passes_the_continue_gate() {
 	assert!(run.stdout.contains("warn  docs/guide.md"), "{}", run.stdout);
 	// Without a schedule it is overdue at once, which says it is stale too.
 	assert!(
-		run.stdout.contains("overdue (since 2026-10-20)"),
+		run.stdout.contains("overdue (since 2026-10-20 UTC)"),
 		"{}",
 		run.stdout
 	);
@@ -745,9 +745,9 @@ fn deleting_the_only_match_of_a_never_reviewed_pattern_is_not_fresh() {
 	let check = repo.run(&["check", "--at", AT]);
 	check.expect_code(1);
 	for text in [
-		"overdue (since 2026-10-02)",
+		"overdue (since 2026-10-02 UTC)",
 		"/extra/*.dat matches no file and was never attested, declared in ",
-		"counted from 2026-10-02",
+		"counted from 2026-10-02 UTC",
 		"warning  empty-pattern",
 		"was never attested, and `attest` refuses it. Correct the pattern, or \
 		 remove it with `untrack`",
@@ -909,7 +909,7 @@ fn unknown_timing_never_calls_a_future_deadline_missed() {
 	let after = check("2026-12-16T00:00:00Z");
 	assert!(
 		after.contains(
-			"docs/guide.md  overdue (missed review by 2026-12-15), timing unknown\n"
+			"docs/guide.md  overdue (missed review by 2026-12-15 UTC), timing unknown\n"
 		),
 		"{after}"
 	);
@@ -988,7 +988,7 @@ fn downstream_details_name_unknown_timing_through_direct_and_transitive_citation
 		assert!(early.stdout.contains(expected), "{}", early.stdout);
 	}
 	assert!(
-		!early.stdout.contains("review by 2026-12-15"),
+		!early.stdout.contains("review by 2026-12-15 UTC"),
 		"{}",
 		early.stdout
 	);
@@ -998,7 +998,7 @@ fn downstream_details_name_unknown_timing_through_direct_and_transitive_citation
 	assert!(
 		on_due_day
 			.stdout
-			.contains("its source docs/guide.md is due (review by 2026-12-15)"),
+			.contains("its source docs/guide.md is due (review by 2026-12-15 UTC)"),
 		"{}",
 		on_due_day.stdout
 	);

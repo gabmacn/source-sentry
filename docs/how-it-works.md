@@ -319,6 +319,23 @@ lands on a review day is otherwise due that same day.
 > **Why.** A fixed offset is wrong for half the year wherever clocks change
 > for daylight saving.
 
+**Every date and time that people read is in the project's time zone and
+names it,** as in `2026-11-07 19:00 CET`, or `review by 2026-11-20 CET` for
+a date alone. That covers the reports, the previews of commands that write,
+`review`, and messages about a clock or a review. A zone without an
+abbreviation is named by its offset, such as `UTC-03`. The header of `check`
+and `explain` adds the zone's IANA name once, as in `2026-11-07 19:00 CET
+(Europe/Berlin)`, because an abbreviation such as `CST` stands for several
+zones. A document of another project is dated in the zone of its own project.
+
+> **Why.** A contributor elsewhere who reads "3:00" takes it for their own
+> local time, although the project is in Germany. The project's zone is also
+> the one that decides when its deadlines fall.
+
+Two things stay as they are: instants in lockfiles, frontmatter and JSON
+reports are in UTC, and a date that someone wrote, such as `dtstart` or the
+version of a series entry, is quoted as written.
+
 **Every written schedule is validated, used or not.**
 
 > **Why.** Whether a configuration is valid must not depend on which

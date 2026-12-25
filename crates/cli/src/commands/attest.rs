@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use source_sentry_core::evaluate::schedule::TimeZone;
 use source_sentry_core::model::{DocumentId, RepoPath, SourceGlob};
 use source_sentry_core::mutate::{
 	AttestMode, AttestRequest, AttestSummary, Expectation, Planned,
@@ -73,7 +74,7 @@ pub(super) fn run(
 		&planned,
 		mode,
 		!args.expectations.is_empty(),
-		&configs.time_zone().value,
+		&TimeZone::for_display(&configs.time_zone().value),
 	);
 	confirm_and_apply_with(
 		workspace,
@@ -198,7 +199,7 @@ fn summary(
 	planned: &Planned<AttestSummary>,
 	mode: AttestMode,
 	expected: bool,
-	zone: &str,
+	zone: &TimeZone,
 ) -> String {
 	let summary = &planned.summary;
 	let mut text = format!(
@@ -261,7 +262,7 @@ fn summary(
 	let _ = writeln!(
 		text,
 		"Reviewed by {reviewer} at {}",
-		describe::review_instant(summary.review.at, zone)
+		zone.display_instant(summary.review.at)
 	);
 	if summary.reread {
 		text.push_str("The whole document was reread.\n");

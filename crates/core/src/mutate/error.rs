@@ -20,7 +20,7 @@ use crate::adapters::frontmatter::FrontmatterError;
 use crate::adapters::lockfile::LockfileError;
 use crate::claims::{Diagnostic, Location};
 use crate::config::{ConfigError, LoadError};
-use crate::evaluate::schedule::ScheduleError;
+use crate::evaluate::schedule::{ScheduleError, TimeZone};
 use crate::model::{
 	ClassName, DocumentId, PathDisplay, PathError, RebaseError, RecordedPaths,
 	RepoPath, escape_controls,
@@ -144,6 +144,8 @@ pub enum MutateError {
 		document: DocumentId,
 		/// When it was sealed.
 		at: Timestamp,
+		/// The time zone of the record's project, in which people read `at`.
+		zone: TimeZone,
 	},
 	/// A file's canonical oid could not be computed, so none was guessed.
 	NotCanonical {
@@ -682,11 +684,12 @@ impl MutateError {
 				 superseding record",
 				document = context.document(document),
 			),
-			Self::AlreadySealed { document, at } => write!(
+			Self::AlreadySealed { document, at, zone } => write!(
 				formatter,
 				"`{document}` was already sealed at {at}. A correction is a new, \
 				 superseding record",
 				document = context.document(document),
+				at = zone.display_instant(*at),
 			),
 			Self::NotCanonical { path, reason } => write!(
 				formatter,

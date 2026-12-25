@@ -101,6 +101,32 @@ fn a_sealed_record_is_never_resealed() {
 	);
 }
 
+/// The refusal to seal again shows the date of the seal in the time zone of
+/// the record's project.
+#[test]
+fn a_sealed_record_s_date_is_shown_in_the_time_zone_of_the_project() {
+	let entry = format!(r#"{{"seal": {}}}"#, seal_of(AUDIT));
+	let tree = Tree::new(&[
+		(
+			REPOSITORY,
+			&format!("{BASE}time-zone: Pacific/Kiritimati\n"),
+		),
+		("audits/a.md", AUDIT),
+		(
+			"audits/source-sentry.lock",
+			&lockfile(&[("a.md", &entry)], &[]),
+		),
+	]);
+	let refusal = seal(
+		&tree.snapshot,
+		&tree.inventory,
+		&request(local("audits/a.md")),
+	)
+	.unwrap_err()
+	.to_string();
+	assert!(refusal.contains(" UTC+14. A correction"), "{refusal}");
+}
+
 #[test]
 fn a_remote_document_cannot_be_a_record() {
 	let tree = Tree::new(&[

@@ -99,6 +99,8 @@ A stale document is stale whether or not the change is committed. Its
 deadline counts from the commit that changed the source, and a later edit
 or a review of another source never restarts it. Before the commit, the
 report gives a provisional deadline, as if the change were committed now.
+Dates in human output are in the project's time zone and name it. Keep the
+zone when you quote one.
 
 A document without a schedule is due as soon as it is stale. Under the
 built-in default context, a stale document that is not due yet is a notice,

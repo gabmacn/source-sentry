@@ -163,6 +163,70 @@ fn the_pane_heading_keeps_within_the_pane() {
 	assert_eq!(heading, format!(" warn  {}…", "x".repeat(40)));
 }
 
+/// On the smallest screen a missed deadline in the pane's heading still names
+/// its zone, in fewer words where they do not all fit.
+#[test]
+fn a_missed_deadline_names_its_zone_on_the_smallest_screen() {
+	let repo = fixture();
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	for (facts, shown) in [
+		(
+			"overdue (missed review by 2026-11-03 CET)",
+			"overdue (missed review by 2026-11-03 CET)",
+		),
+		(
+			"overdue (missed review by 2026-10-03 CEST)",
+			"overdue (missed 2026-10-03 CEST)",
+		),
+		(
+			"reread-overdue (missed reread by 2026-10-03 CEST)",
+			"reread-overdue (missed 2026-10-03 CEST)",
+		),
+		(
+			"overdue (missed review by 2026-10-03 UTC+1345)",
+			"overdue (missed 2026-10-03 UTC+1345)",
+		),
+	] {
+		Rc::make_mut(app.shown.as_mut().unwrap())
+			.live_mut()
+			.unwrap()
+			.facts = facts.to_owned();
+		let screen = drawn(&mut app, 80, 20);
+		let heading = from_column(&screen[2], 31);
+		assert!(heading.ends_with(&format!("warn  {shown}")), "{heading}");
+	}
+}
+
+/// The history of a source fits the smallest screen with the longest name
+/// that a zone has: the head and every commit's date are whole.
+#[test]
+fn the_history_names_a_long_zone_whole_on_the_smallest_screen() {
+	let repo =
+		Repo::new(json!({"docs/a.md": {"sources": [{"path": "/src/a.rs"}]}}));
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ntime-zone: Pacific/Chatham\n",
+	);
+	repo.attest("docs/a.md");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Record the review"]);
+	repo.write("src/a.rs", "second a\n");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Change a"]);
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Right, Key::Char('h')]);
+
+	let screen = drawn(&mut app, 80, 20).join("\n");
+	for text in [
+		"The commits since its review of 2026-10-02 23:45 UTC+1345.",
+		"2026-10-01 UTC+1345  Test Reviewer       Change a",
+	] {
+		assert!(screen.contains(text), "{text}:\n{screen}");
+	}
+}
+
 /// The whole screen draws at the smallest size it supports and just below
 /// it, with long facts, a long path, no changes to show and a document of
 /// wide characters, in both panes. At the smallest size the sidebar keeps

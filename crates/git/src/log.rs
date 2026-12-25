@@ -1,6 +1,7 @@
 //! The commits that changed one path, as `git log` tells them, for a
 //! reviewer who asks what happened to a source since its review.
 
+use jiff::Timestamp;
 use source_sentry_core::evaluate::HistoricalSourcePath;
 use source_sentry_core::ports::{BackendError, CommitId, RepoPath};
 
@@ -11,8 +12,9 @@ use crate::repository::GitRepository;
 pub struct PathCommit {
 	/// The commit's full object name, in hexadecimal.
 	pub id: String,
-	/// Its committer date, as `YYYY-MM-DD`.
-	pub date: String,
+	/// When it was committed, or `None` when the commit records no date that
+	/// can be read.
+	pub committed: Option<Timestamp>,
 	/// Its author's name.
 	pub author: String,
 	/// Its subject, as git's `%s` gives it: the first paragraph of the
@@ -129,10 +131,9 @@ impl GitRepository {
 			"--encoding=UTF-8",
 			"--no-follow",
 			"-z",
-			"--date=short",
 			// Fields are separated, and with `-z` records ended, by NUL, the one
 			// byte that a commit's metadata cannot hold.
-			"--format=%H%x00%cd%x00%an%x00%s",
+			"--format=%H%x00%ct%x00%an%x00%s",
 			count.as_str(),
 			tip.0.hex(),
 		];
@@ -149,9 +150,12 @@ impl GitRepository {
 		let (records, _) = fields.as_chunks::<4>();
 		let mut commits: Vec<PathCommit> = records
 			.iter()
-			.map(|[id, date, author, subject]| PathCommit {
+			.map(|[id, committed, author, subject]| PathCommit {
 				id: text(id).trim_matches('\n').to_owned(),
-				date: text(date),
+				committed: text(committed)
+					.parse()
+					.ok()
+					.and_then(|seconds| Timestamp::from_second(seconds).ok()),
 				author: text(author),
 				subject: text(subject),
 			})

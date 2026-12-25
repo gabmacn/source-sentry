@@ -106,9 +106,7 @@ pub enum ScheduleError {
 		reason: String,
 	},
 	/// The rule has no occurrence within [`HORIZON_DAYS`] of `from`.
-	#[error(
-		"`{rule}` has no occurrence within 400 years (146 097 days) from {from}"
-	)]
+	#[error("{}", no_occurrence(rule, from))]
 	NoOccurrence {
 		/// The rule as written.
 		rule: String,
@@ -133,6 +131,25 @@ pub enum ScheduleError {
 	/// to 9999.
 	#[error("a date or instant falls outside the supported calendar")]
 	OutOfRange,
+}
+
+/// The message of [`ScheduleError::NoOccurrence`], with its date as shown.
+fn no_occurrence(rule: &str, from: impl std::fmt::Display) -> String {
+	format!(
+		"`{rule}` has no occurrence within 400 years (146 097 days) from {from}"
+	)
+}
+
+impl ScheduleError {
+	/// The message of an error met while a deadline or a window was computed.
+	/// `date` shows a date that the computation reached; one that the
+	/// configuration declares is quoted as written.
+	pub(crate) fn computed(&self, date: impl FnOnce(Date) -> String) -> String {
+		match self {
+			Self::NoOccurrence { rule, from } => no_occurrence(rule, date(*from)),
+			other => other.to_string(),
+		}
+	}
 }
 
 /// Each recurrence rule that `schedule` writes, by the name of the field

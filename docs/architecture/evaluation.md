@@ -122,6 +122,8 @@ When an authoritative historical file (current site, or the nearest existing loc
 - `Fold` (fall-back): the earlier midnight (`before`).
 - `Gap` (spring-forward across midnight, or a skipped calendar day such as `Pacific/Apia` on 2011-12-30): the first instant at or after midnight following the transition.
 
+The `display_*` methods write instants and dates for people in the project's zone and always name it (`2026-11-07 19:00 CET`, or `UTC-03` where the database has only an offset). Human output and messages use them rather than formatting a `Timestamp` or a `Date` themselves; `TimeZone::for_display` falls back to UTC when the configured name is invalid. `Evaluation::cited_display_zone` gives the zone of a cited document's own project.
+
 ### Recurrences (`crates/core/src/schedule/recurrence.rs`)
 
 `Recurrence` enforces date-only RFC 5545 rules independently of `rrule` crate leniencies—rejecting `RRULE:` prefixes, time-of-day parts, `COUNT`, `UNTIL`, `BYWEEKDAY`, `INTERVAL=0`, `BYMONTHDAY` with `WEEKLY`, lone `BYSETPOS`, mixed plain/numbered `BYDAY`, and numbered weekdays outside `-4..=5` (`MONTHLY`) or `-52..=53` (`YEARLY`). It verifies `dtstart` itself is an occurrence of the rule. The maximum `INTERVAL` is 65,535, and each search is bounded by `HORIZON_DAYS = 146_097` (400 Gregorian years). Crossing `9999-12-31` yields `ScheduleError::OutOfRange` (operational exit `4`), while no occurrence within the horizon yields `ScheduleError::NoOccurrence` (configuration exit `3`).

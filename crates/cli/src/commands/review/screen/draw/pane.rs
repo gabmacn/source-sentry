@@ -15,6 +15,19 @@ use super::{
 };
 use crate::output;
 
+/// The facts for a heading of `columns` cells. Facts too long for it say
+/// `missed 2026-11-03 CET` rather than `missed review by 2026-11-03 CET`, so
+/// that on the narrowest screen the date still names its zone.
+fn heading_facts(facts: &str, columns: u16) -> String {
+	let facts = facts.replace(", ", " · ");
+	if width(&facts) <= columns {
+		return facts;
+	}
+	facts
+		.replace("missed review by ", "missed ")
+		.replace("missed reread by ", "missed ")
+}
+
 /// The document on display: its name and details, then its changes, its
 /// text, or on a wide screen both. Returns whether a full diff was visible.
 pub(super) fn pane(
@@ -28,10 +41,11 @@ pub(super) fn pane(
 	// room.
 	let outcome = shown.outcome().map(output::outcome_name);
 	let before = outcome.map_or(0, |outcome| width(outcome) + 2);
+	let from = area.x.saturating_add(before);
 	let mut end = pen.right_within(
-		(area.x.saturating_add(before), area.right()),
+		(from, area.right()),
 		area.y,
-		&shown.facts().replace(", ", " · "),
+		&heading_facts(shown.facts(), area.right().saturating_sub(from)),
 		text(),
 	);
 	if let (Some(outcome), Some(kind)) = (outcome, shown.outcome()) {

@@ -278,6 +278,7 @@ impl ClockContext<'_> {
 					location.clone(),
 					&self.claim.document,
 					what,
+					self.zone,
 				));
 				Timing::Failed
 			}
@@ -326,6 +327,7 @@ impl ClockContext<'_> {
 					self.settings,
 					&DeadlineFields::default(),
 					Some(self.claim),
+					zone,
 					without_grace,
 				));
 				None
@@ -336,12 +338,14 @@ impl ClockContext<'_> {
 
 /// The diagnostic for a clock that could not be dated: an operational error.
 /// How to fetch a missing history is left to the caller, which knows from
-/// where its commands run.
+/// where its commands run. Instants are shown in `zone`, or in UTC when it is
+/// invalid.
 pub(super) fn clock_diagnostic(
 	error: &ClockError,
 	location: Location,
 	document: &DocumentId,
 	what: &str,
+	zone: Option<&TimeZone>,
 ) -> Diagnostic {
 	let (kind, message) = match error {
 		ClockError::Shallow(shallow) => (
@@ -350,7 +354,10 @@ pub(super) fn clock_diagnostic(
 		),
 		ClockError::FutureDated(future) => (
 			DiagnosticKind::FutureDated,
-			format!("the clock of {what} cannot be dated: {future}"),
+			format!(
+				"the clock of {what} cannot be dated: {}",
+				future.display_in(zone.unwrap_or(&TimeZone::utc()))
+			),
 		),
 	};
 	Diagnostic::new(kind, location, message).about(document.clone())

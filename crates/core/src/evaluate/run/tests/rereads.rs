@@ -337,6 +337,37 @@ fn a_citing_document_gains_nothing_from_a_due_reread() {
 	assert_eq!(guide.deadline, None);
 }
 
+/// The dates in the message about a future reread are those of the project's
+/// time zone and name it, and the value for `--at` stays in RFC 3339.
+#[test]
+fn a_future_reread_is_dated_in_the_time_zone_of_the_project() {
+	let repo = Repo::new(&[
+		(
+			REPOSITORY,
+			&format!("{MONTHLY}time-zone: Pacific/Kiritimati\n"),
+		),
+		("docs/a.md", "# A\n"),
+		(
+			DOCS_LOCK,
+			&lockfile(&json!({
+				"a.md": {"reviewed": reread("2026-12-01T12:00:00Z")},
+			})),
+		),
+	]);
+
+	let evaluation = repo.evaluate("2026-11-30T09:00:00Z".parse().unwrap(), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::FutureReread]);
+	let message = &evaluation.diagnostics[0].message;
+	assert!(
+		message.contains(
+			"is dated 2026-12-02 02:00 UTC+14, after the instant of evaluation, \
+			 2026-11-30 23:00 UTC+14."
+		),
+		"{message}"
+	);
+	assert!(message.contains("`--at 2026-12-01T12:00:00Z`"), "{message}");
+}
+
 /// A reread dated after the instant of evaluation is a configuration error
 /// at the `reviewed` field, with no reread deadline. Without a reread schedule
 /// the timestamp is not checked.
@@ -380,7 +411,7 @@ fn a_reread_dated_in_the_future_is_a_configuration_error() {
 			.contains("use `--rev` to select a snapshot from before this reread")
 	);
 	assert!(
-		message.contains("use `--at` to evaluate at or after the recorded time")
+		message.contains("or use `--at 2026-12-01T00:00:00Z` or a later instant")
 	);
 
 	let recorded = repo.evaluate("2026-12-01T00:00:00Z".parse().unwrap(), None);

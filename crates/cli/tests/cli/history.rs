@@ -49,7 +49,7 @@ fn moving_a_remote_document_keeps_its_clock() {
 	let run = repo.run(&["check", "--at", "2026-12-05T12:00:00Z", "--no-cache"]);
 	run.expect_code(2);
 	assert!(
-		run.stdout.contains("unattested since 2026-11-02"),
+		run.stdout.contains("unattested since 2026-11-02 UTC"),
 		"{}",
 		run.stdout
 	);
@@ -87,7 +87,7 @@ fn moving_a_local_document_to_a_nested_lockfile_keeps_its_clock() {
 	let run = repo.run(&["check", "--at", "2026-12-05T12:00:00Z", "--no-cache"]);
 	run.expect_code(2);
 	assert!(
-		run.stdout.contains("unattested since 2026-11-02"),
+		run.stdout.contains("unattested since 2026-11-02 UTC"),
 		"{}",
 		run.stdout
 	);
@@ -140,13 +140,13 @@ series:
 
 	let run = repo.run(&["explain", "audits", "--at", "2027-01-02T12:00:00Z"]);
 	assert!(
-		run.stdout.contains("counted from 2026-11-12"),
+		run.stdout.contains("counted from 2026-11-12 UTC"),
 		"{}",
 		run.stdout
 	);
 	assert!(
 		run.stdout.contains(
-			"cadence date 2027-01-01, last day 2027-01-01: closed without an entry: overdue"
+			"cadence date 2027-01-01 UTC, last day 2027-01-01 UTC: closed without an entry: overdue"
 		),
 		"{}",
 		run.stdout
@@ -198,7 +198,7 @@ series:
 	let run = repo.run(&["explain", "proposals", "--at", "2026-12-02T12:00:00Z"]);
 	assert!(
 		run.stdout.contains(
-			"cadence date 2026-12-01, last day 2026-12-01: credited to proposals/v1.md"
+			"cadence date 2026-12-01 UTC, last day 2026-12-01 UTC: credited to proposals/v1.md"
 		),
 		"{}",
 		run.stdout
@@ -238,7 +238,11 @@ series:
 		"{}",
 		run.stdout
 	);
-	assert!(run.stdout.contains("entry by 2026-03-01"), "{}", run.stdout);
+	assert!(
+		run.stdout.contains("entry by 2026-03-01 UTC"),
+		"{}",
+		run.stdout
+	);
 	assert!(!run.stdout.contains("no clock runs"), "{}", run.stdout);
 }
 
@@ -282,7 +286,7 @@ fn a_move_out_of_frontmatter_keeps_its_clock_when_the_adapter_changes() {
 	let run = repo.run(&["check", "--at", "2026-02-10T00:00:00Z", "--no-cache"]);
 	run.expect_code(2);
 	assert!(
-		run.stdout.contains("unattested since 2026-01-02"),
+		run.stdout.contains("unattested since 2026-01-02 UTC"),
 		"{}",
 		run.stdout
 	);
@@ -386,7 +390,7 @@ fn moving_a_remote_document_to_another_project_keeps_its_clock() {
 	let root = repo.run(&explain);
 	root.expect_code(0);
 	assert!(
-		root.stdout.contains("counted from 2026-11-02"),
+		root.stdout.contains("counted from 2026-11-02 12:00 UTC"),
 		"{}",
 		root.stdout
 	);
@@ -407,7 +411,7 @@ fn moving_a_remote_document_to_another_project_keeps_its_clock() {
 	let app = repo.run_in("app", &explain);
 	app.expect_code(0);
 	assert!(
-		app.stdout.contains("counted from 2026-11-02"),
+		app.stdout.contains("counted from 2026-11-02 12:00 UTC"),
 		"{}",
 		app.stdout
 	);
@@ -430,7 +434,7 @@ fn moving_a_remote_document_to_another_project_keeps_its_clock() {
 	let back = repo.run(&explain);
 	back.expect_code(0);
 	assert!(
-		back.stdout.contains("counted from 2026-11-02"),
+		back.stdout.contains("counted from 2026-11-02 12:00 UTC"),
 		"{}",
 		back.stdout
 	);

@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use source_sentry_core::evaluate::schedule::TimeZone;
 use source_sentry_core::mutate::{
 	self, MutateError, RetireRequest, RetireSummary, SealComparisonFailure,
 	SealRequest, SealSummary,
@@ -13,7 +14,6 @@ use super::apply::{
 };
 use crate::cli::RecordArgs;
 use crate::commands::load;
-use crate::describe;
 use crate::exit::{Failure, canonical_problem};
 use crate::output::{self, Printer};
 use crate::workspace::Workspace;
@@ -32,7 +32,7 @@ pub(super) fn seal(
 		.repository
 		.working_tree_snapshot()
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
-	let (_, inventory) = load(workspace, &snapshot)?;
+	let (configs, inventory) = load(workspace, &snapshot)?;
 	let request = SealRequest {
 		document: workspace.document(&args.document)?,
 		by: super::person(workspace, args.by.as_deref())?,
@@ -43,7 +43,11 @@ pub(super) fn seal(
 	confirm_checked(
 		workspace,
 		&planned.plan,
-		&seal_summary(workspace, &planned.summary),
+		&seal_summary(
+			workspace,
+			&planned.summary,
+			&TimeZone::for_display(&configs.time_zone().value),
+		),
 		args.confirm,
 		printer,
 		|fresh| {
@@ -97,7 +101,7 @@ pub(super) fn retire(
 		.repository
 		.working_tree_snapshot()
 		.map_err(|error| Failure::backend_in(workspace, &error))?;
-	let (_, inventory) = load(workspace, &snapshot)?;
+	let (configs, inventory) = load(workspace, &snapshot)?;
 	let request = RetireRequest {
 		document: workspace.document(&args.document)?,
 		by: super::person(workspace, args.by.as_deref())?,
@@ -108,7 +112,11 @@ pub(super) fn retire(
 	confirm_checked(
 		workspace,
 		&planned.plan,
-		&retire_summary(workspace, &planned.summary),
+		&retire_summary(
+			workspace,
+			&planned.summary,
+			&TimeZone::for_display(&configs.time_zone().value),
+		),
 		args.confirm,
 		printer,
 		|fresh| {
@@ -130,8 +138,12 @@ pub(super) fn retire(
 	)
 }
 
-/// What sealing records.
-fn seal_summary(workspace: &Workspace, summary: &SealSummary) -> String {
+/// What sealing records, with its instant in `zone`.
+fn seal_summary(
+	workspace: &Workspace,
+	summary: &SealSummary,
+	zone: &TimeZone,
+) -> String {
 	let by = summary.seal.by.as_deref().unwrap_or("an unknown person");
 	let mut text = format!(
 		"Seal {} in {}\n",
@@ -142,7 +154,7 @@ fn seal_summary(workspace: &Workspace, summary: &SealSummary) -> String {
 		text,
 		"  oid {}, by {by} at {}",
 		summary.seal.oid,
-		describe::instant(summary.seal.at)
+		zone.display_instant(summary.seal.at)
 	);
 	text.push_str(
 		"A sealed record must never change, and its sources are frozen.\n",
@@ -150,8 +162,12 @@ fn seal_summary(workspace: &Workspace, summary: &SealSummary) -> String {
 	text
 }
 
-/// What retiring records.
-fn retire_summary(workspace: &Workspace, summary: &RetireSummary) -> String {
+/// What retiring records, with its instant in `zone`.
+fn retire_summary(
+	workspace: &Workspace,
+	summary: &RetireSummary,
+	zone: &TimeZone,
+) -> String {
 	let review = &summary.tombstone.retired;
 	let by = review.by.as_deref().unwrap_or("an unknown person");
 	let mut text = format!(
@@ -159,7 +175,7 @@ fn retire_summary(workspace: &Workspace, summary: &RetireSummary) -> String {
 		output::bold(&workspace.display_document(&summary.document)),
 		workspace.display_path(&summary.lockfile)
 	);
-	let _ = writeln!(text, "  by {by} at {}", describe::instant(review.at));
+	let _ = writeln!(text, "  by {by} at {}", zone.display_instant(review.at));
 	if let Some(seal) = &summary.tombstone.seal {
 		if let Some(failure) = &summary.seal_comparison_failure {
 			let reason = match failure {

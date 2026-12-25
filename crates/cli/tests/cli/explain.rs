@@ -167,8 +167,8 @@ fn explain_shows_settings_origins_facts_rules_and_the_deadline() {
 		"docs/guide.md",
 		"Context default · 2026-11-07 18:00 UTC · working tree on",
 		"tracked by its lockfile in docs/source-sentry.lock `documents[\"guide.md\"]`",
-		"Facts     overdue (missed review by 2026-10-27)",
-		"Deadline  review by 2026-10-27: due from 2026-10-27 00:00 UTC, overdue from 2026-10-28 00:00 UTC",
+		"Facts     overdue (missed review by 2026-10-27 UTC)",
+		"Deadline  review by 2026-10-27 UTC: due from 2026-10-27 00:00 UTC, overdue from 2026-10-28 00:00 UTC",
 		"grace    7 days",
 		"docs/source-sentry.yaml:2 (for directory:docs)",
 		"src/a.rs  drifted",
@@ -191,7 +191,7 @@ fn explain_shows_a_future_deadline_beside_unknown_timing() {
 		repo.run(&["explain", "docs/guide.md", "--at", "2026-11-16T12:00:00Z"]);
 	run.expect_code(0);
 	let text = &run.stdout;
-	let deadline = "review by 2026-12-15: due from 2026-12-15 00:00 UTC, \
+	let deadline = "review by 2026-12-15 UTC: due from 2026-12-15 00:00 UTC, \
 	                overdue from 2026-12-16 00:00 UTC";
 	for expected in [
 		"Facts     overdue, timing unknown\n".to_owned(),

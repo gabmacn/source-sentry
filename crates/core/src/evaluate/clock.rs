@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use jiff::{SignedDuration, Timestamp};
 
+use crate::evaluate::schedule::TimeZone;
 use crate::ports::{
 	BackendError, BackendErrorKind, Commit, CommitId, FirstParent, History,
 	ObjectId, RepoPath, Revision,
@@ -442,12 +443,7 @@ pub struct ClockStart {
 /// correctly dated commit on the checked line resolves it, because it lowers
 /// the suffix minimum.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-	"the clock that starts at commit {commit} would be dated {timestamp}, more \
-	 than {hours} hours after the evaluation instant {instant}; a later, \
-	 correctly dated commit resolves this",
-	hours = FUTURE_TOLERANCE.as_hours()
-)]
+#[error("{}", self.display_in(&TimeZone::utc()))]
 pub struct FutureDated {
 	/// The commit at which the clock would start.
 	pub commit: CommitId,
@@ -456,6 +452,21 @@ pub struct FutureDated {
 	pub timestamp: Timestamp,
 	/// The evaluation instant.
 	pub instant: Timestamp,
+}
+
+impl FutureDated {
+	/// The message, with its instants in `zone`.
+	pub(crate) fn display_in(&self, zone: &TimeZone) -> String {
+		format!(
+			"the clock that starts at commit {} would be dated {}, more than {} \
+			 hours after the evaluation instant, {}; a later, correctly dated \
+			 commit resolves this",
+			self.commit,
+			zone.display_instant(self.timestamp),
+			FUTURE_TOLERANCE.as_hours(),
+			zone.display_instant(self.instant)
+		)
+	}
 }
 
 /// Why one query's clock could not be determined. Each is an operational

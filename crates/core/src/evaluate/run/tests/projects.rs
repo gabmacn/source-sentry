@@ -13,7 +13,7 @@ use crate::claims::{DiagnosticKind, discover};
 use crate::config::ConfigSet;
 use crate::evaluate::run::projects::narrowed;
 use crate::evaluate::run::{Coverage, Evaluation, check, check_local};
-use crate::model::{DocumentId, Fact, Outcome};
+use crate::model::{DocumentId, Fact, Outcome, RepoPath};
 use crate::policy::ExitCode;
 use crate::ports::{BackendError, BackendErrorKind, Canonical, Refusal};
 use crate::testing::{FakeHistory, FakeSnapshot, fake_oid, path};
@@ -631,6 +631,36 @@ fn a_cited_documents_future_reread_reaches_the_citing_project() {
 			.iter()
 			.all(|subject| subject.deadline.is_none())
 	);
+}
+
+/// Two projects can have different time zones: a cited document's dates are in
+/// those of its own project, in its diagnostics and for whoever names its
+/// deadline.
+#[test]
+fn a_cited_document_keeps_the_time_zone_of_its_project() {
+	let up = json!({"guide.md": {
+		"reviewed": {"at": "2026-12-01T12:00:00Z", "by": null},
+		"sources": [attested("/code.rs", "v1")],
+	}});
+	let repo = citing(
+		"version: 1\ntime-zone: Pacific/Kiritimati\nschedule:\n  reread:\n    \
+		 dtstart: 2026-01-01\n    rrule: 'FREQ=MONTHLY'\n",
+		&up,
+		&["up/guide.md"],
+		&[],
+	);
+
+	let evaluation = repo.evaluate(day(100), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::FutureReread]);
+	let message = &evaluation.diagnostics[0].message;
+	assert!(message.contains("2026-12-02 02:00 UTC+14"), "{message}");
+
+	let zone = |path: &str| {
+		let document = DocumentId::Local(RepoPath::new(path).unwrap());
+		evaluation.cited_display_zone(&document).name().to_owned()
+	};
+	assert_eq!(evaluation.display_zone().name(), "UTC");
+	assert_eq!(zone("up/guide.md"), "Pacific/Kiritimati");
 }
 
 /// The marker of the project `docs`.

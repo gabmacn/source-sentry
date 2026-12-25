@@ -7,6 +7,7 @@ use super::repo::{Repo, checked_reviewer};
 use super::verify::verify;
 use super::{MutateError, Planned};
 use crate::claims::{Inventory, Mode};
+use crate::evaluate::schedule::TimeZone;
 use crate::model::{DocumentId, RepoPath, Seal};
 use crate::ports::Snapshot;
 
@@ -77,6 +78,7 @@ pub fn seal<S: Snapshot>(
 		return Err(MutateError::AlreadySealed {
 			document: claim.document.clone(),
 			at: seal.at,
+			zone: TimeZone::for_display(&inventory.time_zone),
 		});
 	}
 	repo.refuse_errors(&claim.document, &[])?;

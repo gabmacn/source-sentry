@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use source_sentry_core::claims::{Diagnostic, Inventory, Severity};
 use source_sentry_core::evaluate::check;
+use source_sentry_core::evaluate::schedule::TimeZone;
 use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
 use source_sentry_core::review::{self, Checkpoint};
 use source_sentry_git::WorkingTreeSnapshot;
@@ -47,7 +48,7 @@ pub(super) struct Document {
 	/// What the review rules make of it.
 	rules: review::Document,
 	/// Its current facts as people read them, for the prompt and closing
-	/// summary: `stale (review by 2026-11-20)`.
+	/// summary: `stale (review by 2026-11-20 UTC)`.
 	pub(super) facts: String,
 }
 
@@ -85,8 +86,8 @@ pub(super) struct State {
 	pub(super) contexts: BTreeSet<String>,
 	/// Each traversed project's inventory, as the evaluation discovered it.
 	pub(super) inventories: BTreeMap<RepoPath, Inventory>,
-	/// Each traversed project's configured time zone, by its IANA name.
-	time_zones: BTreeMap<RepoPath, String>,
+	/// The time zone in which each traversed project's dates are shown.
+	time_zones: BTreeMap<RepoPath, TimeZone>,
 	/// Fatal diagnostics deferred during a confirmed batch.
 	problems: BTreeMap<RepoPath, ProjectProblems>,
 }
@@ -240,12 +241,13 @@ impl State {
 				),
 			)
 		})?;
+		let zone = evaluation.display_zone();
 		let documents = live
 			.into_iter()
 			.map(|live| {
 				let document = Document {
 					rules: live.document,
-					facts: crate::describe::facts(live.subject, evaluation.at),
+					facts: crate::describe::facts(live.subject, evaluation.at, &zone),
 				};
 				(live.key, document)
 			})
@@ -267,10 +269,7 @@ impl State {
 			projects: vec![project.clone()],
 			contexts: configs.contexts().keys().cloned().collect(),
 			inventories: BTreeMap::from([(project.clone(), inventory)]),
-			time_zones: BTreeMap::from([(
-				project.clone(),
-				configs.time_zone().value.clone(),
-			)]),
+			time_zones: BTreeMap::from([(project.clone(), zone)]),
 			problems,
 		})
 	}
@@ -331,10 +330,10 @@ impl State {
 		})
 	}
 
-	/// The time zone in which the review times of `project` are shown: the
+	/// The time zone in which the dates and times of `project` are shown: the
 	/// configured one, or UTC when this evaluation could not load the project.
-	pub(super) fn time_zone(&self, project: &RepoPath) -> &str {
-		self.time_zones.get(project).map_or("UTC", String::as_str)
+	pub(super) fn time_zone(&self, project: &RepoPath) -> TimeZone {
+		self.time_zones.get(project).cloned().unwrap_or_default()
 	}
 
 	/// How many of `queue`'s documents have each outcome, worst first.

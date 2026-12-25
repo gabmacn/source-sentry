@@ -178,13 +178,13 @@ fn renaming_and_retiring_in_one_commit_keeps_series_credit() {
 		repo.run(&["explain", "audits", "--at", "2026-02-02T12:00:00Z"]);
 	explained.expect_code(0);
 	assert!(
-		explained.stdout.contains("counted from 2026-01-01"),
+		explained.stdout.contains("counted from 2026-01-01 UTC"),
 		"{}",
 		explained.stdout
 	);
 	assert!(
 		explained.stdout.contains(
-			"cadence date 2026-01-01, last day 2026-01-01: credited to renamed-1.md"
+			"cadence date 2026-01-01 UTC, last day 2026-01-01 UTC: credited to renamed-1.md"
 		),
 		"{}",
 		explained.stdout

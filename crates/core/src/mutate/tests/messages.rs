@@ -12,7 +12,7 @@ use crate::adapters::frontmatter::FrontmatterError;
 use crate::adapters::lockfile::LockfileError;
 use crate::claims::{Diagnostic, DiagnosticKind, Location};
 use crate::config::{ConfigError, ConfigErrorKind};
-use crate::evaluate::schedule::ScheduleError;
+use crate::evaluate::schedule::{ScheduleError, TimeZone};
 use crate::model::{ClassName, DocumentId, PathError, RebaseError, RepoPath};
 use crate::ports::{BackendError, BackendErrorKind, Refusal};
 use crate::testing::fake_oid;
@@ -173,6 +173,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::AlreadySealed {
 			document: local("a.md"),
 			at: "2026-01-02T03:04:05Z".parse().unwrap(),
+			zone: TimeZone::utc(),
 		},
 		canonical(Refusal::UnsupportedFilter {
 			filter: "lfs".to_owned(),
@@ -536,7 +537,7 @@ the repository backend failed (a file could not be read)
 `a.md` declares no source `x.rs`; `explain` lists the sources it declares
 the source `x.rs` of `a.md` is named more than once; name it once
 `a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-`a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+`a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 cannot canonicalize `a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 cannot canonicalize `a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed
@@ -644,7 +645,7 @@ the repository backend failed (a file could not be read)
 `docs/a.md` declares no source `x.rs`; `explain` lists the sources it declares
 the source `x.rs` of `docs/a.md` is named more than once; name it once
 `docs/a.md` is a sealed record: its sources are frozen, and `attest` never seals or reseals. A correction is a new, superseding record
-`docs/a.md` was already sealed at 2026-01-02T03:04:05Z. A correction is a new, superseding record
+`docs/a.md` was already sealed at 2026-01-02 03:04:05 UTC. A correction is a new, superseding record
 cannot canonicalize `docs/a.rs`: unsupported clean filter lfs (.gitattributes:1). Run `source-sentry check --rev HEAD` to evaluate committed blobs, or use a supported conversion; no oid was guessed
 cannot canonicalize `docs/a.rs`: its Git LFS pointer uses extensions, which are not supported; no oid was guessed
 cannot canonicalize `docs/a.rs`: the index holds it with CRLF line endings although its attributes ask git to normalize it. Run `git add --renormalize .`; no oid was guessed

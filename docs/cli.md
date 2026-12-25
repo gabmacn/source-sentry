@@ -191,28 +191,33 @@ in `--fail-on`. Both receive the same `--at`, captured once by the CI recipe.
 Human output, sketched:
 
 ```
-Context production · 2026-11-07 18:00 UTC · working tree on 4f3c2a1
+Context production · 2026-11-07 19:00 CET (Europe/Berlin) · working tree on 4f3c2a1
 
-fail  docs/privacy.md              overdue (missed review by 2026-11-03)
-      db/schema.sql changed in 7d2e9b0, counted from 2026-10-20
+fail  docs/privacy.md              overdue (missed review by 2026-11-03 CET)
+      db/schema.sql changed in 7d2e9b0, counted from 2026-10-20 CEST
       production: privacy + stale → fail (.source-sentry/source-sentry.yaml:24)
-warn  docs/onboarding.md           unattested since 2026-10-30
-note  docs/architecture.md         stale (review by 2026-11-16)
-      services/api/src/routes.rs changed in 3b8e1f4, counted from 2026-11-05
-note  audits: security-audits      missed the window ending 2026-09-01
+warn  docs/onboarding.md           unattested since 2026-10-30 CET
+note  docs/architecture.md         stale (review by 2026-11-16 CET)
+      services/api/src/routes.rs changed in 3b8e1f4, counted from 2026-11-05 CET
+note  audits: security-audits      missed the window ending 2026-09-01 CEST
 
 warning  empty-pattern  docs/source-sentry.lock:31  `/db/legacy/*.sql` matches no tracked file
 
 1 failing · 1 warning · 2 notices · 9 passing · exit 2
 ```
 
+Dates and times are in the project's
+[time zone](how-it-works.md#schedules) and name it. The header adds the
+zone's IANA name when the zone is not UTC. The JSON report gives instants in
+UTC.
+
 The facts are written for people: a fact implied by a more urgent one is
 left out, so an overdue document reads `overdue`, not `stale, due,
 overdue`, and its date says when the review was asked for. A stale document
 that is not due yet says when it will be (`review by`). A document on a
 [reread schedule](how-it-works.md#reread-schedules) reads
-`reread-due (reread by 2026-12-01)` or
-`reread-overdue (missed reread by 2026-12-01)`, with the date of its
+`reread-due (reread by 2026-12-01 CET)` or
+`reread-overdue (missed reread by 2026-12-01 CET)`, with the date of its
 reread rather than that of a change. A tracked document that is missing, or
 has a source that is missing or cannot be hashed, has no fact at all and
 reads `not judged`, beside the error that says why. So does a series whose
@@ -832,10 +837,10 @@ move through the list, and Enter on a changed file goes to its changes. A
 narrow screen leaves out the last column, so that the paths keep their room.
 
 `h` lists the commits that changed the selected file since its review,
-newest first, each with its date, its author and the first line of its
-message. The list starts at the commit where the file came to differ from
-its reviewed version, as `explain` dates it, and takes the commits of a
-merged branch with it. When the drift clock follows a rename that Source
+newest first, each with the date it was committed, in the project's time
+zone, its author and the first line of its message. The list starts at the
+commit where the file came to differ from its reviewed version, as `explain`
+dates it, and takes the commits of a merged branch with it. When the drift clock follows a rename that Source
 Sentry recorded, the list follows the source's earlier paths. A first row
 says when the working tree changes the file further. A file changed in the
 working tree alone has no commit to list. Where the reviewed version cannot be placed in the history, or

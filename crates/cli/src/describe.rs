@@ -36,42 +36,6 @@ pub(crate) fn short_commit(commit: &CommitId) -> &str {
 	short(&commit.0)
 }
 
-/// An instant for people: `2026-11-07 18:00 UTC`, with seconds when they
-/// are not zero.
-pub(crate) fn instant(at: Timestamp) -> String {
-	if at.as_second().rem_euclid(60) == 0 && at.subsec_nanosecond() == 0 {
-		at.strftime("%Y-%m-%d %H:%M UTC").to_string()
-	} else {
-		at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
-	}
-}
-
-/// A recorded review instant in its configured project time zone.
-pub(crate) fn review_instant(at: Timestamp, zone: &str) -> String {
-	let Ok(zone) = TimeZone::new(zone) else {
-		return instant(at);
-	};
-	let local = zone.local_time(at);
-	let format = if local.second() == 0 && at.subsec_nanosecond() == 0 {
-		"%Y-%m-%d %H:%M %Z"
-	} else {
-		"%Y-%m-%d %H:%M:%S %Z"
-	};
-	local.strftime(format).to_string()
-}
-
-/// The time of day of a recorded review in `zone`, without its date:
-/// `18:00 CET`.
-pub(crate) fn review_time(at: Timestamp, zone: &str) -> String {
-	let zone = TimeZone::new(zone).unwrap_or_default();
-	zone.local_time(at).strftime("%H:%M %Z").to_string()
-}
-
-/// The date of an instant, in UTC.
-pub(crate) fn date(at: Timestamp) -> String {
-	at.strftime("%Y-%m-%d").to_string()
-}
-
 /// What was evaluated: `working tree on 4f3c2a1`, or `commit 4f3c2a1`.
 pub(crate) fn revision(revision: &Revision) -> String {
 	match revision {
@@ -86,15 +50,21 @@ pub(crate) fn revision(revision: &Revision) -> String {
 }
 
 /// The header of a check or an explanation: the context, the instant and
-/// the revision.
+/// the revision. The instant is in the project's time zone, whose IANA name
+/// follows once, because an abbreviation can stand for several zones:
+/// `2026-11-07 19:00 CET (Europe/Berlin)`.
 pub(crate) fn header(evaluation: &Evaluation) -> String {
 	let context = evaluation
 		.context
 		.as_ref()
 		.map_or("none", |context| context.selected.name.as_str());
+	let zone = evaluation.display_zone();
+	let name = zone
+		.distinct_name(evaluation.at)
+		.map_or_else(String::new, |name| format!(" ({name})"));
 	format!(
-		"Context {context} · {} · {}",
-		instant(evaluation.at),
+		"Context {context} · {}{name} · {}",
+		zone.display_instant(evaluation.at),
 		revision(&evaluation.revision)
 	)
 }
@@ -139,7 +109,8 @@ pub(crate) fn inheritance_hint(
 }
 
 /// A subject's facts at `at`, the instant of the check, as one line:
-/// `overdue (missed review by 2026-11-03)`. `fresh` is left out, so a
+/// `overdue (missed review by 2026-11-03 UTC)`. Its dates are in `zone`, the
+/// time zone of the subject's project. `fresh` is left out, so a
 /// passing subject reads `fresh`. A fact that a more urgent one implies is
 /// left out too: an overdue document is also due and stale, a document
 /// overdue for its reread is also due for it, and a document with a due
@@ -150,12 +121,17 @@ pub(crate) fn inheritance_hint(
 /// that is overdue only because a source's timing is unknown reads
 /// `overdue, timing unknown`, whatever deadline its other sources set.
 /// `due` and `overdue` name the deadline of a change, and `reread-due` and
-/// `reread-overdue` that of a reread: `reread-due (reread by 2026-12-01)`.
+/// `reread-overdue` that of a reread: `reread-due (reread by 2026-12-01
+/// UTC)`.
 ///
 /// A series is never `fresh`, so one with nothing to report reads `none`. A
 /// series whose cadence could not be computed reads `not judged`: whether it
 /// is due, overdue or has missed windows is unknown.
-pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
+pub(crate) fn facts(
+	subject: &Subject,
+	at: Timestamp,
+	zone: &TimeZone,
+) -> String {
 	let has = |fact: Fact| subject.facts.contains(&fact);
 	let change = change_deadline(subject);
 	let reread = reread_deadline(subject);
@@ -169,21 +145,23 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 			Fact::UpstreamStale if has(Fact::UpstreamDue) => continue,
 			Fact::Stale | Fact::Due => match &change {
 				Some(deadline) => {
-					format!("{fact} ({})", review_by(deadline, task(subject)))
+					format!("{fact} ({})", review_by(deadline, task(subject), zone))
 				}
 				None => fact.name().to_owned(),
 			},
-			Fact::Overdue => overdue(fact, change.as_ref(), task(subject), at),
+			Fact::Overdue => overdue(fact, change.as_ref(), task(subject), at, zone),
 			Fact::RereadDue => match &reread {
-				Some(deadline) => format!("{fact} ({})", review_by(deadline, "reread")),
+				Some(deadline) => {
+					format!("{fact} ({})", review_by(deadline, "reread", zone))
+				}
 				None => fact.name().to_owned(),
 			},
-			Fact::RereadOverdue => overdue(fact, reread.as_ref(), "reread", at),
-			Fact::Unattested => match unattested_since(subject) {
+			Fact::RereadOverdue => overdue(fact, reread.as_ref(), "reread", at, zone),
+			Fact::Unattested => match unattested_since(subject, zone) {
 				Some(since) => format!("unattested since {since}"),
 				None => "unattested".to_owned(),
 			},
-			Fact::Missed => missed(subject),
+			Fact::Missed => missed(subject, zone),
 			Fact::TimingUnknown => "timing unknown".to_owned(),
 			Fact::AwaitingSeal => "awaiting its seal".to_owned(),
 			other => other.name().to_owned(),
@@ -209,19 +187,25 @@ pub(crate) fn facts(subject: &Subject, at: Timestamp) -> String {
 }
 
 /// The phrase for `fact`, `overdue` or `reread-overdue`, whose deadline is
-/// `deadline` and asks for `task`: `overdue (missed review by 2026-11-03)`
-/// once the deadline has passed at `at`, or `overdue (since 2026-11-03)` for
-/// a deadline that was due at once.
+/// `deadline` and asks for `task`: `overdue (missed review by 2026-11-03
+/// UTC)` once the deadline has passed at `at`, or `overdue (since 2026-11-03
+/// UTC)` for a deadline that was due at once.
 fn overdue(
 	fact: Fact,
 	deadline: Option<&Deadline>,
 	task: &str,
 	at: Timestamp,
+	zone: &TimeZone,
 ) -> String {
 	match deadline {
 		Some(deadline) if is_missed(deadline, at) => match deadline.due {
-			Some(due) => format!("{fact} (missed {task} by {due})"),
-			None => format!("{fact} (since {})", date(deadline.overdue_from)),
+			Some(due) => {
+				format!("{fact} (missed {task} by {})", zone.display_date(due))
+			}
+			None => format!(
+				"{fact} (since {})",
+				zone.display_date_at(deadline.overdue_from)
+			),
 		},
 		Some(_) | None => fact.name().to_owned(),
 	}
@@ -264,13 +248,13 @@ fn task(subject: &Subject) -> &'static str {
 	}
 }
 
-/// When a deadline asks for `task`: `review by 2026-11-20`, `review at
-/// once`, or `review by 2026-11-20 if committed today` for a change that
+/// When a deadline asks for `task`: `review by 2026-11-20 UTC`, `review at
+/// once`, or `review by 2026-11-20 UTC if committed today` for a change that
 /// exists only in the working tree.
-fn review_by(deadline: &Deadline, task: &str) -> String {
+fn review_by(deadline: &Deadline, task: &str, zone: &TimeZone) -> String {
 	let when = deadline.due.map_or_else(
 		|| format!("{task} at once"),
-		|due| format!("{task} by {due}"),
+		|due| format!("{task} by {}", zone.display_date(due)),
 	);
 	if deadline.provisional && deadline.due.is_some() {
 		format!("{when} if committed today")
@@ -280,21 +264,21 @@ fn review_by(deadline: &Deadline, task: &str) -> String {
 }
 
 /// The date an unattested document's clock started, when it did.
-fn unattested_since(subject: &Subject) -> Option<String> {
+fn unattested_since(subject: &Subject, zone: &TimeZone) -> Option<String> {
 	let document = subject.document()?;
 	let DocumentState::Live(live) = &document.state else {
 		return None;
 	};
 	match live.unattested.as_ref()? {
-		Timing::Started(clock) => Some(date(clock.start.timestamp)),
+		Timing::Started(clock) => Some(zone.display_date_at(clock.start.timestamp)),
 		Timing::Idle | Timing::NotStarted(_) | Timing::Unknown | Timing::Failed => {
 			None
 		}
 	}
 }
 
-/// A series' missed windows: `missed the window ending 2026-09-15`.
-fn missed(subject: &Subject) -> String {
+/// A series' missed windows: `missed the window ending 2026-09-15 UTC`.
+fn missed(subject: &Subject, zone: &TimeZone) -> String {
 	let status = subject
 		.series()
 		.and_then(|series| series.cadence.as_ref())
@@ -309,11 +293,14 @@ fn missed(subject: &Subject) -> String {
 		.collect();
 	match windows.as_slice() {
 		[] => "missed".to_owned(),
-		[window] => format!("missed the window ending {}", window.last_day),
+		[window] => format!(
+			"missed the window ending {}",
+			zone.display_date(window.last_day)
+		),
 		[.., last] => format!(
 			"missed {} windows, the last ending {}",
 			windows.len(),
-			last.last_day
+			zone.display_date(last.last_day)
 		),
 	}
 }
@@ -323,8 +310,12 @@ pub(crate) const UNKNOWN_TIMING: &str = "An attested version missing from first-
 	 on a merged branch. Its change date is unknown.";
 
 /// How a source compares with its attestation, and when it changed:
-/// `db/schema.sql changed in 7d2e9b0, counted from 2026-10-20`.
-fn source_change(workspace: &Workspace, source: &SourceReport) -> String {
+/// `db/schema.sql changed in 7d2e9b0, counted from 2026-10-20 UTC`.
+fn source_change(
+	workspace: &Workspace,
+	source: &SourceReport,
+	zone: &TimeZone,
+) -> String {
 	let path = workspace.display_path(&source.path);
 	// The pattern as declared, whose `/` is the document's project root.
 	let pattern = if source.pattern.is_some() {
@@ -343,21 +334,21 @@ fn source_change(workspace: &Workspace, source: &SourceReport) -> String {
 		SourceState::Missing => format!("{path} is missing"),
 		SourceState::Unhashable => format!("{path} cannot be hashed"),
 	};
-	format!("{what}{}", timing_suffix(&source.timing))
+	format!("{what}{}", timing_suffix(&source.timing, zone))
 }
 
 /// When a change happened, as a suffix: ` in 7d2e9b0, counted from
-/// 2026-10-20`. The date is the clock's, the earliest committer date from
+/// 2026-10-20 UTC`. The date is the clock's, the earliest committer date from
 /// that commit on, which is not the commit's own date when a later commit is
 /// dated earlier.
-pub(crate) fn timing_suffix(timing: &Timing) -> String {
+pub(crate) fn timing_suffix(timing: &Timing, zone: &TimeZone) -> String {
 	match timing {
 		Timing::Idle => String::new(),
 		Timing::NotStarted(_) => " in the working tree".to_owned(),
 		Timing::Started(clock) => format!(
 			" in {}, counted from {}",
 			short_commit(&clock.start.commit),
-			date(clock.start.timestamp)
+			zone.display_date_at(clock.start.timestamp)
 		),
 		Timing::Unknown => ", timing unknown".to_owned(),
 		Timing::Failed => ", at a time that could not be dated".to_owned(),
@@ -367,40 +358,25 @@ pub(crate) fn timing_suffix(timing: &Timing) -> String {
 /// The citation edges and reasons documents are due.
 pub(crate) struct Upstreams<'a> {
 	edges: BTreeMap<&'a RepoPath, Vec<&'a RepoPath>>,
-	due: BTreeMap<&'a RepoPath, DueCause>,
+	/// The status that follows each due document's name.
+	due: BTreeMap<&'a RepoPath, String>,
 }
 
-/// How to describe an upstream document that is itself due.
-#[derive(Clone, Copy)]
-enum DueCause {
-	UnknownTiming,
-	Scheduled(Option<Deadline>),
-}
-
-impl DueCause {
-	/// Uses the change deadline when it is due on its own, or unknown timing
-	/// when it is what makes the document due.
-	fn for_subject(subject: &Subject, at: Timestamp) -> Self {
-		let deadline = change_deadline(subject);
-		if subject.facts.contains(&Fact::TimingUnknown)
-			&& deadline.is_none_or(|deadline| !deadline.is_due(at))
-		{
-			Self::UnknownTiming
-		} else {
-			Self::Scheduled(deadline)
-		}
+/// The status that follows the name of an upstream document that is itself
+/// due: its change deadline in `zone`, the time zone of its project, when it
+/// is due on its own, or unknown timing when that is what makes it due.
+fn due_cause(subject: &Subject, at: Timestamp, zone: &TimeZone) -> String {
+	let deadline = change_deadline(subject);
+	if subject.facts.contains(&Fact::TimingUnknown)
+		&& deadline.is_none_or(|deadline| !deadline.is_due(at))
+	{
+		return "overdue, timing unknown".to_owned();
 	}
 
-	/// The status after a direct or transitive upstream's name.
-	fn phrase(self) -> String {
-		match self {
-			Self::UnknownTiming => "overdue, timing unknown".to_owned(),
-			Self::Scheduled(Some(deadline)) => {
-				format!("due ({})", review_by(&deadline, "review"))
-			}
-			Self::Scheduled(None) => "due".to_owned(),
-		}
-	}
+	deadline.map_or_else(
+		|| "due".to_owned(),
+		|deadline| format!("due ({})", review_by(&deadline, "review", zone)),
+	)
 }
 
 impl<'a> Upstreams<'a> {
@@ -413,22 +389,34 @@ impl<'a> Upstreams<'a> {
 				edges.entry(path).or_default().push(&dependency.upstream);
 			}
 		}
+		let own = evaluation.display_zone();
+		let subjects = evaluation
+			.subjects
+			.iter()
+			.map(|subject| (subject, None))
+			.chain(evaluation.cited.iter().map(|subject| {
+				let zone = subject
+					.document()
+					.map(|document| evaluation.cited_display_zone(&document.document));
+				(subject, zone)
+			}));
 		let mut due = BTreeMap::new();
-		for subject in evaluation.subjects.iter().chain(&evaluation.cited) {
+		for (subject, zone) in subjects {
 			if subject.facts.contains(&Fact::Due)
 				&& let Some(document) = subject.document()
 				&& let DocumentId::Local(path) = &document.document
 			{
+				let zone = zone.as_ref().unwrap_or(&own);
 				due
 					.entry(path)
-					.or_insert_with(|| DueCause::for_subject(subject, evaluation.at));
+					.or_insert_with(|| due_cause(subject, evaluation.at, zone));
 			}
 		}
 		Self { edges, due }
 	}
 
 	/// Collects each due document reachable through this citation.
-	fn causes(&self, upstream: &'a RepoPath) -> BTreeMap<&'a RepoPath, DueCause> {
+	fn causes(&self, upstream: &'a RepoPath) -> BTreeMap<&'a RepoPath, &str> {
 		let mut due = BTreeMap::new();
 		let mut seen = BTreeSet::new();
 		let mut pending = vec![upstream];
@@ -436,8 +424,8 @@ impl<'a> Upstreams<'a> {
 			if !seen.insert(path) {
 				continue;
 			}
-			if let Some(&cause) = self.due.get(path) {
-				due.insert(path, cause);
+			if let Some(cause) = self.due.get(path) {
+				due.insert(path, cause.as_str());
 			}
 			pending.extend(self.edges.get(path).into_iter().flatten().copied());
 		}
@@ -451,6 +439,7 @@ impl<'a> Upstreams<'a> {
 fn source_changes(
 	workspace: &Workspace,
 	sources: &[SourceReport],
+	zone: &TimeZone,
 ) -> Vec<String> {
 	let mut lines = Vec::new();
 	let mut unknown = Vec::new();
@@ -459,12 +448,12 @@ fn source_changes(
 		{
 			unknown.push(source);
 		} else {
-			lines.push(source_change(workspace, source));
+			lines.push(source_change(workspace, source, zone));
 		}
 	}
 	match unknown.as_slice() {
 		[] => {}
-		[only] => lines.push(source_change(workspace, only)),
+		[only] => lines.push(source_change(workspace, only, zone)),
 		[first, second, rest @ ..] => {
 			let mut line = format!(
 				"{} changed sources with unknown timing: {}, {}",
@@ -486,11 +475,13 @@ fn source_changes(
 /// sources are all unattested, which its facts already say. An upstream
 /// document that is due is named with the reason it is due, from `upstreams`,
 /// even through intermediate sources. A missing document has nothing to
-/// review, so its sources' changes are not listed.
+/// review, so its sources' changes are not listed. The other dates are in
+/// `zone`, the time zone of the document's project.
 pub(crate) fn changes<'a>(
 	workspace: &Workspace,
 	upstreams: &Upstreams<'a>,
 	subject: &'a Subject,
+	zone: &TimeZone,
 ) -> Vec<String> {
 	let Some(document) = subject.document() else {
 		return Vec::new();
@@ -504,12 +495,12 @@ pub(crate) fn changes<'a>(
 
 	let mut mentioned = BTreeSet::new();
 	let sources = if live.unattested.is_none() {
-		let mut lines = source_changes(workspace, &live.sources);
+		let mut lines = source_changes(workspace, &live.sources, zone);
 		lines.extend(live.unattested_patterns.iter().map(|source| {
 			format!(
 				"{} matches no file and was never attested, declared{}",
 				source.declared,
-				timing_suffix(&source.timing)
+				timing_suffix(&source.timing, zone)
 			)
 		}));
 		lines
@@ -535,17 +526,16 @@ pub(crate) fn changes<'a>(
 				})
 				.map(|(path, cause)| {
 					let name = workspace.display_path(path);
-					format!("{name}, which is {}", cause.phrase())
+					format!("{name}, which is {cause}")
 				})
 				.collect();
 
 			match (direct, causes.is_empty()) {
 				(Some(cause), true) => {
-					format!("its source {path} is {}", cause.phrase())
+					format!("its source {path} is {cause}")
 				}
 				(Some(cause), false) => format!(
-					"its source {path} is {} and waits on {}",
-					cause.phrase(),
+					"its source {path} is {cause} and waits on {}",
 					causes.join(" and ")
 				),
 				(None, true) => {
@@ -692,39 +682,43 @@ pub(crate) fn setting_origin(
 
 /// A subject's deadline in full; see [`deadline`]. A series asks for its
 /// next entry rather than a review.
-pub(crate) fn subject_deadline(subject: &Subject) -> Option<String> {
+pub(crate) fn subject_deadline(
+	subject: &Subject,
+	zone: &TimeZone,
+) -> Option<String> {
 	let deadline = subject.deadline.as_ref()?;
-	let text = self::deadline(deadline);
+	let text = self::deadline(deadline, zone);
 	Some(match subject.series() {
 		Some(_) => text.replacen("review", "entry", 1),
 		None => text,
 	})
 }
 
-/// A deadline in full: `review by 2026-11-03: due from 2026-11-03 00:00 UTC,
-/// overdue from 2026-11-04 00:00 UTC`, or `reread by …` for a reread
+/// A deadline in full: `review by 2026-11-03 UTC: due from 2026-11-03 00:00
+/// UTC, overdue from 2026-11-04 00:00 UTC`, or `reread by …` for a reread
 /// deadline. A provisional deadline says that it holds only if the change
 /// is committed now.
-pub(crate) fn deadline(deadline: &Deadline) -> String {
+pub(crate) fn deadline(deadline: &Deadline, zone: &TimeZone) -> String {
 	let task = match deadline.kind {
 		DeadlineKind::Change => "review",
 		DeadlineKind::Reread => "reread",
 	};
-	match (deadline.due, deadline.provisional) {
+	let due = deadline.due.map(|due| zone.display_date(due));
+	match (due, deadline.provisional) {
 		(Some(due), false) => format!(
 			"{task} by {due}: due from {}, overdue from {}",
-			instant(deadline.due_from),
-			instant(deadline.overdue_from)
+			zone.display_instant(deadline.due_from),
+			zone.display_instant(deadline.overdue_from)
 		),
 		(None, false) => format!(
 			"{task} at once: due and overdue from {}",
-			instant(deadline.overdue_from)
+			zone.display_instant(deadline.overdue_from)
 		),
 		(Some(due), true) => format!(
 			"{task} by {due} if committed now: due from {}, overdue from {}; \
 			 it moves when the change is committed",
-			instant(deadline.due_from),
-			instant(deadline.overdue_from)
+			zone.display_instant(deadline.due_from),
+			zone.display_instant(deadline.overdue_from)
 		),
 		(None, true) => format!(
 			"{task} at once: due now, and overdue once the change is committed"
@@ -871,7 +865,7 @@ mod tests {
 	};
 	use source_sentry_core::model::{DocumentId, Fact, RepoPath};
 
-	use super::facts;
+	use super::{TimeZone, facts};
 
 	/// An instant written in RFC 3339.
 	fn instant(text: &str) -> Timestamp {
@@ -935,7 +929,7 @@ mod tests {
 	fn unknown_timing_does_not_call_a_future_deadline_missed() {
 		let subject = timing_unknown(Some(known_deadline(false)));
 		assert_eq!(
-			facts(&subject, instant("2026-11-16T12:00:00Z")),
+			facts(&subject, instant("2026-11-16T12:00:00Z"), &TimeZone::utc()),
 			"overdue, timing unknown"
 		);
 	}
@@ -946,8 +940,8 @@ mod tests {
 	fn unknown_timing_with_a_passed_deadline_names_the_missed_date() {
 		let subject = timing_unknown(Some(known_deadline(false)));
 		assert_eq!(
-			facts(&subject, instant("2026-12-16T00:00:00Z")),
-			"overdue (missed review by 2026-12-15), timing unknown"
+			facts(&subject, instant("2026-12-16T00:00:00Z"), &TimeZone::utc()),
+			"overdue (missed review by 2026-12-15 UTC), timing unknown"
 		);
 	}
 
@@ -956,7 +950,7 @@ mod tests {
 	fn unknown_timing_alone_names_no_deadline() {
 		let subject = timing_unknown(None);
 		assert_eq!(
-			facts(&subject, instant("2026-11-16T12:00:00Z")),
+			facts(&subject, instant("2026-11-16T12:00:00Z"), &TimeZone::utc()),
 			"overdue, timing unknown"
 		);
 	}
@@ -967,7 +961,7 @@ mod tests {
 	fn a_provisional_deadline_is_never_called_missed() {
 		let subject = timing_unknown(Some(known_deadline(true)));
 		assert_eq!(
-			facts(&subject, instant("2026-12-20T00:00:00Z")),
+			facts(&subject, instant("2026-12-20T00:00:00Z"), &TimeZone::utc()),
 			"overdue, timing unknown"
 		);
 	}

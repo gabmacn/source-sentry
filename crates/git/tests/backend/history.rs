@@ -403,7 +403,11 @@ fn the_commits_that_changed_a_path_are_listed_newest_first() {
 	assert_eq!(subjects, ["commit 3", "commit 2", "commit 1"]);
 	assert!(!all.more);
 	assert_eq!(all.commits[0].id, ids[2]);
-	assert_eq!(all.commits[0].date.len(), "2026-01-01".len());
+	let committed = repo.git(&["show", "--no-patch", "--format=%ct", &ids[2]]);
+	assert_eq!(
+		all.commits[0].committed.unwrap().as_second().to_string(),
+		committed
+	);
 	assert_ne!(all.commits[0].author, "");
 
 	// From the second commit: it and what followed, not the first.

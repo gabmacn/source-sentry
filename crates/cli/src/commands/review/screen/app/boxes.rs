@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use source_sentry_core::evaluate::Timing;
+use source_sentry_core::evaluate::schedule::TimeZone;
 use source_sentry_core::model::RepoPath;
 use source_sentry_core::mutate::{Baseline, Current};
 use source_sentry_core::ports::History as _;
@@ -112,6 +113,9 @@ pub(in super::super) struct Past {
 	pub(in super::super) path: String,
 	/// What the list holds, and from when.
 	pub(in super::super) head: String,
+	/// The time zone of the document's project, in which the commits' dates are
+	/// shown.
+	pub(in super::super) zone: TimeZone,
 	/// Whether the working tree holds the source otherwise than the newest
 	/// commit does.
 	pub(in super::super) uncommitted: bool,
@@ -304,6 +308,7 @@ impl App<'_> {
 			.get(&shown.id)
 			.map(|document| document.reports.as_slice())
 			.unwrap_or_default();
+		let zone = self.session.state.time_zone(&shown.id.project);
 		let mut rows = Vec::new();
 		let mut changed = 0;
 		for source in &compared.diff.sources {
@@ -332,7 +337,7 @@ impl App<'_> {
 					reports
 						.iter()
 						.find(|report| report.path == entry.path)
-						.map(|report| describe::timing_suffix(&report.timing))
+						.map(|report| describe::timing_suffix(&report.timing, &zone))
 						.unwrap_or_default()
 						.trim_start_matches([',', ' '])
 						.to_owned()
@@ -416,13 +421,13 @@ impl App<'_> {
 					.reviews
 					.iter()
 					.map(|(id, _)| self.session.state.time_zone(&id.project));
-				let first = zones.next().unwrap_or("UTC");
+				let first = zones.next().unwrap_or_default();
 				let zone = if zones.all(|zone| zone == first) {
 					first
 				} else {
-					"UTC"
+					TimeZone::utc()
 				};
-				(describe::review_time(step.at, zone), label)
+				(zone.display_time(step.at), label)
 			})
 			.collect()
 	}
@@ -514,7 +519,7 @@ impl App<'_> {
 			),
 			(Some(Timing::Started(clock)), Some(at)) => (
 				Some(&clock.start.commit),
-				format!("The commits that changed it since its review of {at}."),
+				format!("The commits since its review of {at}."),
 			),
 			(Some(Timing::Started(clock)), None) => (
 				Some(&clock.start.commit),
@@ -550,6 +555,7 @@ impl App<'_> {
 		Ok(Some(Past {
 			path: self.workspace().display_path(&entry.path),
 			head,
+			zone: self.session.state.time_zone(&shown.id.project),
 			uncommitted,
 			commits: listed.commits,
 			more: listed.more,

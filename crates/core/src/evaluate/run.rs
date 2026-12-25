@@ -36,7 +36,7 @@ mod series;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
@@ -204,6 +204,7 @@ fn check_within<S: Snapshot, H: History>(
 		context: applied,
 		subjects,
 		cited: Vec::new(),
+		cited_time_zones: BTreeMap::new(),
 		dependencies: inventory.dependencies.clone(),
 		diagnostics,
 		summary,
@@ -392,6 +393,7 @@ pub fn unloadable(
 		context: None,
 		subjects: Vec::new(),
 		cited: Vec::new(),
+		cited_time_zones: BTreeMap::new(),
 		dependencies: Vec::new(),
 		diagnostics,
 		summary,

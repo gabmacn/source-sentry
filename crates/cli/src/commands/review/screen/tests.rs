@@ -1692,7 +1692,10 @@ fn review_times_are_shown_in_the_time_zone_of_their_project() {
 
 	let rows = drawn(&mut app, 160, 30);
 	assert!(
-		shows(&rows, "Reviewed 2026-10-03 00:00 +14 by Earlier Reviewer"),
+		shows(
+			&rows,
+			"Reviewed 2026-10-03 00:00 UTC+14 by Earlier Reviewer"
+		),
 		"{}",
 		rows.join("\n")
 	);
@@ -1704,7 +1707,7 @@ fn review_times_are_shown_in_the_time_zone_of_their_project() {
 			.find(|row| row.name() == "src/b.rs")
 			.unwrap()
 			.detail(),
-		"reviewed 2026-10-03 00:00 +14 by Earlier Reviewer"
+		"reviewed 2026-10-03 00:00 UTC+14 by Earlier Reviewer"
 	);
 	press(&mut app, &[Key::Escape, Key::Right, Key::Char('h')]);
 	let Some(Overlay::History(past, _)) = app.overlay() else {
@@ -1712,13 +1715,21 @@ fn review_times_are_shown_in_the_time_zone_of_their_project() {
 	};
 	assert_eq!(
 		past.head,
-		"The commits that changed it since its review of 2026-10-03 00:00 +14."
+		"The commits since its review of 2026-10-03 00:00 UTC+14."
+	);
+
+	// The commit of 10:00 UTC belongs to the next day there.
+	let rows = drawn(&mut app, 120, 30);
+	assert!(
+		shows(&rows, "2026-10-02 UTC+14  Test Reviewer"),
+		"{}",
+		rows.join("\n")
 	);
 
 	// An answer for one document has the zone of its project.
 	press(&mut app, &[Key::Escape, Key::Char('y'), Key::Enter]);
 	let (at, label) = app.log().remove(0);
-	assert!(at.ends_with(" +14"), "{at}");
+	assert!(at.ends_with(" UTC+14"), "{at}");
 	press(&mut app, &[Key::Char('u')]);
 	let rows = drawn(&mut app, 160, 30);
 	assert!(
@@ -1789,12 +1800,12 @@ fn the_commits_that_changed_a_source_are_listed() {
 	assert_eq!((past.uncommitted, past.more, past.rows()), (true, false, 3));
 	assert_eq!(
 		past.head,
-		"The commits that changed it since its review of 2026-10-02 10:00 UTC."
+		"The commits since its review of 2026-10-02 10:00 UTC."
 	);
 	let rows = drawn(&mut app, 120, 30);
 	for text in [
 		"Not committed: changes in the working tree",
-		"2026-10-01  Test Reviewer",
+		"2026-10-01 UTC  Test Reviewer",
 		"Change a twice",
 	] {
 		assert!(shows(&rows, text), "{text}:\n{}", rows.join("\n"));

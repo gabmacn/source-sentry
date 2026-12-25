@@ -174,6 +174,7 @@ pub fn discover<S: Snapshot>(
 	let mut inventory = Inventory {
 		project: configs.project().clone(),
 		projects: configs.projects().clone(),
+		time_zone: configs.time_zone().value.clone(),
 		revision: snapshot.revision().clone(),
 		lockfiles,
 		claims,

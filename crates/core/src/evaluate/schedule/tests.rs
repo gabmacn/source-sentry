@@ -579,6 +579,91 @@ fn instants_display_with_the_local_offset() {
 	assert_eq!(local.hour(), 14);
 }
 
+/// What people read names the zone, with the offset in force on that day, and
+/// its date can differ from the date in UTC.
+#[test]
+fn displayed_dates_and_times_are_local_and_name_their_zone() {
+	for (name, at, shown, day, time) in [
+		(
+			"UTC",
+			"2026-11-07T18:00:00Z",
+			"2026-11-07 18:00 UTC",
+			"2026-11-07 UTC",
+			"18:00 UTC",
+		),
+		// The last hour of summer time, then the first of standard time, which
+		// read the same but for the name.
+		(
+			"Europe/Berlin",
+			"2026-10-25T00:30:00Z",
+			"2026-10-25 02:30 CEST",
+			"2026-10-25 CEST",
+			"02:30 CEST",
+		),
+		(
+			"Europe/Berlin",
+			"2026-10-25T01:30:00Z",
+			"2026-10-25 02:30 CET",
+			"2026-10-25 CET",
+			"02:30 CET",
+		),
+		// Zones whose only abbreviation is an offset, seconds that are not zero,
+		// and fractions of a second.
+		(
+			"Pacific/Kiritimati",
+			"2026-12-31T10:00:01Z",
+			"2027-01-01 00:00:01 UTC+14",
+			"2027-01-01 UTC+14",
+			"00:00 UTC+14",
+		),
+		(
+			"America/Sao_Paulo",
+			"2026-01-01T02:59:00.5Z",
+			"2025-12-31 23:59:00 UTC-03",
+			"2025-12-31 UTC-03",
+			"23:59 UTC-03",
+		),
+	] {
+		let (zone, at) = (zone(name), instant(at));
+		assert_eq!(zone.display_instant(at), shown);
+		assert_eq!(zone.display_date_at(at), day);
+		assert_eq!(zone.display_time(at), time);
+	}
+}
+
+/// A day of its own, such as that of a deadline, names the zone as it is at
+/// noon.
+#[test]
+fn displayed_days_name_the_zone_in_force_on_them() {
+	let berlin = zone("Europe/Berlin");
+	for (day, shown) in [
+		("2026-10-24", "2026-10-24 CEST"),
+		("2026-10-25", "2026-10-25 CET"),
+		("2026-03-28", "2026-03-28 CET"),
+		("2026-03-29", "2026-03-29 CEST"),
+	] {
+		assert_eq!(berlin.display_date(date(day)), shown);
+	}
+
+	// Noon of these days cannot be represented in one of the two zones.
+	for name in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
+		for day in ["-009999-01-01", "9999-12-31"] {
+			let shown = zone(name).display_date(date(day));
+			assert!(shown.starts_with(day), "{shown}");
+		}
+	}
+}
+
+/// A zone is named in full where its abbreviation leaves it open, and an
+/// invalid name displays as UTC.
+#[test]
+fn a_zone_has_a_distinct_name_unless_its_abbreviation_is_the_name() {
+	let at = instant("2026-11-07T18:00:00Z");
+	assert_eq!(TimeZone::utc().distinct_name(at), None);
+	assert_eq!(zone("Asia/Kolkata").distinct_name(at), Some("Asia/Kolkata"));
+	assert_eq!(TimeZone::for_display("Mars/Olympus"), TimeZone::utc());
+}
+
 #[test]
 fn every_instant_has_a_local_date() {
 	assert_eq!(

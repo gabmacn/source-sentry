@@ -208,7 +208,7 @@ impl Finisher<'_> {
 		{
 			self
 				.diagnostics
-				.push(future_reread(claim, review.at, self.at));
+				.push(future_reread(claim, review.at, self.at, self.zone));
 			return None;
 		}
 
@@ -236,6 +236,7 @@ impl Finisher<'_> {
 					claim.location(),
 					&claim.document,
 					&declaration_clock(claim),
+					self.zone,
 				));
 				(RereadBase::Declared(Timing::Failed), None)
 			}
@@ -260,6 +261,7 @@ impl Finisher<'_> {
 						&settings.reread.origin,
 						REREAD_FIELD,
 						Some(claim),
+						zone,
 					));
 					None
 				}
@@ -283,22 +285,29 @@ impl Finisher<'_> {
 }
 
 /// The diagnostic for a whole-document reread dated `reviewed`, after the
-/// instant of evaluation `at`, on a document with a reread schedule.
+/// instant of evaluation `at`, on a document with a reread schedule. Both are
+/// shown in `zone`, or in UTC when it is invalid. The value for `--at` is in
+/// RFC 3339, the form that the option takes.
 fn future_reread(
 	claim: &Claim,
 	reviewed: Timestamp,
 	at: Timestamp,
+	zone: Option<&TimeZone>,
 ) -> Diagnostic {
+	let utc = TimeZone::utc();
+	let zone = zone.unwrap_or(&utc);
 	Diagnostic::new(
 		DiagnosticKind::FutureReread,
 		claim.location_of(format!("{}.reviewed", claim.field)),
 		format!(
-			"the last reread of `{}` is dated {reviewed}, after the instant of \
-			 evaluation, {at}. If `reviewed.at` is wrong, correct it to when the \
+			"the last reread of `{}` is dated {}, after the instant of \
+			 evaluation, {}. If `reviewed.at` is wrong, correct it to when the \
 			 document was reread. For a historical check, use `--rev` to select \
-			 a snapshot from before this reread, or use `--at` to evaluate at \
-			 or after the recorded time",
-			claim.document
+			 a snapshot from before this reread, or use `--at {reviewed}` or a \
+			 later instant",
+			claim.document,
+			zone.display_instant(reviewed),
+			zone.display_instant(at)
 		),
 	)
 	.about(claim.document.clone())

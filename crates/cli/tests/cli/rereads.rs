@@ -85,7 +85,7 @@ fn a_document_without_sources_is_overdue_for_its_reread() {
 	assert!(
 		human
 			.stdout
-			.contains("reread-overdue (missed reread by 2026-09-01)"),
+			.contains("reread-overdue (missed reread by 2026-09-01 UTC)"),
 		"{}",
 		human.stdout
 	);
@@ -129,7 +129,7 @@ fn the_command_to_copy_records_a_reread() {
 		explain.stdout
 	);
 	assert!(
-		explain.stdout.contains("reread by 2026-09-01"),
+		explain.stdout.contains("reread by 2026-09-01 UTC"),
 		"{}",
 		explain.stdout
 	);

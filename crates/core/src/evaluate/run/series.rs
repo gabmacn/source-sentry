@@ -379,7 +379,7 @@ pub(super) fn finish(
 			recurrence,
 			completions,
 		} => {
-			let completions = dated(completions, answers, diagnostics);
+			let completions = dated(completions, answers, zone, diagnostics);
 			let status = zone.and_then(|zone| {
 				match windows(&recurrence, grace, zone, &completions, at) {
 					Ok((status, next)) => {
@@ -392,6 +392,7 @@ pub(super) fn finish(
 							&settings,
 							&fields,
 							None,
+							zone,
 							|| windows(&recurrence, 0, zone, &completions, at),
 						));
 						None
@@ -438,6 +439,7 @@ pub(super) fn finish(
 fn dated(
 	pending: Vec<(RepoPath, Slot, Location)>,
 	answers: &Answers,
+	zone: Option<&TimeZone>,
 	diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<MemberCompletion> {
 	pending
@@ -451,7 +453,8 @@ fn dated(
 				Answer::Failed(error) => {
 					let document = DocumentId::Local(member.clone());
 					let what = format!("the completion of `{member}`");
-					diagnostics.push(clock_diagnostic(error, location, &document, &what));
+					diagnostics
+						.push(clock_diagnostic(error, location, &document, &what, zone));
 					CompletionState::Failed
 				}
 			};

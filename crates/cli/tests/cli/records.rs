@@ -266,13 +266,13 @@ fn removing_the_last_unattested_pattern_completes_the_living_entry() {
 	assert!(removed.stdout.contains("This completes the series entry."));
 	let pending = repo.run(&check);
 	pending.expect_code(0);
-	assert!(!pending.stdout.contains("counted from 2026-01-04"));
+	assert!(!pending.stdout.contains("counted from 2026-01-04 UTC"));
 
 	repo.commit_at("2026-01-04T12:00:00Z");
 	let committed = repo.run(&check);
 	committed.expect_code(0);
 	assert!(
-		committed.stdout.contains("counted from 2026-01-04"),
+		committed.stdout.contains("counted from 2026-01-04 UTC"),
 		"{}",
 		committed.stdout
 	);

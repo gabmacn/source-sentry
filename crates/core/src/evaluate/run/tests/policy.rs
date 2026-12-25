@@ -388,6 +388,58 @@ fn a_future_dated_clock_is_an_operational_error() {
 	);
 }
 
+/// The message about a clock that cannot be dated shows its instants in the
+/// project's time zone.
+#[test]
+fn a_future_dated_clock_is_shown_in_the_time_zone_of_the_project() {
+	let mut repo = privacy_policy();
+	repo.commit(
+		3,
+		&[(
+			REPOSITORY,
+			Some(&format!("{CONFIG}time-zone: Pacific/Kiritimati\n")),
+		)],
+	);
+	let evaluation = repo.evaluate(day(0), None);
+	assert_eq!(kinds(&evaluation), [DiagnosticKind::FutureDated]);
+	let message = &evaluation.diagnostics[0].message;
+	assert_eq!(message.matches(" UTC+14").count(), 2, "{message}");
+	assert!(!message.contains('Z'), "{message}");
+}
+
+/// A date that a cadence search reached is a local date and names the
+/// project's time zone; a start date is quoted as the configuration has it.
+#[test]
+fn a_cadence_without_a_next_date_names_the_zone_of_the_date_it_reached() {
+	let cadence = |rrule: &str| {
+		let repo = Repo::new(&[
+			(
+				REPOSITORY,
+				&format!("{CONFIG}time-zone: Pacific/Kiritimati\n"),
+			),
+			("docs/a.md", "# A\n"),
+			(
+				DOCS_LOCK,
+				&lockfile(&json!({"a.md": {"schedule": {"cadence": {
+					"dtstart": "2000-01-01", "rrule": rrule,
+				}}}})),
+			),
+		]);
+		let evaluation = repo.evaluate(day(1), None);
+		assert_eq!(kinds(&evaluation), [DiagnosticKind::InvalidSchedule]);
+		evaluation.diagnostics[0].message.clone()
+	};
+
+	let reached = cadence("FREQ=YEARLY;INTERVAL=1000");
+	assert!(
+		reached.contains("146 097 days) from 2026-")
+			&& reached.contains(" UTC+14."),
+		"{reached}"
+	);
+	let declared = cadence("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30");
+	assert!(declared.contains("from 2000-01-01. "), "{declared}");
+}
+
 /// A time zone that is not an IANA name is a
 /// configuration error, and deadlines cannot be computed.
 #[test]

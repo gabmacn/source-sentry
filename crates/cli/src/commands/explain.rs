@@ -10,6 +10,7 @@ use source_sentry_core::claims::{
 use source_sentry_core::config::{
 	ConfigSet, LoadError, project_of, project_roots,
 };
+use source_sentry_core::evaluate::schedule::TimeZone;
 use source_sentry_core::evaluate::{
 	CompletionState, DocumentState, DocumentSubject, Evaluation, LiveDocument,
 	RecordCheck, RecordState, RereadBase, RereadClock, SeriesSubject,
@@ -635,6 +636,7 @@ fn explain(
 	evaluation: &Evaluation,
 	subject: &Subject,
 ) -> String {
+	let zone = evaluation.display_zone();
 	let mut text = output::bold(&describe::subject_name(workspace, subject));
 	text.push('\n');
 	text.push_str(&output::dim(&describe::header(evaluation)));
@@ -643,12 +645,7 @@ fn explain(
 	let mut rows: Vec<(&str, String)> = Vec::new();
 	match &subject.kind {
 		SubjectKind::Document(document) => {
-			document_rows(
-				workspace,
-				document,
-				&evaluation.time_zone.value,
-				&mut rows,
-			);
+			document_rows(workspace, document, &zone, &mut rows);
 		}
 		SubjectKind::Unclaimed(file) => rows.push((
 			"File",
@@ -669,8 +666,8 @@ fn explain(
 			output::outcome_label,
 		),
 	));
-	rows.push(("Facts", describe::facts(subject, evaluation.at)));
-	rows.push(("Deadline", next_deadline(subject)));
+	rows.push(("Facts", describe::facts(subject, evaluation.at, &zone)));
+	rows.push(("Deadline", next_deadline(subject, &zone)));
 	table(&mut text, &rows);
 	let hints = describe::inheritance_hint(workspace, subject)
 		.into_iter()
@@ -732,8 +729,10 @@ fn explain(
 		SubjectKind::Document(DocumentSubject {
 			state: DocumentState::Live(live),
 			..
-		}) => sources(workspace, &mut text, live),
-		SubjectKind::Series(series) => members(workspace, &mut text, series),
+		}) => sources(workspace, &mut text, live, &zone),
+		SubjectKind::Series(series) => {
+			members(workspace, &mut text, series, &zone);
+		}
 		SubjectKind::Document(_) | SubjectKind::Unclaimed(_) => {}
 	}
 	judgement(workspace, &mut text, evaluation, subject);
@@ -741,8 +740,8 @@ fn explain(
 }
 
 /// The next deadline of `subject`, or why it has none.
-fn next_deadline(subject: &Subject) -> String {
-	describe::subject_deadline(subject).unwrap_or_else(|| {
+fn next_deadline(subject: &Subject, zone: &TimeZone) -> String {
+	describe::subject_deadline(subject, zone).unwrap_or_else(|| {
 		if lacks_deadline(subject) {
 			"none: it could not be computed; see Diagnostics".to_owned()
 		} else {
@@ -780,7 +779,7 @@ fn lacks_deadline(subject: &Subject) -> bool {
 fn document_rows(
 	workspace: &Workspace,
 	document: &DocumentSubject,
-	zone: &str,
+	zone: &TimeZone,
 	rows: &mut Vec<(&str, String)>,
 ) {
 	rows.push((
@@ -804,7 +803,7 @@ fn document_rows(
 			if let Some(timing) = &live.unattested {
 				rows.push((
 					"Unattested",
-					format!("never reviewed; declared{}", clock(timing)),
+					format!("never reviewed; declared{}", clock(timing, zone)),
 				));
 			}
 			if let Some(reread) = &live.reread {
@@ -826,8 +825,8 @@ fn document_rows(
 
 /// When a document was last reread whole, and when it is due to be reread
 /// again: `last reread at 2026-08-05 10:00 UTC by QA; reread by
-/// 2026-09-01: …`, or, for a document never reread, its declaration's clock.
-fn reread_state(reread: &RereadClock, zone: &str) -> String {
+/// 2026-09-01 UTC: …`, or, for a document never reread, its declaration's clock.
+fn reread_state(reread: &RereadClock, zone: &TimeZone) -> String {
 	match &reread.base {
 		RereadBase::Reread(review) => {
 			let by = review
@@ -838,17 +837,17 @@ fn reread_state(reread: &RereadClock, zone: &str) -> String {
 				.deadline
 				.as_ref()
 				.map_or_else(String::new, |deadline| {
-					format!("; {}", describe::deadline(deadline))
+					format!("; {}", describe::deadline(deadline, zone))
 				});
 			format!(
 				"last reread at {}{by}{deadline}",
-				describe::review_instant(review.at, zone)
+				zone.display_instant(review.at)
 			)
 		}
 		RereadBase::Declared(timing) => {
 			format!(
 				"never reread; counted from the declaration{}",
-				clock(timing)
+				clock(timing, zone)
 			)
 		}
 	}
@@ -906,18 +905,18 @@ fn series_rows(
 }
 
 /// A clock's evidence, as a suffix: ` in 7d2e9b0 at 2026-10-20 10:00 UTC`.
-fn clock(timing: &Timing) -> String {
+fn clock(timing: &Timing, zone: &TimeZone) -> String {
 	match timing {
 		Timing::Started(clock) => format!(
 			" in {}, counted from {}{}",
 			describe::short_commit(&clock.start.commit),
-			describe::instant(clock.start.timestamp),
+			zone.display_instant(clock.start.timestamp),
 			clock
 				.deadline
 				.as_ref()
 				.map_or_else(String::new, |deadline| format!(
 					"; {}",
-					describe::deadline(deadline)
+					describe::deadline(deadline, zone)
 				))
 		),
 		Timing::NotStarted(provisional) => format!(
@@ -926,15 +925,20 @@ fn clock(timing: &Timing) -> String {
 				.as_ref()
 				.map_or_else(String::new, |deadline| format!(
 					"; {}",
-					describe::deadline(deadline)
+					describe::deadline(deadline, zone)
 				))
 		),
-		other => describe::timing_suffix(other),
+		other => describe::timing_suffix(other, zone),
 	}
 }
 
 /// Each source with its oids, state and clock.
-fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
+fn sources(
+	workspace: &Workspace,
+	text: &mut String,
+	live: &LiveDocument,
+	zone: &TimeZone,
+) {
 	heading(text, "Sources");
 	if live.sources.is_empty() && live.unattested_patterns.is_empty() {
 		text.push_str("  no source files to show\n");
@@ -971,7 +975,7 @@ fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 			oid(source.attested.as_ref()),
 			oid(source.current.as_ref())
 		);
-		let evidence = clock(&source.timing);
+		let evidence = clock(&source.timing, zone);
 		if !evidence.is_empty() {
 			let _ = writeln!(text, "      changed{evidence}");
 		}
@@ -982,7 +986,7 @@ fn sources(workspace: &Workspace, text: &mut String, live: &LiveDocument) {
 			"  {}  matches no file, never attested",
 			output::bold(&source.declared)
 		);
-		let evidence = clock(&source.timing);
+		let evidence = clock(&source.timing, zone);
 		if !evidence.is_empty() {
 			let _ = writeln!(text, "      declared{evidence}");
 		}
@@ -1016,7 +1020,12 @@ fn state_name(state: SourceState) -> &'static str {
 
 /// A series' members, of which the retired ones are marked, and its recent
 /// cadence windows.
-fn members(workspace: &Workspace, text: &mut String, series: &SeriesSubject) {
+fn members(
+	workspace: &Workspace,
+	text: &mut String,
+	series: &SeriesSubject,
+	zone: &TimeZone,
+) {
 	heading(text, "Members");
 	if series.members.is_empty() {
 		text.push_str("  none yet\n");
@@ -1034,7 +1043,7 @@ fn members(workspace: &Workspace, text: &mut String, series: &SeriesSubject) {
 				CompletionState::Completed(start) => format!(
 					", completed in {}, counted from {}",
 					describe::short_commit(&start.commit),
-					describe::date(start.timestamp)
+					zone.display_date_at(start.timestamp)
 				),
 				CompletionState::Uncommitted => {
 					", completed in the working tree only, which does not count yet"
@@ -1084,12 +1093,13 @@ fn members(workspace: &Workspace, text: &mut String, series: &SeriesSubject) {
 		};
 		let after = window.after.map_or_else(
 			|| "from the start".to_owned(),
-			|after| format!("after {after}"),
+			|after| format!("after {}", zone.display_date(after)),
 		);
 		let _ = writeln!(
 			text,
 			"  {after}, cadence date {}, last day {}: {state}",
-			window.due, window.last_day
+			zone.display_date(window.due),
+			zone.display_date(window.last_day)
 		);
 	}
 }

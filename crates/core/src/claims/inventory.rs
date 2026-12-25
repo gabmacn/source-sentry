@@ -24,6 +24,9 @@ pub struct Inventory {
 	pub project: RepoPath,
 	/// All project roots in the snapshot, for former declaration sites.
 	pub projects: BTreeSet<RepoPath>,
+	/// The project's configured time zone, as written, in which people read
+	/// its dates.
+	pub time_zone: String,
 	/// The snapshot this inventory describes.
 	pub revision: Revision,
 	/// Every lockfile, local and remote, sorted by path, including those that

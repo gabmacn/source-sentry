@@ -105,6 +105,9 @@ pub fn check<S: Snapshot, H: History>(
 				if cited.documents.contains(&document.document))
 		}));
 		result.diagnostics.extend(evaluated.diagnostics);
+		result
+			.cited_time_zones
+			.insert(evaluated.project, evaluated.time_zone.value);
 	}
 
 	combined
@@ -268,6 +271,7 @@ pub(super) fn narrowed(
 	Inventory {
 		project: found.project.clone(),
 		projects: found.projects.clone(),
+		time_zone: found.time_zone.clone(),
 		revision: found.revision.clone(),
 		lockfiles: found.lockfiles.clone(),
 		tombstones: found.tombstones.clone(),

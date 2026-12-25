@@ -422,9 +422,8 @@ fn sources_box(app: &App, at: usize, pen: &mut Pen, area: Rect) {
 		head_width,
 	);
 	// The detail of a file takes the room its longest one needs, up to that
-	// of a clock's start, or of a review where the paths keep as much room as
-	// in the narrowest box that has the detail. A narrower box drops it: the
-	// paths come first.
+	// of a clock's start with the longest name of a zone. A narrower box drops
+	// it: the paths come first.
 	let detail = rows
 		.iter()
 		.filter_map(|row| match row {
@@ -433,7 +432,7 @@ fn sources_box(app: &App, at: usize, pen: &mut Pen, area: Rect) {
 		})
 		.max()
 		.filter(|_| inside.width >= 90)
-		.map_or(0, |longest| longest.min(36 + (inside.width - 90).min(8)));
+		.map_or(0, |longest| longest.min(44));
 	for (y, (index, row)) in
 		(inside.y + 2..).zip(rows.iter().enumerate().skip(first).take(room))
 	{
@@ -633,14 +632,24 @@ fn history_box(past: &Past, at: usize, pen: &mut Pen, area: Rect) {
 		dim(),
 		inside.width,
 	);
+	let dates: Vec<String> = past
+		.commits
+		.iter()
+		.map(|commit| {
+			commit.committed.map_or_else(
+				|| "unknown date".to_owned(),
+				|at| past.zone.display_date_at(at),
+			)
+		})
+		.collect();
 	let mut rows: Vec<[&str; 4]> = Vec::new();
 	if past.uncommitted {
 		rows.push(["·", "", "", "Not committed: changes in the working tree"]);
 	}
-	for commit in &past.commits {
+	for (commit, date) in past.commits.iter().zip(&dates) {
 		rows.push([
 			commit.id.get(..7).unwrap_or(&commit.id),
-			&commit.date,
+			date,
 			&commit.author,
 			&commit.subject,
 		]);
@@ -651,7 +660,12 @@ fn history_box(past: &Past, at: usize, pen: &mut Pen, area: Rect) {
 	if rows.is_empty() {
 		rows.push(["", "", "", "Nothing to list."]);
 	}
-	let subject = inside.width.saturating_sub(42);
+	// Every date names its zone, and the author and the message come after the
+	// longest one.
+	let date_width = dates.iter().map(|date| width(date)).max().unwrap_or(0);
+	let author_at = 12 + date_width;
+	let subject_at = author_at + 20;
+	let subject = inside.width.saturating_sub(subject_at);
 	for (y, [id, date, author, text_of]) in
 		(inside.y + 3..).zip(rows.iter().skip(first).take(room))
 	{
@@ -662,9 +676,15 @@ fn history_box(past: &Past, at: usize, pen: &mut Pen, area: Rect) {
 			pen.text(inside.x + 10, y, &fit(text_of, whole), text(), whole);
 			continue;
 		}
-		pen.text(inside.x + 10, y, date, dim(), 10);
-		pen.text(inside.x + 22, y, &fit(author, 18), dim(), 18);
-		pen.text(inside.x + 42, y, &fit(text_of, subject), text(), subject);
+		pen.text(inside.x + 10, y, date, dim(), date_width);
+		pen.text(inside.x + author_at, y, &fit(author, 18), dim(), 18);
+		pen.text(
+			inside.x + subject_at,
+			y,
+			&fit(text_of, subject),
+			text(),
+			subject,
+		);
 	}
 	let keys: &[(&str, &str)] = if total > room {
 		&[("↑ ↓", "scroll"), ("Esc", "close")]

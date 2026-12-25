@@ -482,26 +482,41 @@ pub(super) fn deadline_diagnostic<T>(
 	settings: &EffectiveSettings,
 	fields: &DeadlineFields,
 	claim: Option<&Claim>,
+	zone: &TimeZone,
 	without_grace: impl FnOnce() -> Result<T, ScheduleError>,
 ) -> Diagnostic {
 	let from_grace = matches!(error, ScheduleError::OutOfRange)
 		&& !matches!(without_grace(), Err(ScheduleError::OutOfRange));
 
 	if from_grace {
-		schedule_diagnostic(error, &settings.grace.origin, &fields.grace, claim)
+		schedule_diagnostic(
+			error,
+			&settings.grace.origin,
+			&fields.grace,
+			claim,
+			zone,
+		)
 	} else {
-		schedule_diagnostic(error, &settings.cadence.origin, &fields.cadence, claim)
+		schedule_diagnostic(
+			error,
+			&settings.cadence.origin,
+			&fields.cadence,
+			claim,
+			zone,
+		)
 	}
 }
 
 /// The diagnostic for a schedule error, at the origin of the setting that
 /// caused it. A config writes that setting under `field`, such as
-/// `schedule.cadence`. A declaration's claim supplies its written line.
+/// `schedule.cadence`. A declaration's claim supplies its written line. A date
+/// that the calculation reached is shown in `zone`.
 pub(super) fn schedule_diagnostic(
 	error: &ScheduleError,
 	origin: &SettingOrigin,
 	field: &str,
 	claim: Option<&Claim>,
+	zone: &TimeZone,
 ) -> Diagnostic {
 	let (location, about) = match origin {
 		SettingOrigin::Declaration {
@@ -519,7 +534,8 @@ pub(super) fn schedule_diagnostic(
 			(Location::field(repository_config(), field), None)
 		}
 	};
-	let diagnostic = Diagnostic::schedule(error, location);
+	let shown = error.computed(|date| zone.display_date(date));
+	let diagnostic = Diagnostic::schedule_as(error, &shown, location);
 	match about {
 		Some(document) => diagnostic.about(document.clone()),
 		None => diagnostic,

@@ -74,10 +74,69 @@ impl TimeZone {
 		self.zone.to_datetime(instant).date()
 	}
 
-	/// The local time and offset at `instant`, for display.
+	/// The time zone named `name`, for display, or UTC when the bundled
+	/// database has no zone with exactly that name. An invalid configured name
+	/// is reported elsewhere, and what is displayed always names its zone.
 	#[must_use]
-	pub fn local_time(&self, instant: Timestamp) -> Zoned {
-		instant.to_zoned(self.zone.clone())
+	pub fn for_display(name: &str) -> Self {
+		Self::new(name).unwrap_or_default()
+	}
+
+	/// `instant` as people read it, in this zone and naming it: `2026-11-07
+	/// 19:00 CET`, with seconds when they are not zero.
+	#[must_use]
+	pub fn display_instant(&self, instant: Timestamp) -> String {
+		let local = self.to_local(instant);
+		let format = if local.second() == 0 && instant.subsec_nanosecond() == 0 {
+			"%Y-%m-%d %H:%M"
+		} else {
+			"%Y-%m-%d %H:%M:%S"
+		};
+		format!("{} {}", local.strftime(format), abbreviation(&local))
+	}
+
+	/// The time of day at `instant`, without its date: `19:00 CET`.
+	#[must_use]
+	pub fn display_time(&self, instant: Timestamp) -> String {
+		let local = self.to_local(instant);
+		format!("{} {}", local.strftime("%H:%M"), abbreviation(&local))
+	}
+
+	/// The local date at `instant`, without its time: `2026-11-07 CET`.
+	#[must_use]
+	pub fn display_date_at(&self, instant: Timestamp) -> String {
+		let local = self.to_local(instant);
+		format!("{} {}", local.date(), abbreviation(&local))
+	}
+
+	/// The local date `date`, such as that of a deadline: `2026-11-07 CET`.
+	///
+	/// On a day when the clocks change, the zone is named as it is at noon,
+	/// after the change.
+	#[must_use]
+	pub fn display_date(&self, date: Date) -> String {
+		let noon = self
+			.zone
+			.to_ambiguous_zoned(date.at(12, 0, 0, 0))
+			.compatible()
+			.unwrap_or_else(|_| {
+				// Only the first and last days of the calendar have no noon.
+				self.to_local(if date.year() < 0 {
+					Timestamp::MIN
+				} else {
+					Timestamp::MAX
+				})
+			});
+		format!("{date} {}", abbreviation(&noon))
+	}
+
+	/// The IANA name, unless displaying `instant` already names the zone by
+	/// it, as `UTC` does. An abbreviation such as `CST` or `IST` stands for
+	/// more than one zone, and this name says which.
+	#[must_use]
+	pub fn distinct_name(&self, instant: Timestamp) -> Option<&str> {
+		(abbreviation(&self.to_local(instant)) != self.name)
+			.then_some(self.name.as_str())
 	}
 
 	/// The first instant of the local day `date`.
@@ -125,6 +184,17 @@ impl TimeZone {
 	#[must_use]
 	pub fn to_local(&self, instant: Timestamp) -> Zoned {
 		instant.to_zoned(self.zone.clone())
+	}
+}
+
+/// How a zone names itself at `local`: `CET`, or `UTC-03` where the database
+/// has only an offset for it.
+fn abbreviation(local: &Zoned) -> String {
+	let name = local.strftime("%Z").to_string();
+	if name.starts_with(['+', '-']) {
+		format!("UTC{name}")
+	} else {
+		name
 	}
 }
 

@@ -279,6 +279,7 @@ pub(super) fn render(
 		text.push('\n');
 	}
 	let upstreams = describe::Upstreams::new(evaluation);
+	let zone = evaluation.display_zone();
 	let mut unknown = false;
 	for ((subject, outcome, own, reread), name) in listed.iter().zip(&names) {
 		// An unjudged document can have unknown clocks but no facts.
@@ -293,9 +294,9 @@ pub(super) fn render(
 			text,
 			"{label}{}  {}",
 			output::pad(&output::bold(name), name, width),
-			describe::facts(subject, evaluation.at)
+			describe::facts(subject, evaluation.at, &zone)
 		);
-		let details = describe::changes(workspace, &upstreams, subject)
+		let details = describe::changes(workspace, &upstreams, subject, &zone)
 			.into_iter()
 			.chain(describe::deciding_rules(workspace, evaluation, subject));
 		for detail in details {
