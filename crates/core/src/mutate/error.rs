@@ -367,6 +367,20 @@ pub enum MutateError {
 	/// A schedule that evaluation would reject, which is also the refusal's
 	/// source.
 	InvalidSchedule(ScheduleError),
+	/// A grace period that leads past the last supported date, so that no
+	/// deadline could be computed from it.
+	GraceOutOfRange {
+		/// The grace period, in days.
+		days: u32,
+	},
+	/// A valid cadence or reread schedule whose next due date cannot be
+	/// computed.
+	NoDueDate {
+		/// The rule: `cadence` or `reread schedule`.
+		rule: &'static str,
+		/// Why it cannot, which is also the refusal's source.
+		error: ScheduleError,
+	},
 	/// A `url` for a local document.
 	UrlNotRemote {
 		/// The document.
@@ -938,6 +952,17 @@ impl MutateError {
 			Self::InvalidSchedule(error) => {
 				write!(formatter, "the schedule is invalid: {error}")
 			}
+			Self::GraceOutOfRange { days } => write!(
+				formatter,
+				"a grace period of {days} days leads past the end of the \
+				 supported calendar, in December 9999, so no deadline could be \
+				 computed. Shorten the grace period",
+			),
+			Self::NoDueDate { rule, error } => write!(
+				formatter,
+				"the {rule} has no due date that can be computed: {error}. Choose \
+				 a start date and a rule with a due date in the next 400 years",
+			),
 			Self::UrlNotRemote { document } => write!(
 				formatter,
 				"`{document}` is a local document; only remote documents carry \
@@ -1137,7 +1162,9 @@ impl Error for MutateError {
 			Self::CannotRenameSource { error, .. }
 			| Self::CannotInherit { error, .. } => Some(error),
 			Self::Backend(error) => error.source(),
-			Self::InvalidSchedule(error) => Some(error),
+			Self::InvalidSchedule(error) | Self::NoDueDate { error, .. } => {
+				Some(error)
+			}
 			_ => None,
 		}
 	}

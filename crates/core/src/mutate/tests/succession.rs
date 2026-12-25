@@ -1,8 +1,8 @@
 //! Successors copy declarations without copying review evidence.
 
 use super::{
-	BASE, PLAIN, REPOSITORY, REVIEW, SOURCE, Tree, local, lockfile, oid, path,
-	review,
+	BASE, PLAIN, REPOSITORY, REVIEW, SOURCE, Tree, at, local, lockfile, oid,
+	path, review,
 };
 use crate::adapters::frontmatter;
 use crate::model::{
@@ -10,8 +10,8 @@ use crate::model::{
 	PathSource, PatternSource, Schedule, Seal, SourceDecl,
 };
 use crate::mutate::{
-	Candidates, InitRequest, MutateError, SourceSpec, Target, TrackRequest, init,
-	track,
+	Candidates, InitRequest, MutateError, ScheduleRequest, SourceSpec, Target,
+	TrackRequest, init, track,
 };
 
 /// A series spanning directories, with classes available to declarations.
@@ -227,10 +227,14 @@ fn additions_and_schedule_overrides_match_extension() {
 		ClassName::new("internal-docs").unwrap(),
 	];
 	request.owners = vec!["legal".to_owned(), "platform".to_owned()];
-	request.schedule = Some(Schedule {
+	let added = Schedule {
 		grace: Some(14),
 		cadence: CadenceSetting::Remove,
 		reread: CadenceSetting::Inherit,
+	};
+	request.schedule = Some(ScheduleRequest {
+		schedule: added.clone(),
+		at: at(),
 	});
 	let planned =
 		track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
@@ -238,7 +242,7 @@ fn additions_and_schedule_overrides_match_extension() {
 	assert_eq!(declaration.sources.len(), 4);
 	assert_eq!(declaration.classes.len(), 2);
 	assert_eq!(declaration.owners, ["legal", "platform"]);
-	assert_eq!(declaration.schedule, request.schedule);
+	assert_eq!(declaration.schedule, Some(added));
 	assert_eq!(
 		planned
 			.summary
@@ -314,7 +318,10 @@ fn partial_schedule_overrides_preserve_other_fields() {
 		),
 	] {
 		let mut request = request("audits/new/deep/v10.md");
-		request.schedule = Some(added);
+		request.schedule = Some(ScheduleRequest {
+			schedule: added,
+			at: at(),
+		});
 		let planned =
 			track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
 		assert_eq!(

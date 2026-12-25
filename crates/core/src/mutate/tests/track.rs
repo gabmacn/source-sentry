@@ -1,17 +1,18 @@
 //! `track`.
 
 use super::{
-	BASE, PLAIN, REPOSITORY, SOURCE, Tree, local, lockfile, markdown, path,
+	BASE, PLAIN, REPOSITORY, SOURCE, Tree, at, local, lockfile, markdown, path,
 	remote,
 };
 use crate::claims::{DiagnosticKind, Mode};
+use crate::evaluate::schedule::{EffectiveSchedule, TimeZone};
 use crate::model::{
-	ClassName, Declaration, DocumentId, PathError, PathSource, PatternSource,
-	SourceDecl,
+	Cadence, CadenceSetting, ClassName, Declaration, DocumentId, PathError,
+	PathSource, PatternSource, Schedule, SourceDecl,
 };
 use crate::mutate::{
-	MutateError, Placement, SourceSpec, Target, TrackRequest, UntrackRequest,
-	track, untrack,
+	MutateError, Placement, ScheduleRequest, SourceSpec, Target, TrackRequest,
+	UntrackRequest, track, untrack,
 };
 use crate::ports::Precondition;
 
@@ -113,6 +114,134 @@ fn fixture(extra: &[(&str, &str)]) -> Tree {
 	];
 	files.extend_from_slice(extra);
 	Tree::new(&files)
+}
+
+/// Plans giving `schedule` to the guide of `tree`, with an owner, so that a
+/// tracked guide is extended.
+fn schedule(tree: &Tree, schedule: Schedule) -> Result<(), MutateError> {
+	let request = TrackRequest {
+		target: None,
+		owners: vec!["legal".to_owned()],
+		schedule: Some(ScheduleRequest { schedule, at: at() }),
+		..request(local("docs/guide.md"), nearest(), Vec::new())
+	};
+	track(&tree.snapshot, &tree.configs, &tree.inventory, &request).map(|_| ())
+}
+
+/// A schedule that sets nothing.
+fn unset() -> Schedule {
+	Schedule {
+		cadence: CadenceSetting::Inherit,
+		grace: None,
+		reread: CadenceSetting::Inherit,
+	}
+}
+
+/// A daily rule from `dtstart`.
+fn daily(dtstart: &str) -> CadenceSetting {
+	CadenceSetting::Set(Cadence {
+		dtstart: dtstart.parse().unwrap(),
+		rrule: "FREQ=DAILY".to_owned(),
+	})
+}
+
+/// `track` accepts the longest grace period whose deadline evaluation can
+/// compute, and refuses every longer one.
+#[test]
+fn a_grace_past_the_calendar_is_refused_where_evaluation_fails() {
+	let tree = fixture(&[]);
+	let zone = TimeZone::new("UTC").unwrap();
+	let computable = |grace| {
+		EffectiveSchedule {
+			grace,
+			cadence: None,
+		}
+		.deadline(at(), &zone)
+		.is_ok()
+	};
+	let (mut longest, mut refused) = (0, u32::MAX);
+	while refused - longest > 1 {
+		let middle = longest + (refused - longest) / 2;
+		if computable(middle) {
+			longest = middle;
+		} else {
+			refused = middle;
+		}
+	}
+
+	let grace = |days| Schedule {
+		grace: Some(days),
+		..unset()
+	};
+	schedule(&tree, grace(longest)).unwrap();
+	for days in [refused, 4_000_000_000] {
+		let error = schedule(&tree, grace(days)).unwrap_err();
+		assert!(
+			matches!(error, MutateError::GraceOutOfRange { days: found } if found == days),
+			"{error:?}"
+		);
+	}
+}
+
+/// A cadence or a reread schedule that starts beyond the search for a due
+/// date is refused, as `check` could compute no deadline from it.
+#[test]
+fn a_rule_without_a_due_date_in_reach_is_refused() {
+	let tree = fixture(&[]);
+	let cadence = |dtstart| Schedule {
+		cadence: daily(dtstart),
+		..unset()
+	};
+	let reread = |dtstart| Schedule {
+		reread: daily(dtstart),
+		..unset()
+	};
+
+	for (given, name) in [
+		(cadence("2500-01-01"), "cadence"),
+		(cadence("9999-12-31"), "cadence"),
+		(reread("2500-01-01"), "reread schedule"),
+		(reread("9999-12-31"), "reread schedule"),
+	] {
+		let error = schedule(&tree, given).unwrap_err();
+		assert!(
+			matches!(error, MutateError::NoDueDate { rule, .. } if rule == name),
+			"{error:?}"
+		);
+	}
+	schedule(&tree, cadence("2400-01-01")).unwrap();
+	schedule(&tree, reread("2400-01-01")).unwrap();
+}
+
+/// Only a value that the request gives is refused: a grace period declared
+/// before can be corrected, and does not block another setting.
+#[test]
+fn an_earlier_grace_past_the_calendar_does_not_block_the_change() {
+	let declared = lockfile(
+		&[(
+			"docs/guide.md",
+			r#"{"schedule": {"grace": 4000000000}, "sources": []}"#,
+		)],
+		&[],
+	);
+	let tree = fixture(&[("source-sentry.lock", &declared)]);
+
+	for given in [
+		Schedule {
+			grace: Some(7),
+			..unset()
+		},
+		Schedule {
+			cadence: daily("2026-12-01"),
+			..unset()
+		},
+		Schedule {
+			reread: daily("2026-12-01"),
+			..unset()
+		},
+	] {
+		schedule(&tree, given).unwrap();
+	}
 }
 
 #[test]

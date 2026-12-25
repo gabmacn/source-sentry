@@ -6,15 +6,19 @@ mod declaration;
 mod extend;
 mod lockfiles;
 mod register;
+mod schedule;
 
 pub(super) use lockfiles::{
 	carry_tombstones, lockfile_directory, prepare_lockfile,
 	readable_nearest_lockfile,
 };
 pub(super) use register::{confirm, on_file_allowed, rediscovered, register};
+use schedule::deadlines_computable;
 
 use std::collections::BTreeSet;
 use std::fmt;
+
+use jiff::Timestamp;
 
 use super::declare::SourceSpec;
 use super::edits::Edits;
@@ -23,6 +27,7 @@ use super::verify::verify;
 use super::{Inherited, MutateError, Planned, RenderContext};
 use crate::claims::{Inventory, Location};
 use crate::config::ConfigSet;
+use crate::evaluate::settings::EffectiveSettings;
 use crate::model::{
 	ClassName, Declaration, DocumentId, RecordedPaths, RepoPath, Schedule,
 };
@@ -123,10 +128,21 @@ pub struct TrackRequest {
 	/// Owner identifiers. Empty to inherit them.
 	pub owners: Vec<String>,
 	/// A schedule that overrides the inherited one.
-	pub schedule: Option<Schedule>,
+	pub schedule: Option<ScheduleRequest>,
 	/// A link to a remote document. Remote documents only, and never part of
 	/// the identity.
 	pub url: Option<String>,
+}
+
+/// The schedule settings to declare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRequest {
+	/// The grace, cadence and reread schedule. Each one that is absent keeps
+	/// the value declared or inherited before.
+	pub schedule: Schedule,
+	/// The instant from which these settings must lead to deadlines that can
+	/// be computed: when they are declared.
+	pub at: Timestamp,
 }
 
 /// What `track` registers.
@@ -226,6 +242,9 @@ pub struct CarriedTombstone {
 ///   nothing ([`MutateError::EmptyPattern`]);
 /// - an undeclared class, an empty owner, an invalid owner name or an
 ///   invalid schedule;
+/// - a grace period that leads past the calendar
+///   ([`MutateError::GraceOutOfRange`]), and a cadence or a reread schedule
+///   without a due date that can be computed ([`MutateError::NoDueDate`]);
 /// - an inherited source that cannot be re-expressed or registered;
 /// - a change that would introduce any other configuration or integrity
 ///   error, such as a dependency cycle.
@@ -244,6 +263,13 @@ pub fn track<S: Snapshot>(
 	let plan = edits.finish(&repo)?;
 	let after = verify(&repo, &plan)?;
 	let registered = confirm(configs, &after, pending)?;
+	if let Some(schedule) = &request.schedule {
+		for claim in after.claims_of(&request.document) {
+			let settings = EffectiveSettings::of_claim_in(configs, claim);
+			deadlines_computable(configs, &settings, &claim.declaration, schedule)?;
+		}
+	}
+
 	Ok(Planned {
 		plan,
 		summary: TrackSummary {

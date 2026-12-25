@@ -11,9 +11,9 @@ use source_sentry_core::model::{
 	SourceDecl, parse_date,
 };
 use source_sentry_core::mutate::{
-	CarriedTombstone, PatternMatches, Placement, Registered, Target,
-	TrackFromRequest, TrackFromSummary, TrackRequest, TrackSummary, track,
-	track_from,
+	CarriedTombstone, PatternMatches, Placement, Registered, ScheduleRequest,
+	Target, TrackFromRequest, TrackFromSummary, TrackRequest, TrackSummary,
+	track, track_from,
 };
 
 use source_sentry_core::ports::Snapshot;
@@ -231,7 +231,10 @@ fn register_request(
 		sources,
 		classes: args.classes.clone(),
 		owners: args.owners.clone(),
-		schedule: schedule(args)?,
+		schedule: schedule(args)?.map(|schedule| ScheduleRequest {
+			schedule,
+			at: super::now(),
+		}),
 		url: args.url.clone(),
 	})
 }

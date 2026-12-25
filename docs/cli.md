@@ -1174,7 +1174,8 @@ source-sentry migrate [--dry-run] [--yes]
   lockfile.
 - **`--cadence`** requires a valid date, written exactly `YYYY-MM-DD`, and a
   recurrence rule. A malformed date is invalid usage (exit 64); a parsed cadence that violates the schedule
-  rules is refused (exit 2). Invalid cadences already written in configs or
+  rules, or whose next due date is more than 400 years away or outside the
+  calendar, is refused (exit 2). Invalid cadences already written in configs or
   declarations remain configuration errors (exit 3).
 - **`--reread`** writes a [reread schedule](how-it-works.md#reread-schedules):
   the dates on which the whole document is due to be reread, whether or not
@@ -1187,7 +1188,9 @@ source-sentry migrate [--dry-run] [--yes]
   the built-in default context it is a notice until then, and a warning
   from its due day. A cadence batches the reviews of a document that
   describes a whole component; give it at least one day of grace, or a
-  change landing on a review day is due that same day. Both are policy:
+  change landing on a review day is due that same day. `track` refuses a
+  grace period that leads past the end of the calendar, in December 9999.
+  Both are policy:
   add them on purpose, never to silence a warning.
 - **`--from` and `--to`** move declarations with their reviews and, to
   another lockfile, every tombstone of each moved key. An on-file declaration

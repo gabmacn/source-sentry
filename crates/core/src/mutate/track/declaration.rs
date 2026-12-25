@@ -33,7 +33,8 @@ pub(super) fn declaration<S: Snapshot>(
 	if request.owners.iter().any(|owner| owner.trim().is_empty()) {
 		return Err(MutateError::EmptyOwner);
 	}
-	if let Some(schedule) = &request.schedule
+	let schedule = request.schedule.as_ref().map(|given| &given.schedule);
+	if let Some(schedule) = schedule
 		&& let Some((_, error)) = invalid_rules(schedule).into_iter().next()
 	{
 		return Err(error.into());
@@ -54,7 +55,7 @@ pub(super) fn declaration<S: Snapshot>(
 	Ok(Declaration {
 		classes: request.classes.clone(),
 		owners: request.owners.clone(),
-		schedule: request.schedule.clone(),
+		schedule: schedule.cloned(),
 		sources: sources(repo, &request.document, &request.sources)?,
 		url: request.url.clone(),
 		..Declaration::default()

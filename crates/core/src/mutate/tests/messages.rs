@@ -337,6 +337,11 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::InvalidSchedule(ScheduleError::UnknownTimeZone(
 			"Mars/Base".to_owned(),
 		)),
+		MutateError::GraceOutOfRange { days: u32::MAX },
+		MutateError::NoDueDate {
+			rule: "cadence",
+			error: ScheduleError::OutOfRange,
+		},
 		MutateError::UrlNotRemote {
 			document: local("a.md"),
 		},
@@ -482,7 +487,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 64);
+	assert_eq!(kinds.len(), 66);
 }
 
 /// Refusals about files at the repository root.
@@ -576,6 +581,9 @@ owner identifiers cannot be empty
 the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
   source: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
+  source: a date or instant falls outside the supported calendar
 `a.md` is a local document; only remote documents carry a `url`
 the url is blank; omit it if the document has none
 `/` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -680,6 +688,9 @@ owner identifiers cannot be empty
 the reviewer `a\nb` cannot be written: it spans lines
 the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
   source: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
+  source: a date or instant falls outside the supported calendar
 `docs/a.md` is a local document; only remote documents carry a `url`
 the url is blank; omit it if the document has none
 `docs` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory

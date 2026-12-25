@@ -352,6 +352,11 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::InvalidSchedule(ScheduleError::UnknownTimeZone(
 			"Mars/Base".to_owned(),
 		)),
+		MutateError::GraceOutOfRange { days: u32::MAX },
+		MutateError::NoDueDate {
+			rule: "cadence",
+			error: ScheduleError::OutOfRange,
+		},
 		MutateError::UrlNotRemote {
 			document: local("a.md"),
 		},
@@ -630,7 +635,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", std::mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 64);
+	assert_eq!(kinds.len(), 66);
 	assert!(fixtures("").iter().any(|error| error.source().is_some()));
 }
 
@@ -843,6 +848,8 @@ Run `diff` again, and have the changes reviewed
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+[2] a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+[2] the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
 [2] `a.md` is a local document; only remote documents carry a `url`
 [2] the url is blank; omit it if the document has none
 [2] `.` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -947,6 +954,8 @@ Run `diff` again, and have the changes reviewed
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+[2] a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+[2] the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
 [2] `docs/a.md` is a local document; only remote documents carry a `url`
 [2] the url is blank; omit it if the document has none
 [2] `docs` does not contain `src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -1051,6 +1060,8 @@ Run `diff` again, and have the changes reviewed
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+[2] a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+[2] the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
 [2] `a.md` is a local document; only remote documents carry a `url`
 [2] the url is blank; omit it if the document has none
 [2] `.` does not contain `../src/lib.rs`, and a lockfile lists only documents inside its directory
@@ -1155,6 +1166,8 @@ Run `diff` again, and have the changes reviewed
 [2] `.acme` cannot name an owner lockfile; use ASCII letters, digits, `-`, `_` and `.`, not starting with `.`
 [2] the reviewer `a\nb` cannot be written: it spans lines
 [2] the schedule is invalid: `Mars/Base` is not an IANA time zone name, such as `Europe/Madrid`; names are case-sensitive, and fixed offsets such as `+01:00` are not accepted
+[2] a grace period of 4294967295 days leads past the end of the supported calendar, in December 9999, so no deadline could be computed. Shorten the grace period
+[2] the cadence has no due date that can be computed: a date or instant falls outside the supported calendar. Choose a start date and a rule with a due date in the next 400 years
 [2] `../a.md` is a local document; only remote documents carry a `url`
 [2] the url is blank; omit it if the document has none
 [2] `..` does not contain `../../src/lib.rs`, and a lockfile lists only documents inside its directory

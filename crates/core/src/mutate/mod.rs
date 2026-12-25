@@ -101,8 +101,8 @@ pub use select::Selection;
 pub use settings::{ConfigurationChange, Setting, SettingsPreview};
 pub use succession::Inherited;
 pub use track::{
-	CarriedTombstone, PatternMatches, Registered, Target, TrackRequest,
-	TrackSummary, track,
+	CarriedTombstone, PatternMatches, Registered, ScheduleRequest, Target,
+	TrackRequest, TrackSummary, track,
 };
 pub use untrack::{UntrackRequest, UntrackSummary, untrack};
 
