@@ -615,6 +615,40 @@ fn track_from_moves_a_declaration_between_placements() {
 	assert_eq!(guide["facts"], json!(["fresh"]));
 }
 
+/// A lockfile that was deleted only from the working tree is still in the
+/// index, so creating it again marks nothing, and the command does not say
+/// that it does.
+#[test]
+fn a_recreated_tracked_lockfile_is_not_said_to_be_marked() {
+	let repo = TestRepo::init();
+	repo.reviewed_guide();
+	repo.write("docs/other.md", "# Other\n");
+	repo.commit_at("2026-10-03T10:00:00Z");
+	std::fs::remove_file(repo.path().join("docs/source-sentry.lock")).unwrap();
+	let args = [
+		"track",
+		"docs/other.md",
+		"--source",
+		"/src/a.rs",
+		"--lockfile",
+		"docs",
+	];
+
+	for flag in ["--dry-run", "--yes"] {
+		let run = repo.run(&[&args[..], &[flag]].concat());
+		run.expect_code(0);
+		assert!(
+			run.stdout.contains("create  docs/source-sentry.lock"),
+			"{run:?}"
+		);
+		assert!(!run.stdout.contains("intent-to-add"), "{run:?}");
+	}
+	assert_eq!(
+		repo.git(&["diff", "--name-status"]),
+		"M\tdocs/source-sentry.lock"
+	);
+}
+
 /// Moving a declaration out of the frontmatter, or removing its last source,
 /// keeps the comments that come after a column-0 comment below it, indented
 /// ones included: they belong to the next key.

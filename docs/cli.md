@@ -1359,11 +1359,13 @@ If the plan or confirmation question cannot be written, the command exits
 4 before changing any files.
 
 New files are marked intent-to-add in git's index, so the next `check` reads
-them; stage their contents with the rest of your change. A change that git
-could not record is refused before anything is written: a new file that git
-ignores, or a path outside a sparse checkout, behind a symbolic link or
-inside a submodule, and any new file while git commits with a temporary
-index (see [The repository](#the-repository)).
+them; stage their contents with the rest of your change. A tracked file that
+was deleted only from the working tree is still in the index, so creating it
+again marks nothing. A change that git could not record is refused before
+anything is written: a new file that git ignores, or a path outside a sparse
+checkout, behind a symbolic link or inside a submodule, and any new file
+while git commits with a temporary index (see
+[The repository](#the-repository)).
 
 A dry run includes any ignored new paths, sparse-checkout exclusions and
 temporary-index restrictions it finds at preview time. These notes leave

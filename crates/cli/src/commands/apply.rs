@@ -9,7 +9,7 @@ use std::fmt::{Display, Write as _};
 use std::io::{self, BufRead as _, IsTerminal as _};
 
 use source_sentry_core::mutate::{CompletionCheck, MutateError, Planned};
-use source_sentry_core::ports::{Precondition, Snapshot, WritePlan};
+use source_sentry_core::ports::{Precondition, RepoPath, Snapshot, WritePlan};
 use source_sentry_git::{
 	ApplyError, CheckedApplyError, Unwritable, WorkingTreeSnapshot,
 };
@@ -155,8 +155,12 @@ pub(super) fn confirm_and_apply_with(
 		}
 		return Ok(exit::SUCCESS);
 	}
+	let marked = workspace
+		.repository
+		.files_to_mark(plan)
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
 	text.push_str("\n\n");
-	text.push_str(&files(workspace, plan, confirm.dry_run));
+	text.push_str(&files(workspace, plan, &marked, confirm.dry_run));
 	if confirm.dry_run {
 		preview_notes(workspace, plan, &mut text);
 		text.push_str("\n\nDry run: nothing was written.");
@@ -189,7 +193,7 @@ pub(super) fn confirm_and_apply_with(
 		}
 	}
 	apply()?;
-	printer.print(&applied(workspace, plan));
+	printer.print(&applied(workspace, plan, &marked));
 	Ok(exit::SUCCESS)
 }
 
@@ -220,8 +224,15 @@ pub(super) fn recheck_completion(
 	Ok(())
 }
 
-/// The files a plan writes, creates and deletes.
-fn files(workspace: &Workspace, plan: &WritePlan, preview: bool) -> String {
+/// The files a plan writes, creates and deletes. `marked` holds the created
+/// files that will be marked intent-to-add; a tracked file that was deleted
+/// from the working tree is created again without a mark.
+fn files(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	marked: &[RepoPath],
+	preview: bool,
+) -> String {
 	let mut lines = Vec::new();
 	for write in &plan.writes {
 		let verb = match write.precondition {
@@ -237,13 +248,19 @@ fn files(workspace: &Workspace, plan: &WritePlan, preview: bool) -> String {
 		));
 	}
 	let mut text = format!("Files:\n{}", lines.join("\n"));
-	if plan
-		.writes
-		.iter()
-		.any(|write| write.precondition == Precondition::Absent)
-	{
+	if !marked.is_empty() {
+		let created = plan
+			.writes
+			.iter()
+			.filter(|write| write.precondition == Precondition::Absent)
+			.count();
+		let subject = if marked.len() == created {
+			"Created files"
+		} else {
+			"Created files that git does not track yet"
+		};
 		let verb = if preview { "would" } else { "will" };
-		let _ = write!(text, "\nCreated files {verb} be marked intent-to-add");
+		let _ = write!(text, "\n{subject} {verb} be marked intent-to-add");
 		text.push_str(
 			": git records their \
 			 paths, and you stage their contents as usual.",
@@ -283,20 +300,19 @@ fn preview_notes(workspace: &Workspace, plan: &WritePlan, text: &mut String) {
 	}
 }
 
-/// What was done. Created files are marked intent-to-add, so the next
-/// snapshot sees them, but their contents are not staged.
-fn applied(workspace: &Workspace, plan: &WritePlan) -> String {
+/// What was done. The files in `marked` are marked intent-to-add, so the
+/// next snapshot sees them, but their contents are not staged.
+fn applied(
+	workspace: &Workspace,
+	plan: &WritePlan,
+	marked: &[RepoPath],
+) -> String {
 	let count = plan.writes.len() + plan.deletes.len();
 	let mut text = format!(
 		"Applied: {} changed.",
 		crate::describe::count(count, "file", "files")
 	);
-	let created: Vec<_> = plan
-		.writes
-		.iter()
-		.filter(|write| write.precondition == Precondition::Absent)
-		.map(|write| &write.path)
-		.collect();
+	let created: Vec<_> = marked.iter().collect();
 	if !created.is_empty() {
 		let _ = write!(
 			text,

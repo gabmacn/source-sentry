@@ -373,6 +373,22 @@ fn rollback_failure(
 }
 
 impl GitRepository {
+	/// The files that applying `plan` marks intent-to-add: those it creates
+	/// and the index does not hold. A tracked file deleted from the working
+	/// tree keeps its index entry when the plan recreates it, so it is not
+	/// among them.
+	///
+	/// # Errors
+	///
+	/// Fails when the index cannot be read.
+	pub fn files_to_mark(
+		&self,
+		plan: &WritePlan,
+	) -> Result<Vec<RepoPath>, BackendError> {
+		let index = read_index(self.git(), self.algorithm())?;
+		Ok(new_files(&index, plan))
+	}
+
 	/// Checks the plan for sparse exclusions and for new files that the
 	/// active index or ignore rules would prevent marking intent-to-add.
 	/// The findings describe the current state. No files or index entries
@@ -575,12 +591,7 @@ impl GitRepository {
 		// An untracked file may already exist at a new path. Verification
 		// refuses it, but a path that git could not record is reported first:
 		// adding or moving that file would not let the plan apply.
-		let created: Vec<RepoPath> = plan
-			.writes
-			.iter()
-			.filter(|write| is_new(&index, write))
-			.map(|write| write.path.clone())
-			.collect();
+		let created = new_files(&index, plan);
 		self.check_markable(&created, Err)?;
 		self.verify(&index, &writes, &deletes)?;
 		#[cfg(test)]
@@ -712,6 +723,19 @@ fn is_new(
 	write: &PlannedWrite,
 ) -> bool {
 	write.precondition == Precondition::Absent && !index.contains_key(&write.path)
+}
+
+/// The files the plan creates that the index does not hold.
+fn new_files(
+	index: &BTreeMap<RepoPath, IndexRecord>,
+	plan: &WritePlan,
+) -> Vec<RepoPath> {
+	plan
+		.writes
+		.iter()
+		.filter(|write| is_new(index, write))
+		.map(|write| write.path.clone())
+		.collect()
 }
 
 /// Refuses an indexed path whose skip-worktree mark excludes it.

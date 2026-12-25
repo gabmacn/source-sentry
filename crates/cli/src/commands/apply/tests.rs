@@ -2,9 +2,47 @@
 
 use std::{cell::RefCell, fs, process::Command};
 
+use source_sentry_core::ports::{
+	PlannedWrite, Precondition, RepoPath, WritePlan,
+};
+
 use crate::workspace::Workspace;
 
-use super::{exit, write_confirmation};
+use super::{applied, exit, files, write_confirmation};
+
+/// A plan that creates both a new file and a tracked file deleted from the
+/// working tree speaks of the mark for the new file only.
+#[test]
+fn only_files_new_to_the_index_are_said_to_be_marked() {
+	let repo = Repo::new();
+	repo.write("tracked.lock", "old\n");
+	repo.git(&["add", "tracked.lock"]);
+	fs::remove_file(repo.path("tracked.lock")).unwrap();
+	let create = |path: &str| PlannedWrite {
+		path: RepoPath::new(path).unwrap(),
+		precondition: Precondition::Absent,
+		contents: b"{}\n".to_vec(),
+	};
+	let plan = WritePlan {
+		writes: vec![create("new.lock"), create("tracked.lock")],
+		deletes: Vec::new(),
+	};
+	let workspace = repo.workspace();
+
+	let marked = workspace.repository.files_to_mark(&plan).unwrap();
+
+	assert_eq!(marked, [RepoPath::new("new.lock").unwrap()]);
+	let planned = files(&workspace, &plan, &marked, false);
+	assert!(
+		planned.contains(
+			"Created files that git does not track yet will be marked intent-to-add"
+		),
+		"{planned}"
+	);
+	let done = applied(&workspace, &plan, &marked);
+	assert!(done.contains("new.lock"), "{done}");
+	assert!(!done.contains("tracked.lock"), "{done}");
+}
 
 #[test]
 fn a_confirmation_that_cannot_be_shown_fails() {
