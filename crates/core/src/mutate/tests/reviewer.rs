@@ -1,6 +1,6 @@
 //! The name recorded by default, from the names git's configuration gives.
 
-use crate::mutate::default_reviewer;
+use crate::mutate::{checked_reviewer, default_reviewer};
 
 /// `source-sentry.reviewer` comes before `user.name`, and `user.name` is
 /// the name when the reviewer is unset.
@@ -43,4 +43,20 @@ fn a_blank_name_counts_as_unset() {
 		default_reviewer(Some(" Ana "), None).as_deref(),
 		Some(" Ana ")
 	);
+}
+
+/// A blank name is refused with advice that holds whether or not a default
+/// name is configured, since omitting the name records that default. An
+/// omitted name is accepted.
+#[test]
+fn a_blank_name_is_refused_in_favour_of_the_default() {
+	for blank in ["", " ", "\t"] {
+		assert_eq!(
+			checked_reviewer(Some(blank)).unwrap_err().to_string(),
+			format!(
+				"the reviewer `{blank}` cannot be written: it is blank; omit it to use the default name, if one is configured"
+			)
+		);
+	}
+	assert_eq!(checked_reviewer(None).unwrap(), None);
 }

@@ -292,7 +292,7 @@ pub fn checked_reviewer(
 		return Ok(None);
 	};
 	let reason = if name.trim().is_empty() {
-		Some("it is blank; omit it to record an unknown reviewer")
+		Some("it is blank; omit it to use the default name, if one is configured")
 	} else if name.chars().any(char::is_control) {
 		Some("it contains a control character")
 	} else if name.contains('@') {

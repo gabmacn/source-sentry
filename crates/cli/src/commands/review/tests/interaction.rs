@@ -796,7 +796,7 @@ fn an_invalid_reviewer_is_refused_before_the_first_question() {
 	);
 	refused(
 		Some(" "),
-		"the reviewer ` ` cannot be written: it is blank; omit it to record an unknown reviewer",
+		"the reviewer ` ` cannot be written: it is blank; omit it to use the default name, if one is configured",
 	);
 
 	for key in ["user.name", "source-sentry.reviewer"] {
