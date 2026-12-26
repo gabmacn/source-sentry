@@ -1239,9 +1239,10 @@ source-sentry migrate [--dry-run] [--yes]
   sources cannot show that it has gone out of date, such as one without
   sources. `--no-reread` writes `reread: null`, which removes an inherited
   reread schedule, as `--no-cadence` writes `cadence: null`.
-- **`--class`** replaces the classes that the document inherits from the
-  configuration. The plan names each inherited class that is dropped; give it
-  with `--class` too to keep it.
+- **`--class` and `--owner`** replace the classes and the owners that the
+  document inherits from the configuration. The plan names each inherited
+  class or owner that is dropped; give it with the same option too to keep
+  it.
 - **`--grace` and `--cadence`** postpone when a stale document is due. Under
   the built-in default context it is a notice until then, and a warning
   from its due day. A cadence batches the reviews of a document that

@@ -102,7 +102,9 @@ pub use repo::{Placement, checked_reviewer, default_reviewer};
 pub use retire::{RetireRequest, RetireSummary, SealComparisonFailure, retire};
 pub use seal::{SealRequest, SealSummary, seal};
 pub use select::Selection;
-pub use settings::{ConfigurationChange, Setting, SettingsPreview};
+pub use settings::{
+	ConfigurationChange, DroppedSettings, Setting, SettingsPreview,
+};
 pub use succession::Inherited;
 pub use track::{
 	CarriedTombstone, PatternMatches, Registered, ScheduleRequest, Target,

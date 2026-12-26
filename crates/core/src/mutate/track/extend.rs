@@ -4,7 +4,7 @@ use super::super::MutateError;
 use super::super::declare::resolved_pattern;
 use super::super::edits::Edits;
 use super::super::repo::{Placed, Repo};
-use super::super::settings::dropped_classes;
+use super::super::settings::dropped;
 use super::declaration::declaration;
 use super::register::patterns_of;
 use super::{Pending, TrackRequest};
@@ -55,7 +55,7 @@ pub(super) fn extend<S: Snapshot>(
 		addition,
 	)?;
 	let declared_in = claim.location();
-	let dropped_classes = dropped_classes(
+	let dropped = dropped(
 		configs,
 		&placed,
 		&declared_in,
@@ -69,7 +69,7 @@ pub(super) fn extend<S: Snapshot>(
 		declared_in,
 		created: false,
 		extended: true,
-		dropped_classes,
+		dropped,
 		new_patterns,
 	})
 }

@@ -10,7 +10,7 @@ use super::super::repo::{
 	LockfileEntry, Placed, Placement, Repo, remote_lockfile_path,
 };
 use super::super::select::declared;
-use super::super::settings::dropped_classes;
+use super::super::settings::dropped;
 use super::declaration::declaration;
 use super::extend::{add, extend};
 use super::lockfiles::{
@@ -173,8 +173,8 @@ fn register_new<S: Snapshot>(
 		.as_ref()
 		.map(|inherited| inherited.declaration.clone())
 		.unwrap_or_default();
-	let dropped_classes =
-		dropped_classes(configs, &placed, &declared_in, &unchanged, &declaration);
+	let dropped =
+		dropped(configs, &placed, &declared_in, &unchanged, &declaration);
 
 	edits.place(repo, &placed, Some(declaration))?;
 	Ok(Pending {
@@ -183,7 +183,7 @@ fn register_new<S: Snapshot>(
 		declared_in,
 		created,
 		extended: false,
-		dropped_classes,
+		dropped,
 		new_patterns,
 	})
 }
@@ -277,7 +277,7 @@ pub(in crate::mutate) fn confirm(
 		creates_root,
 		extended: pending.extended,
 		declaration: claim.declaration.clone(),
-		dropped_classes: pending.dropped_classes,
+		dropped: pending.dropped,
 		paths,
 		matches,
 	})

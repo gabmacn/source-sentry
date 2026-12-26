@@ -12,9 +12,9 @@ use source_sentry_core::model::{
 	SourceDecl, parse_date,
 };
 use source_sentry_core::mutate::{
-	CarriedTombstone, PatternMatches, Placement, Registered, ScheduleRequest,
-	Target, TrackFromRequest, TrackFromSummary, TrackRequest, TrackSummary,
-	track, track_from,
+	CarriedTombstone, DroppedSettings, PatternMatches, Placement, Registered,
+	ScheduleRequest, Target, TrackFromRequest, TrackFromSummary, TrackRequest,
+	TrackSummary, track, track_from,
 };
 
 use source_sentry_core::ports::Snapshot;
@@ -387,18 +387,43 @@ pub(super) fn registration(
 		text.push_str("  Result after command options:\n");
 	}
 	declaration_fields(text, &registered.declaration, &registered.matches);
-	if !registered.dropped_classes.is_empty() {
-		let dropped: Vec<&str> = registered
-			.dropped_classes
-			.iter()
-			.map(ClassName::as_str)
-			.collect();
-		let pronoun = if dropped.len() == 1 { "it" } else { "them" };
+	dropped_settings(text, &registered.dropped);
+}
+
+/// The inherited classes and owners that a declaration replaces, each on a
+/// line that names the option that keeps them.
+fn dropped_settings(text: &mut String, dropped: &DroppedSettings) {
+	let mut line = |singular, plural, names: String, count, option| {
+		let (kind, pronoun) = if count == 1 {
+			(singular, "it")
+		} else {
+			(plural, "them")
+		};
 		let _ = writeln!(
 			text,
-			"  drops    {}, inherited from the configuration; repeat {pronoun} \
-			 with `--class` to keep {pronoun}",
-			dropped.join(", "),
+			"  drops    {kind} {names}, inherited from the configuration; repeat \
+			 {pronoun} with `{option}` to keep {pronoun}",
+		);
+	};
+
+	if !dropped.classes.is_empty() {
+		let classes: Vec<&str> =
+			dropped.classes.iter().map(ClassName::as_str).collect();
+		line(
+			"class",
+			"classes",
+			classes.join(", "),
+			classes.len(),
+			"--class",
+		);
+	}
+	if !dropped.owners.is_empty() {
+		line(
+			"owner",
+			"owners",
+			describe::names(&dropped.owners),
+			dropped.owners.len(),
+			"--owner",
 		);
 	}
 }

@@ -85,7 +85,7 @@ fn a_lockfile_declaration_records_document_settings() {
 /// keeps them.
 #[test]
 fn a_plan_names_the_inherited_classes_it_drops() {
-	const DROPS: &str = "drops    alpha, inherited from the configuration; \
+	const DROPS: &str = "drops    class alpha, inherited from the configuration; \
 	                     repeat it with `--class` to keep it";
 	let repo = TestRepo::init();
 	repo.write(
@@ -124,6 +124,75 @@ fn a_plan_names_the_inherited_classes_it_drops() {
 	]);
 	assert!(!kept.contains("drops"), "{kept}");
 	assert!(kept.contains("classes  beta, alpha"), "{kept}");
+}
+
+/// The plans of `track` and `init` name the inherited owners that `--owner`
+/// drops, beside the classes that `--class` drops, and following the advice
+/// keeps them.
+#[test]
+fn a_plan_names_the_inherited_owners_it_drops() {
+	const DROPS: &str = "drops    owners Legal team, platform, inherited from \
+	                     the configuration; repeat them with `--owner` to keep \
+	                     them";
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ndefine:\n  classes:\n    alpha: {}\n    beta: {}\n",
+	);
+	repo.write(
+		"docs/source-sentry.yaml",
+		"root: true\nclasses: [alpha]\nowners: [Legal team, platform]\n",
+	);
+	repo.write("docs/plain/source-sentry.yaml", "owners: [security]\n");
+	repo.write("docs/plain/other.md", "# Other\n");
+	let plan = |args: &[&str]| {
+		let run = repo.run(args);
+		run.expect_code(0);
+		run.stdout
+	};
+
+	let init = plan(&["init", "--all", "--owner", "security", "--dry-run"]);
+	assert_eq!(init.matches("drops").count(), 1, "{init}");
+	assert!(init.contains(DROPS), "{init}");
+
+	let new = ["track", "docs/guide.md", "--owner", "security", "--dry-run"];
+	assert!(plan(&new).contains(DROPS), "{}", plan(&new));
+
+	plan(&["track", "docs/guide.md", "--yes"]);
+	let both = plan(&[
+		"track",
+		"docs/guide.md",
+		"--owner",
+		"security",
+		"--class",
+		"beta",
+		"--dry-run",
+	]);
+	assert!(both.contains("Extend the declaration"), "{both}");
+	assert!(
+		both.contains(&format!(
+			"  drops    class alpha, inherited from the configuration; repeat it \
+			 with `--class` to keep it\n  {DROPS}\n"
+		)),
+		"{both}"
+	);
+
+	let kept = plan(&[
+		"track",
+		"docs/guide.md",
+		"--owner",
+		"security",
+		"--owner",
+		"Legal team",
+		"--owner",
+		"platform",
+		"--yes",
+	]);
+	assert!(!kept.contains("drops"), "{kept}");
+	assert!(
+		kept.contains("owners   security, Legal team, platform"),
+		"{kept}"
+	);
 }
 
 /// A terminal slash is invalid whether typed or stored, while empty

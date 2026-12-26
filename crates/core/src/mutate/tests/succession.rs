@@ -10,8 +10,8 @@ use crate::model::{
 	PathSource, PatternSource, Schedule, Seal, SourceDecl,
 };
 use crate::mutate::{
-	Candidates, InitRequest, MutateError, ScheduleRequest, SourceSpec, Target,
-	TrackRequest, init, track,
+	Candidates, DroppedSettings, InitRequest, MutateError, ScheduleRequest,
+	SourceSpec, Target, TrackRequest, init, track,
 };
 
 /// A series spanning directories, with classes available to declarations.
@@ -216,17 +216,33 @@ fn copies_settings_and_sources_without_evidence() {
 	}
 }
 
-/// A class given to a new entry adds to the classes that its predecessor
-/// declares, but replaces those that only the configuration assigns.
+/// A class or an owner given to a new entry adds to those that its
+/// predecessor declares, but replaces those that only the configuration
+/// assigns.
 #[test]
-fn only_configured_classes_are_replaced_by_a_given_class() {
+fn only_configured_classes_and_owners_are_replaced_by_given_ones() {
+	let classes = vec![ClassName::new("privacy").unwrap()];
+	let owners = vec!["legal".to_owned()];
 	for (declared, dropped) in [
-		(r#"{"classes": ["privacy"]}"#, None),
-		("{}", Some("privacy")),
+		(
+			r#"{"classes": ["privacy"], "owners": ["legal"]}"#,
+			DroppedSettings::default(),
+		),
+		(
+			r#"{"classes": ["privacy"]}"#,
+			DroppedSettings {
+				owners: owners.clone(),
+				..DroppedSettings::default()
+			},
+		),
+		("{}", DroppedSettings { classes, owners }),
 	] {
 		let tree = Tree::new(&[
 			(REPOSITORY, &config("living")),
-			("audits/source-sentry.yaml", "classes: [privacy]\n"),
+			(
+				"audits/source-sentry.yaml",
+				"classes: [privacy]\nowners: [legal]\n",
+			),
 			("audits/v1.md", "# One\n"),
 			("audits/v2.md", "# Two\n"),
 			(
@@ -236,20 +252,14 @@ fn only_configured_classes_are_replaced_by_a_given_class() {
 		]);
 		let mut request = request("audits/v2.md");
 		request.classes = vec![ClassName::new("internal-docs").unwrap()];
+		request.owners = vec!["platform".to_owned()];
 
 		let planned =
 			track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
 
 		let registered = &planned.summary.registered;
 		assert!(registered.inherited.is_some());
-		assert_eq!(
-			registered
-				.dropped_classes
-				.iter()
-				.map(ClassName::as_str)
-				.collect::<Vec<_>>(),
-			Vec::from_iter(dropped)
-		);
+		assert_eq!(registered.dropped, dropped);
 	}
 }
 

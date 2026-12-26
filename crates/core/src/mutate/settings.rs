@@ -39,6 +39,16 @@ pub enum Setting {
 	Reread,
 }
 
+/// What a document inherits from the configuration without a plan, and loses
+/// because the values that the plan declares replace it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DroppedSettings {
+	/// The classes, in their configured order.
+	pub classes: Vec<ClassName>,
+	/// The owners, in their configured order.
+	pub owners: Vec<String>,
+}
+
 /// Resolves a declaration's settings under its project and placement.
 pub(super) fn effective(
 	configs: &ConfigSet,
@@ -69,27 +79,35 @@ pub(super) fn effective(
 	)
 }
 
-/// The classes that apply to a document under the declaration `before` and no
-/// longer under `after`, in their configured order: the inherited classes
-/// that declared ones replace.
-pub(super) fn dropped_classes(
+/// The classes and owners that apply to a document under the declaration
+/// `before` and no longer under `after`: the inherited ones that declared ones
+/// replace.
+pub(super) fn dropped(
 	configs: &ConfigSet,
 	placed: &Placed,
 	location: &Location,
 	before: &Declaration,
 	after: &Declaration,
-) -> Vec<ClassName> {
-	let classes = |declaration| {
-		effective(configs, placed, declaration, location)
-			.classes
-			.value
-	};
-	let kept = classes(after);
+) -> DroppedSettings {
+	let before = effective(configs, placed, before, location);
+	let after = effective(configs, placed, after, location);
 
-	classes(before)
-		.into_iter()
-		.filter(|class| !kept.contains(class))
-		.collect()
+	DroppedSettings {
+		classes: missing(before.classes.value, &after.classes.value),
+		owners: missing(before.owners.value, &after.owners.value),
+	}
+}
+
+/// The values of `before` that `after` lacks, in order and once each, since a
+/// configuration may repeat a value.
+fn missing<T: PartialEq>(before: Vec<T>, after: &[T]) -> Vec<T> {
+	let mut missing = Vec::new();
+	for value in before {
+		if !after.contains(&value) && !missing.contains(&value) {
+			missing.push(value);
+		}
+	}
+	missing
 }
 
 /// Lists each value that changes, while retaining all origins for review.

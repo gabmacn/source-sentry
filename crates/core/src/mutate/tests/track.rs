@@ -1095,7 +1095,8 @@ fn replaced_inherited_classes_are_named() {
 		planned
 			.summary
 			.registered
-			.dropped_classes
+			.dropped
+			.classes
 			.iter()
 			.map(ToString::to_string)
 			.collect()
@@ -1110,6 +1111,72 @@ fn replaced_inherited_classes_are_named() {
 		dropped(Some(r#"{"classes": ["internal-docs"]}"#), &["privacy"]),
 		[""; 0]
 	);
+}
+
+/// Declared owners replace those of the configuration, and the summary names
+/// the ones that the document loses, by the rules for classes: for a local
+/// document those of its directory, and for a remote one those of its owner's
+/// paired config, or of the repository without one.
+#[test]
+fn replaced_inherited_owners_are_named() {
+	let legal = Target::Remote {
+		project: crate::model::RepoPath::ROOT,
+		owner: "legal".to_owned(),
+	};
+	let documents = [
+		(
+			local("docs/guide.md"),
+			nearest(),
+			"docs/source-sentry.lock",
+			"guide.md",
+			("docs/source-sentry.yaml", "root: true\n"),
+		),
+		(
+			remote("abstract:video"),
+			legal,
+			".source-sentry/remotes/legal.lock",
+			"abstract:video",
+			(".source-sentry/remotes/legal.yaml", ""),
+		),
+	];
+
+	for (document, target, lock, key, (config, start)) in documents {
+		let repository = format!("{BASE}owners: [everyone]\n");
+		let own = format!("{start}owners: [Legal, platform, Legal]\n");
+		let dropped = |declared: Option<&str>,
+		               own: Option<&str>,
+		               given: &[&str]| {
+			let lockfile = declared.map(|declared| lockfile(&[(key, declared)], &[]));
+			let mut files = vec![(REPOSITORY, repository.as_str())];
+			files.extend([("src/a.rs", SOURCE), ("docs/guide.md", PLAIN)]);
+			files.extend(own.map(|own| (config, own)));
+			files.extend(lockfile.as_deref().map(|text| (lock, text)));
+			let tree = Tree::new(&files);
+			let request = TrackRequest {
+				classes: vec![ClassName::new("privacy").unwrap()],
+				owners: given.iter().map(ToString::to_string).collect(),
+				..request(document.clone(), target.clone(), Vec::new())
+			};
+
+			let planned =
+				track(&tree.snapshot, &tree.configs, &tree.inventory, &request)
+					.unwrap();
+			planned.summary.registered.dropped.owners
+		};
+
+		let own = Some(own.as_str());
+		for declared in [None, Some("{}")] {
+			assert_eq!(dropped(declared, own, &["platform"]), ["Legal"]);
+			assert_eq!(dropped(declared, own, &["new"]), ["Legal", "platform"]);
+			assert_eq!(dropped(declared, own, &["platform", "Legal"]), [""; 0]);
+			assert_eq!(dropped(declared, own, &[]), [""; 0]);
+			assert_eq!(dropped(declared, None, &["platform"]), ["everyone"]);
+		}
+		assert_eq!(
+			dropped(Some(r#"{"owners": ["platform"]}"#), own, &["new"]),
+			[""; 0]
+		);
+	}
 }
 
 /// The refusal of a source that a declaration does not have reads as one
