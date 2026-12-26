@@ -80,6 +80,52 @@ fn a_lockfile_declaration_records_document_settings() {
 	assert_eq!(grace["origin"]["kind"], "declaration");
 }
 
+/// The plans of `track` and `init` name the inherited classes that `--class`
+/// drops, only for the documents that lose one, and following the advice
+/// keeps them.
+#[test]
+fn a_plan_names_the_inherited_classes_it_drops() {
+	const DROPS: &str = "drops    alpha, inherited from the configuration; \
+	                     repeat it with `--class` to keep it";
+	let repo = TestRepo::init();
+	repo.write(
+		".source-sentry/source-sentry.yaml",
+		"version: 1\ndefine:\n  classes:\n    alpha: {}\n    beta: {}\n",
+	);
+	repo.write("docs/source-sentry.yaml", "root: true\nclasses: [alpha]\n");
+	repo.write("docs/plain/source-sentry.yaml", "classes: [beta]\n");
+	repo.write("docs/plain/other.md", "# Other\n");
+	let plan = |args: &[&str]| {
+		let run = repo.run(args);
+		run.expect_code(0);
+		run.stdout
+	};
+
+	let init = plan(&["init", "--all", "--class", "beta", "--dry-run"]);
+	assert_eq!(init.matches("drops").count(), 1, "{init}");
+	assert!(init.contains(DROPS), "{init}");
+
+	let new = ["track", "docs/guide.md", "--class", "beta", "--dry-run"];
+	assert!(plan(&new).contains(DROPS), "{}", plan(&new));
+
+	plan(&["track", "docs/guide.md", "--yes"]);
+	let tracked = plan(&new);
+	assert!(tracked.contains("Extend the declaration"), "{tracked}");
+	assert!(tracked.contains(DROPS), "{tracked}");
+
+	let kept = plan(&[
+		"track",
+		"docs/guide.md",
+		"--class",
+		"beta",
+		"--class",
+		"alpha",
+		"--yes",
+	]);
+	assert!(!kept.contains("drops"), "{kept}");
+	assert!(kept.contains("classes  beta, alpha"), "{kept}");
+}
+
 /// A terminal slash is invalid whether typed or stored, while empty
 /// interior components still resolve.
 #[test]

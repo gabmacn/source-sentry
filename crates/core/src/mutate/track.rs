@@ -176,6 +176,9 @@ pub struct Registered {
 	/// The declaration. A new one carries no attestation and no review; an
 	/// extended one keeps those it had, and its new sources are unattested.
 	pub declaration: Declaration,
+	/// The classes that the document inherits from the configuration without
+	/// this plan, and that its declared classes replace.
+	pub dropped_classes: Vec<ClassName>,
 	/// Canonical repository paths of the declared path sources, in order.
 	pub paths: Vec<RepoPath>,
 	/// What each declared pattern matches now.
@@ -293,6 +296,8 @@ pub(super) struct Pending {
 	declared_in: Location,
 	created: bool,
 	extended: bool,
+	/// The inherited classes that the declaration replaces.
+	dropped_classes: Vec<ClassName>,
 	/// The patterns this plan declares, as written, which must match a file.
 	/// Patterns declared before may have lost their matches since; that is
 	/// for `check` to report, not a reason to refuse the plan.

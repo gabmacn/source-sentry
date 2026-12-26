@@ -8,7 +8,7 @@ use super::repo::{LockfileEntry, Placed};
 use crate::claims::Location;
 use crate::config::ConfigSet;
 use crate::evaluate::settings::{DeclarationSite, EffectiveSettings};
-use crate::model::{Declaration, RepoPath};
+use crate::model::{ClassName, Declaration, RepoPath};
 
 /// A document's effective settings before and after a move.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,29 @@ pub(super) fn effective(
 			},
 		)),
 	)
+}
+
+/// The classes that apply to a document under the declaration `before` and no
+/// longer under `after`, in their configured order: the inherited classes
+/// that declared ones replace.
+pub(super) fn dropped_classes(
+	configs: &ConfigSet,
+	placed: &Placed,
+	location: &Location,
+	before: &Declaration,
+	after: &Declaration,
+) -> Vec<ClassName> {
+	let classes = |declaration| {
+		effective(configs, placed, declaration, location)
+			.classes
+			.value
+	};
+	let kept = classes(after);
+
+	classes(before)
+		.into_iter()
+		.filter(|class| !kept.contains(class))
+		.collect()
 }
 
 /// Lists each value that changes, while retaining all origins for review.

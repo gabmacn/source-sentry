@@ -4,6 +4,7 @@ use super::super::MutateError;
 use super::super::declare::resolved_pattern;
 use super::super::edits::Edits;
 use super::super::repo::{Placed, Repo};
+use super::super::settings::dropped_classes;
 use super::declaration::declaration;
 use super::register::patterns_of;
 use super::{Pending, TrackRequest};
@@ -54,6 +55,13 @@ pub(super) fn extend<S: Snapshot>(
 		addition,
 	)?;
 	let declared_in = claim.location();
+	let dropped_classes = dropped_classes(
+		configs,
+		&placed,
+		&declared_in,
+		&claim.declaration,
+		&declaration,
+	);
 	edits.place(repo, &placed, Some(declaration))?;
 	Ok(Pending {
 		inherited: None,
@@ -61,6 +69,7 @@ pub(super) fn extend<S: Snapshot>(
 		declared_in,
 		created: false,
 		extended: true,
+		dropped_classes,
 		new_patterns,
 	})
 }

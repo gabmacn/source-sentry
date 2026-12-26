@@ -1063,6 +1063,55 @@ fn a_registration_that_closes_a_cycle_is_refused() {
 	);
 }
 
+/// Declared classes replace those of the configuration, and the summary names
+/// the ones that the document loses: for a new declaration, and for one that
+/// inherited its classes until now. A class that is given again, or that the
+/// declaration already replaced, is not lost.
+#[test]
+fn replaced_inherited_classes_are_named() {
+	let dropped = |declared: Option<&str>, given: &[&str]| -> Vec<String> {
+		let lock =
+			declared.map(|declared| lockfile(&[("guide.md", declared)], &[]));
+		let mut files = vec![(
+			"docs/source-sentry.yaml",
+			"root: true\nclasses: [privacy, internal-docs]\n",
+		)];
+		if let Some(lock) = &lock {
+			files.push(("docs/source-sentry.lock", lock));
+		}
+		let tree = fixture(&files);
+		let request = TrackRequest {
+			target: None,
+			owners: vec!["platform".to_owned()],
+			classes: given
+				.iter()
+				.map(|class| ClassName::new(class).unwrap())
+				.collect(),
+			..request(local("docs/guide.md"), nearest(), Vec::new())
+		};
+
+		let planned =
+			track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
+		planned
+			.summary
+			.registered
+			.dropped_classes
+			.iter()
+			.map(ToString::to_string)
+			.collect()
+	};
+
+	for declared in [None, Some("{}")] {
+		assert_eq!(dropped(declared, &["internal-docs"]), ["privacy"]);
+		assert_eq!(dropped(declared, &["internal-docs", "privacy"]), [""; 0]);
+		assert_eq!(dropped(declared, &[]), [""; 0]);
+	}
+	assert_eq!(
+		dropped(Some(r#"{"classes": ["internal-docs"]}"#), &["privacy"]),
+		[""; 0]
+	);
+}
+
 /// The refusal of a source that a declaration does not have reads as one
 /// sentence, with no stray whitespace.
 #[test]

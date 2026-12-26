@@ -216,6 +216,43 @@ fn copies_settings_and_sources_without_evidence() {
 	}
 }
 
+/// A class given to a new entry adds to the classes that its predecessor
+/// declares, but replaces those that only the configuration assigns.
+#[test]
+fn only_configured_classes_are_replaced_by_a_given_class() {
+	for (declared, dropped) in [
+		(r#"{"classes": ["privacy"]}"#, None),
+		("{}", Some("privacy")),
+	] {
+		let tree = Tree::new(&[
+			(REPOSITORY, &config("living")),
+			("audits/source-sentry.yaml", "classes: [privacy]\n"),
+			("audits/v1.md", "# One\n"),
+			("audits/v2.md", "# Two\n"),
+			(
+				"audits/source-sentry.lock",
+				&lockfile(&[("v1.md", declared)], &[]),
+			),
+		]);
+		let mut request = request("audits/v2.md");
+		request.classes = vec![ClassName::new("internal-docs").unwrap()];
+
+		let planned =
+			track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
+
+		let registered = &planned.summary.registered;
+		assert!(registered.inherited.is_some());
+		assert_eq!(
+			registered
+				.dropped_classes
+				.iter()
+				.map(ClassName::as_str)
+				.collect::<Vec<_>>(),
+			Vec::from_iter(dropped)
+		);
+	}
+}
+
 /// Command options extend the inherited declaration with ordinary merge rules.
 #[test]
 fn additions_and_schedule_overrides_match_extension() {

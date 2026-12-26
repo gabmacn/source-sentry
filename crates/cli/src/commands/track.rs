@@ -387,6 +387,20 @@ pub(super) fn registration(
 		text.push_str("  Result after command options:\n");
 	}
 	declaration_fields(text, &registered.declaration, &registered.matches);
+	if !registered.dropped_classes.is_empty() {
+		let dropped: Vec<&str> = registered
+			.dropped_classes
+			.iter()
+			.map(ClassName::as_str)
+			.collect();
+		let pronoun = if dropped.len() == 1 { "it" } else { "them" };
+		let _ = writeln!(
+			text,
+			"  drops    {}, inherited from the configuration; repeat {pronoun} \
+			 with `--class` to keep {pronoun}",
+			dropped.join(", "),
+		);
+	}
 }
 
 /// Declared sources and explicit settings, shared by inherited and final values.
