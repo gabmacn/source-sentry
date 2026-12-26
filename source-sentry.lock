@@ -7,19 +7,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:e0241594c7ab6d83a87ad05b1536a7764c27abe1",
+          "oid": "sha1:80c06e9b4f8a1b1cc0b1648edbcc3b703d755ed6",
           "path": "Cargo.toml",
           "reviewed": {
-            "at": "2026-11-22T07:35:28Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-26T03:34:58Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:1ca1ef9b4db2b93db26fe048ed6aacbb106c6b6e",
+          "oid": "sha1:41cddecdab6d6e177200806a0de7fb2c13c03d25",
           "path": "README.md",
           "reviewed": {
-            "at": "2026-12-02T20:33:01Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:34:58Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
@@ -31,11 +31,11 @@
           }
         },
         {
-          "oid": "sha1:ed97f7c21b089cec31b01faa6c21e97158976ed4",
+          "oid": "sha1:55bc5094fc49dd0e2da6c6701327008d205d4b29",
           "path": "crates/core/src/testing.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:28Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-26T03:34:58Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
@@ -63,21 +63,21 @@
           }
         },
         {
-          "oid": "sha1:e0241594c7ab6d83a87ad05b1536a7764c27abe1",
+          "oid": "sha1:80c06e9b4f8a1b1cc0b1648edbcc3b703d755ed6",
           "path": "Cargo.toml",
           "reviewed": {
-            "at": "2026-11-22T07:35:27Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-26T03:35:25Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
           "members": [
             {
-              "oid": "sha1:54f3287adb4ca0680bcc0a234320003d38aa1a49",
+              "oid": "sha1:b0d87b916801237857eac79cab65402f683fb1bd",
               "path": "crates/cli/Cargo.toml",
               "reviewed": {
-                "at": "2026-11-22T07:35:27Z",
-                "by": "Opus (Claude)"
+                "at": "2026-12-26T03:35:25Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
@@ -89,34 +89,34 @@
               }
             },
             {
-              "oid": "sha1:ac43132124de8b16b5b3d279b79d226732e2c03a",
+              "oid": "sha1:96d208cf82e37d391cf64fa6d85b16fe806bd474",
               "path": "crates/git/Cargo.toml",
               "reviewed": {
-                "at": "2026-11-22T07:35:27Z",
-                "by": "Opus (Claude)"
+                "at": "2026-12-26T03:35:25Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             }
           ],
           "pattern": "crates/*/Cargo.toml",
           "reviewed": {
-            "at": "2026-11-22T07:35:27Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-26T03:35:25Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
+          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
           "path": "crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-02T20:29:27Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:35:25Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:e8fe0b7c77875edc9977f7340592a9bd11219a71",
+          "oid": "sha1:e3f9e1e530a7f59f12a431abadd4930a9d7191be",
           "path": "crates/git/src/lib.rs",
           "reviewed": {
-            "at": "2026-12-02T20:29:27Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:35:25Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
@@ -136,19 +136,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:54f3287adb4ca0680bcc0a234320003d38aa1a49",
+          "oid": "sha1:b0d87b916801237857eac79cab65402f683fb1bd",
           "path": "../crates/cli/Cargo.toml",
           "reviewed": {
-            "at": "2026-11-22T07:35:30Z",
-            "by": "Opus (Claude)"
+            "at": "2026-12-26T03:38:35Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
+          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-02T20:31:28Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:38:35Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
@@ -192,77 +192,85 @@
       },
       "sources": [
         {
-          "oid": "sha1:21639f2636f0629f893f8cf143ca8c2ee69c321a",
+          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
           "members": [
             {
-              "oid": "sha1:9d4a4998ac8cfac36102978d0ce251b1a38d37b4",
+              "oid": "sha1:72b8cacc760e18103c3dba63da3571a39dad497f",
               "path": "../../crates/cli/src/commands/apply.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:ed0e9966b0c3389db7d6fe85fb71b388595491c2",
+              "oid": "sha1:e2db258f884811c5bc8d9fa0f144c38cfd77d10b",
               "path": "../../crates/cli/src/commands/attest.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:7d13f418a7e36bd90a46392a2ebe21758eaf01b7",
+              "oid": "sha1:1b6a3afe60d60b376f51a4bb10866d166ef32248",
+              "path": "../../crates/cli/src/commands/changes.rs",
+              "reviewed": {
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
+              }
+            },
+            {
+              "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
               "path": "../../crates/cli/src/commands/check.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:2fbba235cbb572d2ffe7280ba95c7c25d6466064",
+              "oid": "sha1:c012d51a17a93e71d9cfd33250c5af326e3068a4",
               "path": "../../crates/cli/src/commands/completions.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:20ce09015ed3f44a20425a1d9ea90252f83cb4ed",
+              "oid": "sha1:5893dd4b5c329e411ccb355ba03dfacb88ffa972",
               "path": "../../crates/cli/src/commands/diff.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:42086d581eb6585b4ce132d57cc79ac294d31c46",
+              "oid": "sha1:271318296ae8469fd326f5d46ebc34b2fb24f8f1",
               "path": "../../crates/cli/src/commands/explain.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:3951544bf25445ef71c2c300d7cbad3255f0b15f",
+              "oid": "sha1:ff8cb6844179c2d551a4781bd388a6708c4f0f22",
               "path": "../../crates/cli/src/commands/impact.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:b7a445052a682254e124a3d3559db4684b6dae51",
+              "oid": "sha1:84eaed226a940e5cfcf862e6c4aac2819faafd9f",
               "path": "../../crates/cli/src/commands/init.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
@@ -274,108 +282,108 @@
               }
             },
             {
-              "oid": "sha1:08d7b30b9736a7e9588d9184239aaaec2af39239",
+              "oid": "sha1:94d8a0b1f0ea251eaec23606879f7ca9059ca567",
               "path": "../../crates/cli/src/commands/moved.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:43a08976574c9c7ef285fe0138f25fc135b6852b",
+              "oid": "sha1:b1ae766e909baab4824f6ec254fe786a4dd36a53",
               "path": "../../crates/cli/src/commands/records.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:fbef7d0fd76cb9d9f165dffb7c8922a78aff0cda",
+              "oid": "sha1:e1d46c05c86e6f4addf0c675f3e350ea35e4f3bb",
               "path": "../../crates/cli/src/commands/rename.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:846d35074e8988f5de6ba481475e72e458d3b86e",
+              "oid": "sha1:e321292f5f5628208bd3e5cbb278a46b26534fff",
               "path": "../../crates/cli/src/commands/track.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:611029511d8a9c41d162c4d090a11e4a6dbb7cbb",
+              "oid": "sha1:735365a30415e95ce92f2e6e8ad4cce5cb2c247a",
               "path": "../../crates/cli/src/commands/untrack.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             }
           ],
           "pattern": "../../crates/cli/src/commands/*.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:b6b47f754ba10091b5574a8b7a522770845be995",
+          "oid": "sha1:5b27c5560bf5e0ab0e30122af5a112d897b6e35d",
           "path": "../../crates/cli/src/exit.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
-          "oid": "sha1:dbf03221f169e85c9229b68aaea7139618329aa2",
+          "oid": "sha1:2649d3dd6c2d9b0c4417805545c5cbcf4e140c55",
           "path": "../../crates/core/src/claims/diagnostic.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
           "members": [
             {
-              "oid": "sha1:e27514d83ee9f3f6b51f0dc5d1a5ffa8d2b78e22",
+              "oid": "sha1:3ecf555ad20f296158546c94f95ce0f9f3e086a3",
               "path": "../../crates/core/src/mutate/attest.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:564a8aa7d4507682013eeac6b57b24cb557e5a0e",
+              "oid": "sha1:3ba46655e3524885b4a66bdd3af8af2751a39f0a",
               "path": "../../crates/core/src/mutate/declare.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:2b47bcfa894c5707af33c6ef0adebaaf0ce40536",
+              "oid": "sha1:0620b56c562c5319a423944cfe5d764a753281a0",
               "path": "../../crates/core/src/mutate/diff.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:764ff6f6c5e8c9adf0767fd86ad20f0b710dc066",
+              "oid": "sha1:d4876b64d40b7208913da48e70ccba4d0a47b869",
               "path": "../../crates/core/src/mutate/edits.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:95dd921097c0a8c5888149e92892a2b8d633c79b",
+              "oid": "sha1:02e3ffc9565740fc700e4e62a2e8012b1f34ca44",
               "path": "../../crates/core/src/mutate/error.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
@@ -387,83 +395,91 @@
               }
             },
             {
-              "oid": "sha1:0bc70a5ba39619cebfc19a9389e4861e88ea7c40",
+              "oid": "sha1:28db616dc659566d65010ca676c4a64535501a6c",
               "path": "../../crates/core/src/mutate/init.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:8701b39418c93fd86efac3619b488692391d8f11",
+              "oid": "sha1:c9b95f6d89e84d39240e1df0ce85f6f5a3bedd18",
+              "path": "../../crates/core/src/mutate/lost.rs",
+              "reviewed": {
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
+              }
+            },
+            {
+              "oid": "sha1:cd4a3d2e3503ca63c3bd3487e1bbd8b02bd916f7",
               "path": "../../crates/core/src/mutate/migrate.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:f03bbe42b1e6f1ad0f413cad8fb480696292da85",
+              "oid": "sha1:07e709aef41b7af2f350c495fe60a898d04f9ff2",
               "path": "../../crates/core/src/mutate/mod.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:f69c3361859e58deb6733e1d8eee7ad33be31d18",
+              "oid": "sha1:fe00c214b60b19ba35d9bf3ae8f5882712add2d9",
               "path": "../../crates/core/src/mutate/relocate.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:032e995f2db532ac16da49f6b37b566c957ea416",
+              "oid": "sha1:d28dfca01ca1c5d644335d5e5ef57311d3924d76",
               "path": "../../crates/core/src/mutate/rename.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:9a84ae5c21bb5b2dd3e00fb3bd6c81c4d8acd19e",
+              "oid": "sha1:d55d12ba77f5dcf1006b3d6e34ba15afad666ba3",
               "path": "../../crates/core/src/mutate/repo.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:431bb5d033ef739bd40d173cd67796ca4a1483ac",
+              "oid": "sha1:166d16744e38a6259326053d0471990155c2166a",
               "path": "../../crates/core/src/mutate/retire.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:4b4456da90937c36b758f8c9b7331119607ede83",
+              "oid": "sha1:0cf00bd15c06faa4bf0e12db55e8ccac28b16160",
               "path": "../../crates/core/src/mutate/seal.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:03afc32744f09475ae5308f61d3fcf8669702c4f",
+              "oid": "sha1:1ca37415ba6b9e8e9884049ee5202f370d55c17b",
               "path": "../../crates/core/src/mutate/select.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:9ddb77c9cf367ec91193690abb6806090995582c",
+              "oid": "sha1:a289d9539a64779b1c64e282918156c877240de0",
               "path": "../../crates/core/src/mutate/settings.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
@@ -475,75 +491,83 @@
               }
             },
             {
-              "oid": "sha1:83aa92ab3b39a388cd34ec004abcfa0142d3ba67",
+              "oid": "sha1:1148c011b797d9ea0e12bc90a51038d750903bdb",
               "path": "../../crates/core/src/mutate/track.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:953142b1db3c2f8c28f894b4115824ee50a30615",
+              "oid": "sha1:becb66643014c3932e84beaa7f3c8c192553d99c",
               "path": "../../crates/core/src/mutate/untrack.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:eb711e5a362ff4888d7fbc1063bd2b7afb314d34",
+              "oid": "sha1:752a2033733ef9b97f37a884bfc5bdf65f33f8bc",
               "path": "../../crates/core/src/mutate/verify.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             }
           ],
           "pattern": "../../crates/core/src/mutate/*.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         },
         {
           "members": [
             {
-              "oid": "sha1:52843790eddd858b4c61244242fe09b9e77b5bce",
+              "oid": "sha1:0ab3a18a0b128e2092f346cf0f8ff85946696196",
               "path": "/crates/core/src/mutate/track/declaration.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:5537dcab7528aa145441c246f32986059805028a",
+              "oid": "sha1:b2063073b4aa1421fc810dd33e5ee997509db405",
               "path": "/crates/core/src/mutate/track/extend.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:9da7045fbfd7eb49a0c743adb5bdf3b1eb18a213",
+              "oid": "sha1:2b1f9b3c91dec20843c026e7e5a0b2ebc8cfb62b",
               "path": "/crates/core/src/mutate/track/lockfiles.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             },
             {
-              "oid": "sha1:498cad02e651bbb38e96a3bd8f3e0343f388d05d",
+              "oid": "sha1:fed7cd73af23ad82d564dcb24fe7614f0629cea6",
               "path": "/crates/core/src/mutate/track/register.rs",
               "reviewed": {
-                "at": "2026-12-02T20:32:06Z",
-                "by": "Sol (Codex)"
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
+              }
+            },
+            {
+              "oid": "sha1:80fd659ca891c63905026d6b6954f266dcbb53c2",
+              "path": "/crates/core/src/mutate/track/schedule.rs",
+              "reviewed": {
+                "at": "2026-12-26T03:39:27Z",
+                "by": "Opus and Sonnet (Claude)"
               }
             }
           ],
           "pattern": "/crates/core/src/mutate/track/*.rs",
           "reviewed": {
-            "at": "2026-12-02T20:32:06Z",
-            "by": "Sol (Codex)"
+            "at": "2026-12-26T03:39:27Z",
+            "by": "Opus and Sonnet (Claude)"
           }
         }
       ]
