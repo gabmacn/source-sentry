@@ -1077,8 +1077,8 @@ The document text check applies to source reviews and rereads, including
 each answer in a batch. In the full screen a text change opens a confirmation.
 Press `y` to record the answer as given, or `Esc` to go back to the changed
 document without recording that answer. Use `v` to switch panes. Going back
-from a batch leaves its earlier reviews recorded and returns the remaining
-documents to the queue.
+from a batch leaves its earlier reviews recorded, names the documents that
+were not recorded, and returns them to the queue.
 
 If a source changes, the document goes missing, its stored declaration is
 edited or removed, or its configuration becomes invalid while its question

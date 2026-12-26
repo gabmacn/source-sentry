@@ -459,6 +459,44 @@ fn bulk_expectations_remain_frozen_across_the_batch() {
 	assert!(script.summary().contains("1 document still needs review"));
 }
 
+/// A document whose text changes during a bulk review is named with the
+/// reason, the rest of the batch is recorded, and the document is asked
+/// about again. It is no failure of the session.
+#[test]
+fn a_document_edited_during_a_batch_is_named_and_asked_about_again() {
+	let source = json!({"sources": [{"path": "/src/a.rs"}]});
+	let repo = Repo::new(json!({
+		"docs/a.md": source,
+		"docs/b.md": source,
+		"docs/c.md": source,
+	}));
+	let mut script = Script::new(
+		&repo,
+		[
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+			Step::ChangeAfterReview("docs/b.md", "# Revised guide\n".to_owned()),
+			Step::Answer(Some(Answer::Quit)),
+		],
+	);
+	repo.run(&[], &mut script).unwrap();
+
+	let notice = script
+		.messages
+		.iter()
+		.find(|text| text.starts_with("Review batch finished with failures."))
+		.unwrap();
+	for text in [
+		"Recorded in this batch:\n    - docs/a.md\n    - docs/c.md\n",
+		"Failed while reviewing docs/b.md: docs/b.md changed after the question was asked.",
+	] {
+		assert!(notice.contains(text), "{notice}");
+	}
+	assert_eq!(script.shown, [local("docs/a.md"), local("docs/b.md")]);
+	assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_null());
+	assert!(repo.entry("docs/c.md")["sources"][0]["reviewed"].is_object());
+}
+
 /// A source edit during bulk review gives a newly stale document its own
 /// prompt, without extending the confirmed batch.
 #[test]

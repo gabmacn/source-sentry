@@ -35,7 +35,8 @@ pub(in super::super) enum RecordAnyway {
 		selection: Selection,
 		reread: bool,
 	},
-	/// A batch whose next item needs permission before it can continue.
+	/// A batch whose next item, the first of those that remain, needs
+	/// permission before it can continue.
 	Batch(ConfirmedBatch),
 }
 
@@ -254,29 +255,55 @@ impl App<'_> {
 				}
 			};
 		}
-		let mut batch = if let RecordAnyway::Batch(batch) = answer {
-			self.session.join(batch.from_step);
-			self.picks.documents.clear();
-			Some(batch)
-		} else {
-			None
-		};
-		if let Err(failure) = self.session.refresh_refused_answer(id) {
-			let Some(batch) = &mut batch else {
-				return Err(failure);
-			};
-			batch
-				.problems
-				.add("Failed to refresh after going back", &failure);
-			return Ok(self.show_batch_result(batch));
+		if let RecordAnyway::Batch(batch) = answer {
+			return Ok(self.leave_batch(id, batch));
 		}
+
+		self.session.refresh_refused_answer(id)?;
 		self.rebuild()?;
 		self.return_to(id);
-		Ok(
+		Ok(Flow::Stay)
+	}
+
+	/// Ends the batch that paused at `id`, whose changed text the reviewer
+	/// went back to, and names the documents that it did not record.
+	fn leave_batch(&mut self, id: &Id, mut batch: ConfirmedBatch) -> Flow {
+		self.session.join(batch.from_step);
+		self.picks.documents.clear();
+
+		let refreshed = self.session.refresh().and_then(|()| self.rebuild());
+		self.add_unrecorded(&mut batch);
+		match refreshed {
+			Ok(()) => self.return_to(id),
+			Err(failure) => batch
+				.problems
+				.add("Failed to refresh after going back", &failure),
+		}
+
+		self.show_batch_result(&batch)
+	}
+
+	/// Adds to the problems of a paused batch the documents that it did not
+	/// record: the one whose text changed, and those after it, except those
+	/// that no longer take the answer, which the batch would have passed
+	/// over. None of them is a failure, so the exit code stays as it is.
+	fn add_unrecorded(&self, batch: &mut ConfirmedBatch) {
+		for (place, (id, compared, reread)) in batch.remaining.iter().enumerate() {
+			let why = if place == 0 {
+				"Its text changed after it was shown."
+			} else if self.session.state.tracked.contains(id)
+				&& !self.takes(id, compared, *reread)
+			{
+				continue;
+			} else {
+				"The batch ended before this document."
+			};
+
+			let stage = format!("{} was not recorded", id.display(self.workspace()));
 			batch
-				.filter(|batch| !batch.problems.is_empty())
-				.map_or(Flow::Stay, |batch| self.show_batch_result(&batch)),
-		)
+				.problems
+				.add(&stage, &Failure::new(exit::SUCCESS, why));
+		}
 	}
 
 	/// Moves on after a review of `id`: to the next document that needs

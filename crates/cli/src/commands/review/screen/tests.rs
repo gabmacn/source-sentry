@@ -110,6 +110,94 @@ fn a_batch_pauses_for_an_edited_document_before_recording_it() {
 	assert_eq!(app.session.steps().len(), 1);
 }
 
+/// Going back from a batch, when the text of one of its documents changed,
+/// names that document and those after it that still need review, and
+/// returns them to the queue. It is no failure, and the reviews recorded
+/// before it are taken back together.
+#[test]
+fn going_back_from_a_batch_names_the_documents_not_recorded() {
+	let repo = Repo::new(json!({
+		"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/c.md": {"sources": [{"path": "/src/a.rs"}]},
+		"docs/d.md": {"sources": [{"path": "/src/b.rs"}]},
+		"docs/index.md": {"sources": [{"path": "a.md"}]},
+	}));
+	repo.attest("docs/a.md");
+	repo.attest("docs/index.md");
+	repo.git(&["add", "--all"]);
+	repo.git(&["commit", "--quiet", "-m", "Attest"]);
+	repo.write("src/a.rs", "changed\n");
+	let original = repo.read("source-sentry.lock");
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	assert_eq!(app.sidebar.open.len(), 5);
+	press(&mut app, &[Key::Char('a')]);
+	repo.write("docs/b.md", "# Revised guide\n");
+	press(&mut app, &[Key::Char('y')]);
+	assert!(matches!(app.overlay(), Some(Overlay::DocumentChanged(..))));
+
+	press(&mut app, &[Key::Escape]);
+	assert_eq!(app.session.recorded.len(), 1);
+	assert_ne!(repo.read("source-sentry.lock"), original);
+	let open: Vec<_> = app
+		.sidebar
+		.open
+		.iter()
+		.map(|id| id.document.to_string())
+		.collect();
+	assert_eq!(open, ["docs/b.md", "docs/c.md", "docs/d.md"]);
+	assert_eq!(app.sidebar.cursor, Cursor::Open(0));
+
+	let rows = drawn(&mut app, 120, 30);
+	for text in [
+		"Recorded 1 review.",
+		"docs/b.md was not recorded: Its text changed after it was shown.",
+		"docs/c.md was not recorded: The batch ended before this document.",
+		"docs/d.md was not recorded: The batch ended before this document.",
+	] {
+		assert!(shows(&rows, text), "{text}:\n{}", rows.join("\n"));
+	}
+	// The review of `docs/a.md` left nothing to review in it.
+	assert!(!shows(&rows, "docs/index.md was not recorded"));
+
+	press(&mut app, &[Key::Escape]);
+	assert!(app.overlay().is_none());
+	assert!(super::close(&mut app, Ok(None), |_, _| {}).is_ok());
+
+	press(&mut app, &[Key::Char('u'), Key::Char('u')]);
+	assert_eq!(repo.read("source-sentry.lock"), original);
+}
+
+/// The documents that a batch did not record are all named, however many
+/// they are: their box scrolls to the last one on the smallest screen.
+#[test]
+fn a_long_list_of_documents_not_recorded_scrolls() {
+	let documents: serde_json::Map<_, _> = (10..50)
+		.map(|number| (format!("docs/{number}.md"), json!({})))
+		.collect();
+	let repo = Repo::new(documents.into());
+	let (workspace, args) = (repo.workspace(), repo.args(&[]));
+	let mut app = App::new(&workspace, &args).unwrap();
+	press(&mut app, &[Key::Char('a'), Key::Char('r')]);
+	repo.write("docs/10.md", "# Revised guide\n");
+	press(&mut app, &[Key::Char('y'), Key::Escape]);
+
+	let rows = drawn(&mut app, 80, 20);
+	assert!(shows(&rows, "Recorded 0 reviews."), "{}", rows.join("\n"));
+	assert!(shows(&rows, "docs/10.md was not recorded"));
+	assert!(!shows(&rows, "docs/49.md was not recorded"));
+
+	for _ in 0..10 {
+		press(&mut app, &[Key::PageDown]);
+		drawn(&mut app, 80, 20);
+	}
+	assert!(shows(
+		&drawn(&mut app, 80, 20),
+		"docs/49.md was not recorded"
+	));
+}
+
 #[test]
 fn a_batch_keeps_independent_reviews_after_a_missing_source() {
 	let repo = Repo::new(json!({
@@ -206,7 +294,7 @@ fn bulk_confirmation_counts_a_saved_document_as_unseen() {
 
 	press(&mut app, &[Key::Char('y')]);
 	assert!(matches!(app.overlay(), Some(Overlay::DocumentChanged(..))));
-	press(&mut app, &[Key::Escape]);
+	press(&mut app, &[Key::Escape, Key::Escape]);
 	assert_eq!(repo.read("source-sentry.lock"), original);
 	assert!(shows(&drawn(&mut app, 120, 30), "Saved since viewing"));
 }
