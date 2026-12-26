@@ -119,18 +119,20 @@ impl GitRepository {
 		)
 		.map_err(|source| {
 			if crate::discover::uses_reftable(start) {
-				failure(
-					BackendErrorKind::Git,
-					format!(
-						"cannot open a git repository at {}: it uses `reftable` ref storage. \
-						 Source Sentry supports only the default `files` ref storage",
-						location.git_dir.display()
-					),
-				)
+				reftable_failure(&location.git_dir)
 			} else {
 				open_failure(&location.git_dir, source)
 			}
 		})?;
+		// libgit2 2.0 opens `reftable` repositories; Source Sentry does not
+		// support them.
+		if repository
+			.config()
+			.and_then(|config| config.get_string("extensions.refstorage"))
+			.is_ok_and(|format| format.eq_ignore_ascii_case("reftable"))
+		{
+			return Err(reftable_failure(&location.git_dir));
+		}
 		same_directory(repository.path(), &location.git_dir, || {
 			format!(
 				"git2 opened the git directory {} where git uses {}",
@@ -677,6 +679,18 @@ fn attach_objects(
 	repository
 		.set_odb(&database)
 		.map_err(|source| error::git("cannot use the object database", source))
+}
+
+/// The error for a repository whose refs use the `reftable` storage format.
+fn reftable_failure(git_dir: &Path) -> BackendError {
+	failure(
+		BackendErrorKind::Git,
+		format!(
+			"cannot open a git repository at {}: it uses `reftable` ref storage. \
+			 Source Sentry supports only the default `files` ref storage",
+			git_dir.display()
+		),
+	)
 }
 
 /// A repository that `git2` could not open at `path`.

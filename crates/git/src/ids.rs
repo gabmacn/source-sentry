@@ -112,10 +112,8 @@ pub(crate) fn to_hex(bytes: &[u8]) -> String {
 
 /// The algorithm of a `git2` object format.
 ///
-/// It reads the format's name rather than matching its variants, because
-/// `git2` defines [`git2::ObjectFormat::Sha256`] only with its
-/// `unstable-sha256` feature. Without that feature, libgit2 refuses to open a
-/// SHA-256 repository in the first place.
+/// It reads the format's name rather than matching its variants, so that a
+/// format `git2` adds later is reported by name.
 ///
 /// # Errors
 ///

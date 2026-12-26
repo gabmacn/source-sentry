@@ -35,11 +35,11 @@ thiserror = "2.0"
 
 # Reads the git object database and history. Since 0.21 the default feature
 # set is empty, so no network transport or OpenSSL is compiled in.
-# `unstable-sha256` builds the vendored libgit2 with its experimental SHA-256
-# support, so that one build reads both SHA-1 and SHA-256 repositories.
+# Since 0.22 (libgit2 2.0) SHA-256 support is always compiled in, so that one
+# build reads both SHA-1 and SHA-256 repositories.
 # Working-tree hashing goes through `git hash-object` instead, so that git's
 # built-in conversions, such as line endings, apply as they would on commit.
-git2 = { version = "0.21", features = ["unstable-sha256"] }
+git2 = "0.22"
 # Matches `sources:` patterns and gitignore-style config patterns against
 # tracked paths.
 globset = "0.4"
