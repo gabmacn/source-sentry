@@ -219,8 +219,15 @@ that version's section, so a release cannot be made without one.
   selection, and the text prints no command.
 - A path typed in another letter case than git tracks is still refused, and
   the message now names the tracked spelling instead of advising `git add`.
-- The plans of `track --class` and `init --class` name the inherited
-  classes that they drop.
+- The plans of `track` and `init` name the inherited classes and owners that
+  `--class` and `--owner` drop.
+- `check --format json` names, under a document's `unattested-patterns`, the
+  patterns that match no file and were never reviewed, when they keep the
+  document stale.
+- `review` goes on after a bulk answer in which one document could not be
+  recorded, for example because a source pattern has never matched a file. As
+  for a single answer, it exits non-zero if the document is still not
+  recorded at the end.
 - `check` warns (`empty-pattern`) about a `documents.include` pattern that
   holds a backslash and matches no tracked file, such as `docs\*.md`, and
   suggests the spelling with `/`. Before, it left the documents out

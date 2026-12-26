@@ -89,9 +89,9 @@ the document's correction and the review can be committed together.
 > to create the version, and one to say it was reviewed.
 
 **Rereading the whole document is a separate claim.** The document's own
-`reviewed` means that all of it was reread, and only `--reread` sets it,
-with or without `--reconfirm`. A document without sources can only be
-reviewed this way. A
+`reviewed` means that all of it was reread. Only `attest --reread`, with or
+without `--reconfirm`, or an answer in `review` that records a reread sets
+it. A document without sources can only be reviewed this way. A
 [reread schedule](#reread-schedules) puts a deadline on this claim.
 
 > **Why.** "I checked the document against this change" and "I read the
@@ -146,9 +146,10 @@ with `git add`, even before it is committed.
 - A file in **Git LFS** is compared by its pointer, which Source Sentry
   computes itself. It never runs the LFS filter, because that filter writes
   into the repository, and `check` must not.
-- A file behind **any other clean filter** cannot be compared. `check` names
-  the filter and stops; `--rev` evaluates a commit instead, where the stored
-  content is known.
+- A file behind **any other clean filter** cannot be compared. `check`
+  reports an error that names the filter, does not judge the documents that
+  cite the file, and exits 4; `--rev` evaluates a commit instead, where the
+  stored content is known.
 - A **submodule** is not supported, and is reported.
 - A file whose line endings in the index contradict its attributes is
   reported with a `git add --renormalize` command for that file, because
@@ -570,7 +571,7 @@ gate stops on warnings too, so the review day prompts someone.
 > requests turning red.
 
 **`check` is the only gate.** A stale or failing document does not change
-the exit code of `diff`, `explain`, `impact` or `review`.
+the exit code of `changes`, `diff`, `explain`, `impact` or `review`.
 
 **Source Sentry sends no notifications.** CI and the forge do that already,
 and doing it here would mean credentials, retries and code for each
@@ -798,11 +799,13 @@ registers anything itself.
 
 **A cadence on a series asks for one completed entry per window.** An entry
 completes once. A record completes when its seal is committed. A living
-entry completes when its first set of fully attested sources is recorded.
+entry completes when the first review that leaves all its sources attested
+is committed.
 Removing a source can complete the entry if its remaining sources are all
-attested. A pattern that matches nothing still needs its own review. A
-window that closes without a completion is `overdue`. When a later entry
-completes, the skipped window becomes `missed`.
+attested. A pattern that matches nothing still needs its own review. The
+newest window that closed without a completion is `overdue`. When a later
+entry completes, that window becomes `missed`, as every older window without
+a completion already is.
 
 > **Why.** Counting completions accepts work finished early, refuses to
 > count a file that merely exists, and keeps later changes from rewriting
@@ -814,8 +817,8 @@ live document does.** A series' own schedule cannot set one.
 
 ## Discovery
 
-**A directory with a lockfile is a documentation root,** and so is one
-whose config says `root: true`. In a root, an eligible file that nothing
+**A directory with a lockfile is a documentation root,** unless its config
+says `root: false`, and so is one whose config says `root: true`. In a root, an eligible file that nothing
 tracks is `unclaimed`. By default the eligible files are `.md`, `.txt` and
 `.pdf`.
 
@@ -868,9 +871,10 @@ class or context in two files are a configuration error.
 > **Why.** The project's config shows where all of its class and context
 > definitions come from, including definitions shared across projects.
 
-**A lockfile declaration can add classes and owners and set the
-document's schedule.** Classes and contexts are defined in project
-configuration. `explain` shows where each effective setting comes from.
+**A document's declaration can set its classes, owners and schedule.** The
+classes or owners that it names replace the inherited ones as a whole.
+Classes and contexts are defined in project configuration. `explain` shows
+where each effective setting comes from.
 
 ## Projects
 
@@ -997,8 +1001,9 @@ with code owners and branch protection;
 
 Within that boundary:
 
-- a recorded review means that someone ran `attest` against those exact
-  versions. It does not prove who, nor that they read carefully;
+- a recorded review means that someone ran `attest`, or answered `review`,
+  against those exact versions. It does not prove who, nor that they read
+  carefully;
 - reviewer and owner names are labels;
 - the repository's history is taken as true.
 
@@ -1012,6 +1017,8 @@ purpose and reviewed as such.
 - Submodules, and files behind a clean filter other than Git LFS.
 - A bare repository without `GIT_WORK_TREE`, and a `GIT_COMMON_DIR` other
   than the common directory that the git directory names itself.
+- A repository that stores its refs as `reftable`, rather than in git's
+  default `files` storage.
 - Git LFS pointers that use extensions.
 - Paths that are not valid UTF-8. A commit that holds such a path cannot be
   checked, and such a name in an older commit's `.source-sentry/remotes` is
