@@ -85,6 +85,7 @@ pub use diff::{
 };
 pub use error::{
 	Mismatch, MutateError, RenderContext, Suggestion, canonical_problem,
+	spelling_advice,
 };
 pub use expectation::{Expectation, ExpectationError};
 pub use init::{

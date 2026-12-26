@@ -4,7 +4,7 @@ use super::super::repo::Repo;
 use super::{CARRIED, RenameSeries, membership};
 use crate::claims::{
 	Claim, Diagnostic, DiagnosticKind, Inventory, Location, MemberState,
-	SeriesMember, SeriesMembers,
+	SeriesMember, SeriesMembers, case_variants,
 };
 use crate::config::ConfigSet;
 use crate::model::{DocumentId, Lifecycle, RepoPath};
@@ -199,6 +199,14 @@ pub(super) fn paths<'a, S: Snapshot>(
 		));
 	}
 	if !tracked.contains(new) {
+		let spellings = case_variants(new, &tracked);
+		if !spellings.is_empty() {
+			return Err(MutateError::RenamedCaseUntracked {
+				new: new.clone(),
+				spellings,
+			});
+		}
+
 		return Err(super::refused(
 			request,
 			"the new file is absent or not tracked by git; name the path the file was moved to, and add it with `git add -N` if git does not track it",

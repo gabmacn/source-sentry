@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use source_sentry_core::claims::case_variants;
 use source_sentry_core::config::{project_of, project_roots};
 
 use source_sentry_core::model::{
@@ -24,7 +25,7 @@ use super::apply::{
 use crate::cli::{DocumentArg, PlacementArg, TrackArgs};
 use crate::commands::{load, load_project};
 use crate::describe;
-use crate::exit::Failure;
+use crate::exit::{Failure, spelling_advice};
 use crate::output::{self, Printer};
 use crate::workspace::Workspace;
 
@@ -39,13 +40,22 @@ fn remote_project(
 		|directory| workspace.repo_path(directory),
 	)?;
 	if !projects.contains(&path) {
-		let nearest = project_of(projects, &path);
+		let advice = spelling_advice(workspace, &case_variants(&path, projects));
 		return Err(Failure::new(
 			crate::exit::REFUSED,
 			format!(
-				"`{}` is not a project root; the nearest project root is `{}`",
+				"`{}` is not a project root{}",
 				workspace.display_path(&path),
-				workspace.display_path(&nearest)
+				advice.map_or_else(
+					|| {
+						let nearest = project_of(projects, &path);
+						format!(
+							"; the nearest project root is `{}`",
+							workspace.display_path(&nearest)
+						)
+					},
+					|advice| format!(". {advice}"),
+				)
 			),
 		));
 	}

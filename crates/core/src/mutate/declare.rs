@@ -217,6 +217,7 @@ fn check_path<S: Snapshot>(
 			document: document.clone(),
 			declared: declared.to_owned(),
 			path: path.clone(),
+			spellings: repo.spellings(path),
 		});
 	}
 	Ok(())

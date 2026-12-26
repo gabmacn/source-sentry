@@ -329,7 +329,10 @@ impl<S: Snapshot> Step<'_, '_, S> {
 					});
 				}
 				if !self.repo.tracked.contains(path) {
-					return Err(MutateError::DocumentNotFound { path: path.clone() });
+					return Err(MutateError::DocumentNotFound {
+						path: path.clone(),
+						spellings: self.repo.spellings(path),
+					});
 				}
 				on_file_allowed(self.repo, configs, path)?;
 				readable_nearest_lockfile(self.repo, self.edits, path)?;

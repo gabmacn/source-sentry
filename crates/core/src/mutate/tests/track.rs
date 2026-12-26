@@ -1070,6 +1070,7 @@ fn an_undeclared_source_is_refused_in_one_sentence() {
 	let error = MutateError::SourceNotDeclared {
 		document: local("docs/guide.md"),
 		declared: ":/missing".to_owned(),
+		spellings: Vec::new(),
 	};
 	assert_eq!(
 		error.to_string(),

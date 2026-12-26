@@ -930,6 +930,109 @@ fn placements_and_init_follow_the_same_path_rule() {
 	}
 }
 
+/// A path in another letter case is refused everywhere, and the refusal names
+/// the tracked spelling from the current directory, which then works.
+#[test]
+fn a_path_in_another_case_is_refused_with_its_tracked_spelling() {
+	let repo = TestRepo::init();
+	repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+	repo.write("docs/old.md", "# Old\n");
+	let advice = |spelling: &str| {
+		format!(
+			"Paths are case-sensitive, and the tracked spelling is `{spelling}`; \
+			 correct the path"
+		)
+	};
+	let refused = |directory: &str, args: &[&str], message: &str| {
+		let run = repo.run_in(directory, args);
+		run.expect_code(2);
+		assert_eq!(run.stderr.trim_end(), format!("error: {message}"));
+	};
+
+	refused(
+		"src",
+		&["track", "../docs/Guide.md", "--yes"],
+		&format!(
+			"`../docs/Guide.md` is not tracked in this snapshot. {}",
+			advice("../docs/guide.md")
+		),
+	);
+	repo
+		.run_in(
+			"src",
+			&["track", "../docs/guide.md", "--source", "a.rs", "--yes"],
+		)
+		.expect_code(0);
+	repo.run(&["track", "docs/old.md", "--yes"]).expect_code(0);
+	repo.git(&["add", "--all"]);
+
+	for argument in ["../docs/Guide.md", "A.rs"] {
+		refused(
+			"src",
+			&["explain", argument],
+			&format!(
+				"nothing named `{argument}` was evaluated. {}",
+				advice(&argument.to_lowercase())
+			),
+		);
+	}
+	refused(
+		".",
+		&[
+			"track",
+			"docs/guide.md",
+			"--from",
+			"lockfile:docs",
+			"--to",
+			"remote:team@App",
+		],
+		&format!("`App` is not a project root. {}", advice("app")),
+	);
+
+	let impact = repo.run_in("src", &["impact", "A.rs"]);
+	impact.expect_code(0);
+	assert!(
+		impact
+			.stdout
+			.contains(&format!("No document cites `A.rs`. {}.", advice("a.rs"))),
+		"{}",
+		impact.stdout
+	);
+
+	// The old file is still in its place, so its spelling is what is wrong.
+	refused(
+		".",
+		&["rename", "docs/Old.md", "docs/new.md"],
+		&format!(
+			"the old file `docs/Old.md` does not exist, and neither does the new \
+			 one. {}",
+			advice("docs/old.md")
+		),
+	);
+	// A change of case leaves the new path to be created.
+	refused(
+		".",
+		&["rename", "Docs/old.md", "docs/Old.md"],
+		&format!(
+			"the old file `Docs/old.md` does not exist, and neither does the new \
+			 one. {}",
+			advice("docs/old.md")
+		),
+	);
+	repo.git(&["mv", "docs/old.md", "docs/new.md"]);
+	refused(
+		".",
+		&["rename", "docs/old.md", "docs/New.md"],
+		&format!(
+			"the new file `docs/New.md` does not exist. {}",
+			advice("docs/new.md")
+		),
+	);
+	repo
+		.run(&["rename", "docs/old.md", "docs/new.md", "--yes"])
+		.expect_code(0);
+}
+
 /// Subjects, source paths, origins and diagnostic locations are clickable.
 #[test]
 fn human_reports_use_the_current_directory() {

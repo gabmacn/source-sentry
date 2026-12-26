@@ -57,6 +57,15 @@ pub enum MutateError {
 		/// What to correct before retrying.
 		reason: &'static str,
 	},
+	/// The new path of a rename exists, but git tracks it only in another
+	/// letter case.
+	RenamedCaseUntracked {
+		/// The new path, as it was named.
+		new: RepoPath,
+		/// The tracked paths that differ from it only in letter case, sorted
+		/// and never empty.
+		spellings: Vec<RepoPath>,
+	},
 	/// A source cannot retain its identity after a document rename.
 	CannotRenameSource {
 		/// The document whose declaration changes.
@@ -96,6 +105,9 @@ pub enum MutateError {
 		document: DocumentId,
 		/// Whether a tombstone names it.
 		retired: bool,
+		/// The tracked paths that differ from a local document only in letter
+		/// case, sorted.
+		spellings: Vec<RepoPath>,
 	},
 	/// A remote document is tracked in another project.
 	TrackedElsewhere {
@@ -125,6 +137,9 @@ pub enum MutateError {
 		document: DocumentId,
 		/// The source as given.
 		declared: String,
+		/// The declared source files that differ from a given path only in
+		/// letter case, sorted.
+		spellings: Vec<RepoPath>,
 	},
 	/// `untrack` named the same declared source more than once.
 	RepeatedSource {
@@ -176,6 +191,8 @@ pub enum MutateError {
 		declared: String,
 		/// The path it resolves to.
 		path: RepoPath,
+		/// The tracked paths that differ from it only in letter case, sorted.
+		spellings: Vec<RepoPath>,
 	},
 	/// An explicit source names a Source Sentry lockfile.
 	LockfileSource {
@@ -298,6 +315,8 @@ pub enum MutateError {
 	DocumentNotFound {
 		/// The path.
 		path: RepoPath,
+		/// The tracked paths that differ from it only in letter case, sorted.
+		spellings: Vec<RepoPath>,
 	},
 	/// On-file tracking of a document whose adapter cannot carry a
 	/// declaration.
@@ -527,6 +546,8 @@ pub enum MutateError {
 	NotACandidate {
 		/// The path.
 		path: RepoPath,
+		/// The tracked paths that differ from it only in letter case, sorted.
+		spellings: Vec<RepoPath>,
 	},
 	/// A lockfile whose schema cannot be read.
 	UnreadableSchema {
@@ -594,6 +615,14 @@ impl MutateError {
 				old = context.document(old),
 				new = context.document(new),
 			),
+			Self::RenamedCaseUntracked { new, spellings } => write!(
+				formatter,
+				"git does not track `{new}`, but it tracks {known} in another letter \
+				 case. If they are the same file, change the case in git with \
+				 `git mv`; if not, add the new file with `git add -N`",
+				new = context.path(new),
+				known = quoted(spellings.iter().map(|path| context.path(path))),
+			),
 			Self::CannotRenameSource {
 				document,
 				declared,
@@ -631,16 +660,23 @@ impl MutateError {
 				error = error.display(context),
 			),
 			Self::Backend(error) => fmt::Display::fmt(error, formatter),
-			Self::NotTracked { document, retired } => write!(
+			Self::NotTracked {
+				document,
+				retired,
+				spellings,
+			} => write!(
 				formatter,
 				"`{document}` is not tracked. {advice}",
 				document = context.document(document),
-				advice = if *retired {
-					"It was retired; `track` registers a new document under the \
-					 same name"
-				} else {
-					"Register it with `track` first"
-				},
+				advice = spelling_advice(context, spellings).unwrap_or_else(|| {
+					if *retired {
+						"It was retired; `track` registers a new document under the \
+						 same name"
+							.to_owned()
+					} else {
+						"Register it with `track` first".to_owned()
+					}
+				}),
 			),
 			Self::TrackedElsewhere { document, sites } => write!(
 				formatter,
@@ -670,12 +706,19 @@ impl MutateError {
 						.map(|diagnostic| context.diagnostic(diagnostic))
 				),
 			),
-			Self::SourceNotDeclared { document, declared } => write!(
+			Self::SourceNotDeclared {
+				document,
+				declared,
+				spellings,
+			} => write!(
 				formatter,
-				"`{document}` declares no source `{declared}`; `explain` lists \
-				 the sources it declares",
+				"`{document}` declares no source `{declared}`{advice}",
 				document = context.document(document),
 				declared = escape_controls(declared),
+				advice = spelling_advice(context, spellings).map_or_else(
+					|| "; `explain` lists the sources it declares".to_owned(),
+					|advice| format!(". {advice}"),
+				),
 			),
 			Self::RepeatedSource { document, declared } => write!(
 				formatter,
@@ -726,13 +769,18 @@ impl MutateError {
 				document,
 				declared,
 				path,
+				spellings,
 			} => write!(
 				formatter,
 				"the source `{declared}` of `{document}` is `{path}`, which is \
-				 not tracked in this snapshot. Restore the file or correct the \
-				 path; only a pattern's membership can acknowledge a removal",
+				 not tracked in this snapshot. {advice}",
 				document = context.document(document),
 				path = context.path(path),
+				advice = spelling_advice(context, spellings).unwrap_or_else(|| {
+					"Restore the file or correct the path; only a pattern's \
+					 membership can acknowledge a removal"
+						.to_owned()
+				}),
 			),
 			Self::LockfileSource { document, declared } => write!(
 				formatter,
@@ -884,10 +932,14 @@ impl MutateError {
 				 document",
 				path = context.path(path),
 			),
-			Self::DocumentNotFound { path } => write!(
+			Self::DocumentNotFound { path, spellings } => write!(
 				formatter,
-				"`{path}` is not tracked in this snapshot; add it to git first",
+				"`{path}` is not tracked in this snapshot{advice}",
 				path = context.path(path),
+				advice = spelling_advice(context, spellings).map_or_else(
+					|| "; add it to git first".to_owned(),
+					|advice| format!(". {advice}"),
+				),
 			),
 			Self::NotDeclarationCapable { document, adapter } => write!(
 				formatter,
@@ -1151,11 +1203,18 @@ impl MutateError {
 				 was planned:\n{errors}",
 				errors = lines(errors.iter().map(|error| error.display(context))),
 			),
-			Self::NotACandidate { path } => write!(
+			Self::NotACandidate { path, spellings } => write!(
 				formatter,
-				"`{path}` is not an unclaimed candidate; `init` registers only \
-				 files that a root's scan finds and nothing claims",
+				"`{path}` is not an unclaimed candidate{advice}",
 				path = context.path(path),
+				advice = spelling_advice(context, spellings).map_or_else(
+					|| {
+						"; `init` registers only files that a root's scan finds and \
+						 nothing claims"
+							.to_owned()
+					},
+					|advice| format!(". {advice}"),
+				),
 			),
 			Self::UnreadableSchema { path, reason } => write!(
 				formatter,
@@ -1321,6 +1380,28 @@ pub fn canonical_problem<C: RenderContext + ?Sized>(
 		Refusal::Submodule => {
 			"it is a submodule, and submodules are not supported".to_owned()
 		}
+	}
+}
+
+/// The advice for a path that is not tracked as it is written, when
+/// `spellings` holds the tracked paths that differ from it only in letter
+/// case: a sentence without its full stop, or none when there are none.
+pub fn spelling_advice<P: PathDisplay + ?Sized>(
+	paths: &P,
+	spellings: &[RepoPath],
+) -> Option<String> {
+	let known = quoted(spellings.iter().map(|path| paths.path(path)));
+
+	match spellings {
+		[] => None,
+		[_] => Some(format!(
+			"Paths are case-sensitive, and the tracked spelling is {known}; \
+			 correct the path"
+		)),
+		_ => Some(format!(
+			"Paths are case-sensitive, and the tracked spellings are {known}; \
+			 use one of them"
+		)),
 	}
 }
 

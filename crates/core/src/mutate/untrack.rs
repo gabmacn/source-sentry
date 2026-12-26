@@ -10,7 +10,9 @@ use super::edits::Edits;
 use super::repo::{Placement, Repo, checked_reviewer};
 use super::verify::verify;
 use super::{MutateError, Planned};
-use crate::claims::{DiagnosticKind, Inventory, Location};
+use crate::claims::{
+	Claim, DiagnosticKind, Inventory, Location, ResolvedSource, case_variants,
+};
 use crate::model::{
 	Declaration, DocumentId, RepoPath, Review, SourceDecl, resolve_project_source,
 };
@@ -113,6 +115,7 @@ pub fn untrack<S: Snapshot>(
 				declared: match spec {
 					SourceSpec::Path(path) | SourceSpec::Pattern(path) => path.clone(),
 				},
+				spellings: declared_spellings(&inventory.project, claim, spec),
 			})?;
 		if !removed_indices.insert(index) {
 			return Err(MutateError::RepeatedSource {
@@ -163,6 +166,31 @@ pub fn untrack<S: Snapshot>(
 			completion_check,
 		},
 	})
+}
+
+/// The source files of `claim` that differ only in letter case from the path
+/// that `spec` names, for a refusal of it; none for a pattern.
+fn declared_spellings(
+	project: &RepoPath,
+	claim: &Claim,
+	spec: &SourceSpec,
+) -> Vec<RepoPath> {
+	let SourceSpec::Path(spec) = spec else {
+		return Vec::new();
+	};
+	let document = match &claim.document {
+		DocumentId::Local(path) => Some(path),
+		DocumentId::Remote(_) => None,
+	};
+	let Ok(path) = resolve_project_source(project, document, spec) else {
+		return Vec::new();
+	};
+	let declared = claim.sources.iter().filter_map(|source| match source {
+		ResolvedSource::Path(source) => Some(&source.path),
+		ResolvedSource::Pattern(_) => None,
+	});
+
+	case_variants(&path, declared)
 }
 
 /// Whether `spec` names the declared `source` of `document`.

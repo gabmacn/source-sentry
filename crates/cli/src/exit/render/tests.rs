@@ -123,6 +123,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			new: remote(),
 			reason: "the destination exists",
 		},
+		MutateError::RenamedCaseUntracked {
+			new: path("B.md"),
+			spellings: vec![path("b.md")],
+		},
 		MutateError::CannotRenameSource {
 			document: local("a.md"),
 			declared: "../x".to_owned(),
@@ -161,10 +165,12 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::NotTracked {
 			document: local("a.md"),
 			retired: false,
+			spellings: Vec::new(),
 		},
 		MutateError::NotTracked {
 			document: remote(),
 			retired: true,
+			spellings: Vec::new(),
 		},
 		MutateError::DoubleClaim {
 			document: local("a.md"),
@@ -177,6 +183,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::SourceNotDeclared {
 			document: local("a.md"),
 			declared: "x.rs".to_owned(),
+			spellings: Vec::new(),
 		},
 		MutateError::RepeatedSource {
 			document: local("a.md"),
@@ -209,6 +216,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			declared: "../src/lib.rs".to_owned(),
 			path: outside(),
+			spellings: Vec::new(),
 		},
 		MutateError::LockfileSource {
 			document: local("a.md"),
@@ -284,7 +292,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::NotADocument {
 			path: path("source-sentry.lock"),
 		},
-		MutateError::DocumentNotFound { path: outside() },
+		MutateError::DocumentNotFound {
+			path: outside(),
+			spellings: Vec::new(),
+		},
 		MutateError::NotDeclarationCapable {
 			document: local("a.pdf"),
 			adapter: None,
@@ -472,7 +483,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 				},
 			],
 		},
-		MutateError::NotACandidate { path: path("a.md") },
+		MutateError::NotACandidate {
+			path: path("a.md"),
+			spellings: Vec::new(),
+		},
 		MutateError::UnreadableSchema {
 			path: path("source-sentry.lock"),
 			reason: "no `schema` field".to_owned(),
@@ -643,7 +657,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", std::mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 68);
+	assert_eq!(kinds.len(), 69);
 	assert!(fixtures("").iter().any(|error| error.source().is_some()));
 }
 
@@ -790,6 +804,7 @@ the write plan was being verified
 const ROOT_AT_ROOT: &str = r"[2] `a.md` belongs to project ., so its declaration cannot be placed in src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 [2] destination project sub does not define class `api`; declare or import the class before moving the declaration
 [2] cannot rename `a.md` to `google-drive:abc`: the destination exists
+[2] git does not track `B.md`, but it tracks `b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 [2] cannot rename `a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
 [2] cannot rename `a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead
 [2] cannot rename `a.md`: cannot re-express source `*.rs`: the directory `[x]` contains glob metacharacters
@@ -898,6 +913,7 @@ Run `diff` again, and have the changes reviewed
 const DIRECTORY_AT_ROOT: &str = r"[2] `docs/a.md` belongs to project docs, so its declaration cannot be placed in src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 [2] destination project docs/sub does not define class `api`; declare or import the class before moving the declaration
 [2] cannot rename `docs/a.md` to `google-drive:abc`: the destination exists
+[2] git does not track `docs/B.md`, but it tracks `docs/b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 [2] cannot rename `docs/a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
 [2] cannot rename `docs/a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead
 [2] cannot rename `docs/a.md`: cannot re-express source `*.rs`: the directory `docs/[x]` contains glob metacharacters
@@ -1006,6 +1022,7 @@ Run `diff` again, and have the changes reviewed
 const DIRECTORY_IN_PROJECT: &str = r"[2] `a.md` belongs to project ., so its declaration cannot be placed in ../src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 [2] destination project sub does not define class `api`; declare or import the class before moving the declaration
 [2] cannot rename `a.md` to `google-drive:abc`: the destination exists
+[2] git does not track `B.md`, but it tracks `b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 [2] cannot rename `a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
 [2] cannot rename `a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead
 [2] cannot rename `a.md`: cannot re-express source `*.rs`: the directory `[x]` contains glob metacharacters
@@ -1114,6 +1131,7 @@ Run `diff` again, and have the changes reviewed
 const DIRECTORY_BELOW_PROJECT: &str = r"[2] `../a.md` belongs to project .., so its declaration cannot be placed in ../../src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 [2] destination project . does not define class `api`; declare or import the class before moving the declaration
 [2] cannot rename `../a.md` to `google-drive:abc`: the destination exists
+[2] git does not track `../B.md`, but it tracks `../b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 [2] cannot rename `../a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
 [2] cannot rename `../a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead
 [2] cannot rename `../a.md`: cannot re-express source `*.rs`: the directory `../[x]` contains glob metacharacters

@@ -108,6 +108,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			new: remote(),
 			reason: "the destination exists",
 		},
+		MutateError::RenamedCaseUntracked {
+			new: path("B.md"),
+			spellings: vec![path("b.md")],
+		},
 		MutateError::CannotRenameSource {
 			document: local("a.md"),
 			declared: "../x".to_owned(),
@@ -146,10 +150,12 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::NotTracked {
 			document: local("a.md"),
 			retired: false,
+			spellings: Vec::new(),
 		},
 		MutateError::NotTracked {
 			document: remote(),
 			retired: true,
+			spellings: Vec::new(),
 		},
 		MutateError::DoubleClaim {
 			document: local("a.md"),
@@ -162,6 +168,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::SourceNotDeclared {
 			document: local("a.md"),
 			declared: "x.rs".to_owned(),
+			spellings: Vec::new(),
 		},
 		MutateError::RepeatedSource {
 			document: local("a.md"),
@@ -194,6 +201,7 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 			document: local("a.md"),
 			declared: "../src/lib.rs".to_owned(),
 			path: outside(),
+			spellings: Vec::new(),
 		},
 		MutateError::LockfileSource {
 			document: local("a.md"),
@@ -269,7 +277,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 		MutateError::NotADocument {
 			path: path("source-sentry.lock"),
 		},
-		MutateError::DocumentNotFound { path: outside() },
+		MutateError::DocumentNotFound {
+			path: outside(),
+			spellings: Vec::new(),
+		},
 		MutateError::NotDeclarationCapable {
 			document: local("a.pdf"),
 			adapter: None,
@@ -457,7 +468,10 @@ fn fixtures(base: &str) -> Vec<MutateError> {
 				},
 			],
 		},
-		MutateError::NotACandidate { path: path("a.md") },
+		MutateError::NotACandidate {
+			path: path("a.md"),
+			spellings: Vec::new(),
+		},
 		MutateError::UnreadableSchema {
 			path: path("source-sentry.lock"),
 			reason: "no `schema` field".to_owned(),
@@ -495,7 +509,7 @@ fn the_fixtures_cover_every_refusal() {
 		.map(|error| format!("{:?}", mem::discriminant(error)))
 		.collect();
 
-	assert_eq!(kinds.len(), 68);
+	assert_eq!(kinds.len(), 69);
 }
 
 /// Refusals about files at the repository root.
@@ -518,6 +532,7 @@ fn refusals_in_a_directory_display_exactly() {
 const AT_ROOT: &str = r#"`a.md` belongs to project /, so its declaration cannot be placed in src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 destination project sub does not define class `api`; declare or import the class before moving the declaration
 cannot rename `a.md` to `google-drive:abc`: the destination exists
+git does not track `B.md`, but it tracks `b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 cannot rename `a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
   source: `../x` climbs above the repository root
 cannot rename `a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead
@@ -627,6 +642,7 @@ source-sentry.lock uses lockfile schema 9, which this version of Source Sentry d
 const IN_DIRECTORY: &str = r#"`docs/a.md` belongs to project docs, so its declaration cannot be placed in src/lib.rs. To move the document, use `git mv` followed by `source-sentry rename`
 destination project docs/sub does not define class `api`; declare or import the class before moving the declaration
 cannot rename `docs/a.md` to `google-drive:abc`: the destination exists
+git does not track `docs/B.md`, but it tracks `docs/b.md` in another letter case. If they are the same file, change the case in git with `git mv`; if not, add the new file with `git add -N`
 cannot rename `docs/a.md`: cannot re-express source `../x`: `../x` climbs above the repository root
   source: `../x` climbs above the repository root
 cannot rename `docs/a.md`: cannot re-express source `*/../x`: `..` follows a wildcard; write the directories out instead

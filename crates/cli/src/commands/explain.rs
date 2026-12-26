@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use source_sentry_core::claims::{
-	Diagnostic, DiagnosticKind, MemberState, Mode, Severity,
+	Diagnostic, DiagnosticKind, MemberState, Mode, Severity, case_variants,
 };
 use source_sentry_core::config::{
 	ConfigSet, LoadError, project_of, project_roots,
@@ -211,7 +211,7 @@ fn explain_source<S: Snapshot>(
 	origin: &RepoPath,
 	args: &ExplainArgs,
 	evaluation: &Evaluation,
-	failure: Failure,
+	mut failure: Failure,
 	printer: Printer,
 ) -> Result<u8, Failure> {
 	let named = parse_document(&args.subject)
@@ -248,9 +248,15 @@ fn explain_source<S: Snapshot>(
 	let rev = args.evaluation.rev.as_deref();
 	let citations =
 		match local_path(workspace, snapshot, rev.is_none(), &args.subject)? {
-			Some((path, _)) => {
+			Some((path, tracked)) => {
 				let (answer, search) =
 					super::impact::citations_in(workspace, snapshot, origin, &path)?;
+				if answer.documents.is_empty()
+					&& let Some(advice) = spelling(workspace, evaluation, &path, &tracked)
+				{
+					failure.message =
+						format!("nothing named `{}` was evaluated. {advice}", args.subject);
+				}
 				Some((path, answer, search))
 			}
 			None => None,
@@ -260,7 +266,6 @@ fn explain_source<S: Snapshot>(
 		match &citations {
 			None => return Err(refusing(failure)),
 			Some((_, answer, search)) if answer.documents.is_empty() => {
-				let mut failure = failure;
 				for warning in &warnings {
 					let _ = write!(failure.message, "\n  {warning}");
 				}
@@ -295,6 +300,22 @@ fn explain_source<S: Snapshot>(
 	);
 	printer.print(&text);
 	Ok(code)
+}
+
+/// The advice for a `path` that nothing evaluated has, when a tracked file or
+/// an evaluated document differs from it only in letter case.
+fn spelling(
+	workspace: &Workspace,
+	evaluation: &Evaluation,
+	path: &RepoPath,
+	tracked: &[RepoPath],
+) -> Option<String> {
+	let evaluated = evaluation.subjects.iter().filter_map(subject_path);
+
+	exit::spelling_advice(
+		workspace,
+		&case_variants(path, tracked.iter().chain(evaluated)),
+	)
 }
 
 /// The warnings about a document without a subject of its own, which say why

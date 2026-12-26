@@ -74,6 +74,7 @@ mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use case::case_variants;
 pub use diagnostic::{Diagnostic, DiagnosticKind, Location, Severity};
 pub(crate) use inventory::nearest_lockfile;
 pub use inventory::{

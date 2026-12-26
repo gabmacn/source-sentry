@@ -1,9 +1,41 @@
-//! Possible case collisions among tracked paths.
+//! Paths that differ only in letter case: possible collisions among tracked
+//! paths, and the known spellings of a path that was written in another case.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Diagnostic, DiagnosticKind, Location};
 use crate::model::RepoPath;
+
+/// A name, or a whole path, with its letter case removed by Unicode
+/// lowercasing. Two that fold alike differ only in letter case.
+fn folded(name: &str) -> String {
+	name.to_lowercase()
+}
+
+/// The paths among `known` that differ from `path` only in letter case, in a
+/// directory name or in the file name, sorted. None when `known` holds `path`
+/// itself, which is then spelled as it is known.
+///
+/// Every path in `known` is folded, so this is for explaining a refusal that
+/// is already certain. Paths are always matched by their exact case.
+#[must_use]
+pub fn case_variants<'a>(
+	path: &RepoPath,
+	known: impl IntoIterator<Item = &'a RepoPath>,
+) -> Vec<RepoPath> {
+	let wanted = folded(path.as_str());
+	let mut variants = BTreeSet::new();
+	for candidate in known {
+		if candidate == path {
+			return Vec::new();
+		}
+		if folded(candidate.as_str()) == wanted {
+			variants.insert(candidate.clone());
+		}
+	}
+
+	variants.into_iter().collect()
+}
 
 /// Reports every set of tracked files or directories, in one directory,
 /// whose names have the same Unicode lowercase spelling. Those names may
@@ -31,7 +63,7 @@ pub(super) fn collisions(
 		BTreeMap::new();
 	for entry in entries {
 		let parent = entry.parent().unwrap_or(RepoPath::ROOT);
-		let folded = entry.file_name().unwrap_or_default().to_lowercase();
+		let folded = folded(entry.file_name().unwrap_or_default());
 		siblings.entry((parent, folded)).or_default().push(entry);
 	}
 	for group in siblings.into_values() {

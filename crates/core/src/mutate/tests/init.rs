@@ -164,7 +164,7 @@ fn adoption_refuses_a_candidate_that_gains_a_claim_while_it_waits() {
 		recheck_init(&edited.snapshot, &edited.inventory, &planned).unwrap_err();
 
 	assert!(
-		matches!(error, MutateError::NotACandidate { ref path } if path.as_str() == "docs/a.md"),
+		matches!(error, MutateError::NotACandidate { ref path, .. } if path.as_str() == "docs/a.md"),
 		"{error:?}"
 	);
 }

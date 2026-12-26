@@ -16,6 +16,7 @@ mod rename;
 mod retire;
 mod reviewer;
 mod seal;
+mod spelling;
 mod succession;
 mod track;
 

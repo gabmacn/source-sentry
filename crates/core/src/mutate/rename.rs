@@ -316,6 +316,19 @@ fn origin<S: Snapshot, H: History>(
 	let Some(previous) = previous else {
 		// An unreadable lockfile may hold the declaration.
 		readable_nearest_lockfile(repo, &mut Edits::default(), old)?;
+
+		// A document that has just moved is still claimed at its old path, in
+		// a lockfile. The new file is not a spelling of the old path.
+		let mut spellings = repo.document_spellings(old);
+		spellings.retain(|path| path != new);
+		if !spellings.is_empty() {
+			return Err(MutateError::NotTracked {
+				document: request.old.clone(),
+				retired: false,
+				spellings,
+			});
+		}
+
 		return Err(refused(
 			request,
 			"the old path has no live declaration; restore it, or commit its on-file declaration before moving it",

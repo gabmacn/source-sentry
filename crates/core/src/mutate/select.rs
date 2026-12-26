@@ -258,6 +258,7 @@ pub(super) fn observe<S: Snapshot>(
 						document: claim.document.clone(),
 						declared: declared(claim, source.index),
 						path: source.path.clone(),
+						spellings: repo.spellings(&source.path),
 					});
 				}
 				files.insert(source.path.clone());

@@ -123,7 +123,10 @@ pub fn init<S: Snapshot>(
 						.unclaimed
 						.iter()
 						.find(|candidate| &candidate.path == path)
-						.ok_or_else(|| MutateError::NotACandidate { path: path.clone() })
+						.ok_or_else(|| MutateError::NotACandidate {
+							path: path.clone(),
+							spellings: repo.spellings(path),
+						})
 				})
 				.collect::<Result<_, _>>()?
 		}
@@ -196,7 +199,10 @@ pub fn recheck_init<S: Snapshot>(
 		if let DocumentId::Local(path) = &registered.document
 			&& !candidates.contains(path)
 		{
-			return Err(MutateError::NotACandidate { path: path.clone() });
+			return Err(MutateError::NotACandidate {
+				path: path.clone(),
+				spellings: repo.spellings(path),
+			});
 		}
 	}
 

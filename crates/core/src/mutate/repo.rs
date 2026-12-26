@@ -8,7 +8,7 @@ use std::fmt;
 use super::{MutateError, RenderContext};
 use crate::claims::{
 	Claim, DiagnosticKind, FRONTMATTER_FIELD, Inventory, Location, LockfileKind,
-	Mode, SeriesMembers, entry_field,
+	Mode, SeriesMembers, case_variants, entry_field,
 };
 use crate::model::{
 	DocumentId, Lifecycle, ObjectId, RecordedPaths, RemoteIdentity, RepoPath,
@@ -378,6 +378,10 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 
 				Err(MutateError::NotTracked {
 					document: document.clone(),
+					spellings: match document {
+						DocumentId::Local(path) => self.document_spellings(path),
+						DocumentId::Remote(_) => Vec::new(),
+					},
 					retired: inventory
 						.tombstones
 						.iter()
@@ -389,6 +393,26 @@ impl<'a, S: Snapshot> Repo<'a, S> {
 				sites: claims.iter().map(|claim| claim.location()).collect(),
 			}),
 		}
+	}
+
+	/// The files of the snapshot that differ from `path` only in letter case,
+	/// for a refusal of `path`; none when the snapshot holds `path` itself.
+	pub(super) fn spellings(&self, path: &RepoPath) -> Vec<RepoPath> {
+		case_variants(path, &self.tracked)
+	}
+
+	/// [`Repo::spellings`], and the claimed documents that differ from `path`
+	/// only in letter case, since a claimed document may have been deleted or
+	/// moved.
+	pub(super) fn document_spellings(&self, path: &RepoPath) -> Vec<RepoPath> {
+		let claimed = self.inventory.claims.iter().filter_map(|claim| match &claim
+			.document
+		{
+			DocumentId::Local(path) => Some(path),
+			DocumentId::Remote(_) => None,
+		});
+
+		case_variants(path, self.tracked.iter().chain(claimed))
 	}
 
 	/// Refuses when discovery reports a configuration or integrity error

@@ -21,7 +21,7 @@ use crate::workspace::Workspace;
 
 mod render;
 
-pub(crate) use render::canonical_problem;
+pub(crate) use render::{canonical_problem, spelling_advice};
 
 /// The command did what was asked: it applied its plan, found nothing to
 /// change, printed a dry run, or printed what was asked for.

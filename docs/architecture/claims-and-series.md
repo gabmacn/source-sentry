@@ -21,7 +21,7 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 | `crates/core/src/claims/unclaimed.rs` | Scans owned tracked paths under documentation roots (`configs.root_of`), reporting eligible files (`include` minus `ignore`) that carry no claim. For projects without roots, `Inventory::first_root_document` suggests a path for `track` without adding anything to `Inventory::unclaimed`. |
 | `crates/core/src/claims/series.rs` | Collects all configured series, matches candidate paths (`Present`, `Missing`, `Retired`), parses versions, flags overlaps/invalid/duplicate versions, and sorts members by `(version, path)`. |
 | `crates/core/src/claims/version.rs` | Value-based `Version` parsing and ordering (`Integer`, `Dotted` with trailing-zero normalization, and strict `Date`). |
-| `crates/core/src/claims/case.rs` | Warns about possible case collisions when tracked siblings or their ancestor directories share a Unicode lowercase spelling (`CaseCollision`). |
+| `crates/core/src/claims/case.rs` | Warns about possible case collisions when tracked siblings or their ancestor directories share a Unicode lowercase spelling (`CaseCollision`). `case_variants` finds the known spellings of a path written in another letter case, for refusals. |
 | `crates/core/src/claims/diagnostic.rs` | Shared `Diagnostic`, `DiagnosticKind` (stable kebab-case codes with fixed severities), `Severity`, and `Location` used by both discovery and evaluation. |
 
 ## Discovery pipeline

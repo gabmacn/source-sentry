@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::{fmt::Write as _, io};
 
+use source_sentry_core::claims::case_variants;
 use source_sentry_core::model::{DocumentId, RepoPath};
 use source_sentry_core::mutate::{RenameRequest, RenameSummary, rename};
 use source_sentry_core::ports::Snapshot as _;
@@ -14,7 +15,7 @@ use super::apply::{
 };
 use crate::cli::RenameArgs;
 use crate::commands::load;
-use crate::exit::{self, Failure};
+use crate::exit::{self, Failure, spelling_advice};
 use crate::output::Printer;
 use crate::workspace::Workspace;
 
@@ -112,11 +113,7 @@ fn check_files(
 			workspace.display_path(new),
 		),
 		(true, false) => not_moved(workspace, root, old, new)?,
-		(false, false) => format!(
-			"the new file `{}` does not exist, and neither does the old one; name \
-			 the path the file was moved to",
-			workspace.display_path(new),
-		),
+		(false, false) => neither_exists(workspace, old, new)?,
 	};
 
 	Err(Failure::new(exit::REFUSED, reason))
@@ -152,6 +149,47 @@ fn not_moved(
 			workspace.git_intend_to_add(new),
 		)
 	})
+}
+
+/// The refusal when neither file exists with its exact spelling. It names the
+/// tracked spelling of the path that differs from one only in letter case: of
+/// the new path, which the file may have been moved to already, or else of
+/// the old one. Two names that differ from each other only in letter case are
+/// a change of case, whose new path need not exist yet.
+fn neither_exists(
+	workspace: &Workspace,
+	old: &RepoPath,
+	new: &RepoPath,
+) -> Result<String, Failure> {
+	let tracked = workspace
+		.repository
+		.working_tree_snapshot()
+		.and_then(|snapshot| snapshot.paths())
+		.map_err(|error| Failure::backend_in(workspace, &error))?;
+	let changes_case = !case_variants(old, [new]).is_empty();
+	let advice = |path: &RepoPath| {
+		spelling_advice(workspace, &case_variants(path, &tracked))
+	};
+
+	if !changes_case && let Some(advice) = advice(new) {
+		return Ok(format!(
+			"the new file `{}` does not exist. {advice}",
+			workspace.display_path(new),
+		));
+	}
+	if let Some(advice) = advice(old) {
+		return Ok(format!(
+			"the old file `{}` does not exist, and neither does the new one. \
+			 {advice}",
+			workspace.display_path(old),
+		));
+	}
+
+	Ok(format!(
+		"the new file `{}` does not exist, and neither does the old one; name \
+		 the path the file was moved to",
+		workspace.display_path(new),
+	))
 }
 
 /// What a directory entry is to git.

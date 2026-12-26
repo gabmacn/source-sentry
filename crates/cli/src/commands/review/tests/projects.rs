@@ -182,6 +182,12 @@ fn a_document_outside_the_traversal_is_refused_with_its_project() {
 			"with `track` first",
 		),
 		("", local("docs/untracked.md"), false, "with `track` first"),
+		(
+			"app",
+			local("Docs/a.md"),
+			false,
+			"the tracked spelling is `../docs/a.md`",
+		),
 	] {
 		let workspace = Workspace::open(Some(&root.join(start))).unwrap();
 		let mut args = repo.args(&[]);

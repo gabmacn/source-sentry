@@ -8,7 +8,7 @@ use std::path::Path;
 
 use source_sentry_core::claims::Mode;
 use source_sentry_core::claims::{
-	Diagnostic, DiagnosticKind, Inventory, discover,
+	Diagnostic, DiagnosticKind, Inventory, case_variants, discover,
 };
 use source_sentry_core::config::{
 	ConfigError, ConfigSet, LoadError, project_of, project_roots,
@@ -128,25 +128,29 @@ fn answer<S: Snapshot>(
 }
 
 /// The files to look up, and where each came from.
-struct Inputs {
+struct Inputs<'a> {
 	/// Every file.
 	all: BTreeSet<RepoPath>,
 	/// Explicit arguments are always listed when nothing cites them.
 	named: BTreeSet<RepoPath>,
+	/// The tracked paths of the snapshot, which show the spelling of an
+	/// argument that nothing cites because of its letter case.
+	tracked: &'a [RepoPath],
 }
 
-impl Inputs {
+impl<'a> Inputs<'a> {
 	/// Collects the files that `args` names, refusing a directory among the
 	/// arguments.
 	fn gather(
 		workspace: &Workspace,
 		args: &ImpactFiles,
-		tracked: &[RepoPath],
+		tracked: &'a [RepoPath],
 		working_tree: bool,
 	) -> Result<Self, Failure> {
 		let mut inputs = Self {
 			all: BTreeSet::new(),
 			named: BTreeSet::new(),
+			tracked,
 		};
 		for argument in &args.paths {
 			if is_stdin(argument) {
@@ -486,7 +490,7 @@ fn render(
 	revision: &Revision,
 	search: &Search,
 	answer: &Impact,
-	inputs: &Inputs,
+	inputs: &Inputs<'_>,
 	uncited: bool,
 ) -> String {
 	let mut text = format!(
@@ -559,7 +563,7 @@ fn unmatched(
 	workspace: &Workspace,
 	search: &Search,
 	answer: &Impact,
-	inputs: &Inputs,
+	inputs: &Inputs<'_>,
 	uncited: bool,
 ) -> Vec<String> {
 	let partial = !search.hiding.is_empty() || !search.start.is_root();
@@ -572,11 +576,17 @@ fn unmatched(
 		}
 		if inputs.named.contains(path) {
 			let shown = workspace.display_path(path);
-			notes.push(if partial {
+			let mut note = if partial {
 				format!("No citation found for `{shown}` in the documents searched.")
 			} else {
 				format!("No document cites `{shown}`.")
-			});
+			};
+			if let Some(advice) =
+				exit::spelling_advice(workspace, &case_variants(path, inputs.tracked))
+			{
+				let _ = write!(note, " {advice}.");
+			}
+			notes.push(note);
 		} else {
 			bulk.push(path);
 		}

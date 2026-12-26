@@ -309,7 +309,10 @@ fn unclaimed_local<S: Snapshot>(
 		return Err(MutateError::NotADocument { path: path.clone() });
 	}
 	if !repo.tracked.contains(path) {
-		return Err(MutateError::DocumentNotFound { path: path.clone() });
+		return Err(MutateError::DocumentNotFound {
+			path: path.clone(),
+			spellings: repo.spellings(path),
+		});
 	}
 	unclaimed(repo, &DocumentId::Local(path.clone()))
 }

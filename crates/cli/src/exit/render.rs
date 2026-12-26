@@ -37,6 +37,18 @@ pub(crate) fn canonical_problem(
 	)
 }
 
+/// The advice for a path that differs only in letter case from the tracked
+/// paths `spellings`, or none when there are none.
+pub(crate) fn spelling_advice(
+	workspace: &Workspace,
+	spellings: &[RepoPath],
+) -> Option<String> {
+	source_sentry_core::mutate::spelling_advice(
+		&WorkspaceContext::new(workspace, None),
+		spellings,
+	)
+}
+
 /// An error or one of its sources, with any git command it advises written
 /// to run where the user started, and the files of a failed write plan
 /// displayed from there.
