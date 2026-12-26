@@ -1,5 +1,6 @@
 //! The recurrence rules of schedules: validating a cadence or a reread
-//! schedule, and the error that every schedule computation shares.
+//! schedule, the time zones that give an instant its local date, and the error
+//! that every schedule computation shares.
 //!
 //! # Cadences
 //!
@@ -35,10 +36,14 @@
 //! but cannot be represented.
 
 mod recurrence;
+mod zone;
 
 use jiff::{Span, civil::Date};
 
-pub use self::recurrence::{HORIZON_DAYS, Recurrence};
+pub use self::{
+	recurrence::{HORIZON_DAYS, Recurrence},
+	zone::TimeZone,
+};
 
 /// Whether a deserialization error's field names a schedule's start date.
 pub(crate) fn is_dtstart_field(field: &str) -> bool {

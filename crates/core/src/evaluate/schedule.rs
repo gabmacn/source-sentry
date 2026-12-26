@@ -37,20 +37,18 @@
 //! of the two.
 
 mod recurrence;
-mod zone;
 
 #[cfg(test)]
 mod tests;
 
 use jiff::{Timestamp, civil::Date};
 
-pub use self::{
-	recurrence::{HORIZON_DAYS, Recurrence},
-	zone::TimeZone,
-};
+pub use self::recurrence::{HORIZON_DAYS, Recurrence};
 use crate::model::Schedule;
 pub(crate) use crate::schedule::add_days;
-pub use crate::schedule::{ScheduleError, invalid_rules, written_rules};
+pub use crate::schedule::{
+	ScheduleError, TimeZone, invalid_rules, written_rules,
+};
 
 /// The schedule that applies to a document once inheritance is resolved.
 ///

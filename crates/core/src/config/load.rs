@@ -16,13 +16,13 @@ use super::{
 	DEFAULT_CONTEXT, DEFAULT_TIME_ZONE, IMPLICIT_VERSION, MAX_EXPANDED_IMPORTS,
 	MAX_IMPORT_DEPTH,
 };
-use crate::evaluate::schedule::TimeZone;
 use crate::graph::{components, cycle_through};
 use crate::model::{
 	ClassName, OWNER_NAME_RULE, Position, RepoPath, is_owner_name,
 	owner_name_rule,
 };
 use crate::ports::{BackendError, Revision, Snapshot};
+use crate::schedule::TimeZone;
 use crate::yaml::quote;
 use crate::{
 	CONFIG_NAME, DIR_NAME, LOCKFILE_NAME, PRESETS_DIR_NAME, REMOTES_DIR_NAME,
