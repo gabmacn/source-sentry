@@ -498,6 +498,42 @@ pub(crate) struct ProjectSettings<'a> {
 	pub(crate) contexts: &'a BTreeMap<String, ContextDefinition>,
 }
 
+/// A pattern with a backslash that a config or a preset writes in
+/// `documents.include`, and that is in effect for some directory.
+#[derive(Clone, Debug)]
+pub(crate) struct EscapedInclude<'a> {
+	/// The file that writes it.
+	pub(crate) file: &'a RepoPath,
+	/// Whether that file is a preset.
+	pub(crate) is_preset: bool,
+	/// The index in the file's list.
+	pub(crate) index: usize,
+	/// Where it starts in the file.
+	pub(crate) position: Position,
+	/// The pattern as written.
+	pub(crate) pattern: &'a PathPattern,
+	/// The pattern anchored at each directory it is relative to: one for a
+	/// config, and one for each importing config for a preset.
+	anchored: BTreeMap<&'a RepoPath, PathPattern>,
+}
+
+impl EscapedInclude<'_> {
+	/// Whether the pattern matches `path` from any of its directories.
+	pub(crate) fn matches(&self, path: &RepoPath) -> bool {
+		self.anchored.values().any(|pattern| pattern.matches(path))
+	}
+
+	/// The pattern with `/` for its backslashes, once for each of its
+	/// directories. Empty when [`PathPattern::separated`] gives none.
+	pub(crate) fn separated(&self) -> Vec<PathPattern> {
+		self
+			.anchored
+			.values()
+			.filter_map(PathPattern::separated)
+			.collect()
+	}
+}
+
 /// Whether a directory is a root, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RootStatus {
@@ -842,6 +878,52 @@ impl ConfigSet {
 			);
 		}
 		contributions
+	}
+
+	/// Every `include` pattern in effect that holds a backslash, by file and
+	/// place in its list. A list that a later config replaces for every
+	/// directory is not in effect.
+	pub(crate) fn escaped_includes(
+		&self,
+	) -> impl Iterator<Item = EscapedInclude<'_>> {
+		let mut written: BTreeMap<(&RepoPath, usize), EscapedInclude<'_>> =
+			BTreeMap::new();
+		for directory in
+			std::iter::once(&self.project).chain(self.directories.keys())
+		{
+			let contributions = self.contributions(directory);
+			let Some((contribution, include)) =
+				contributions.iter().rev().find_map(|contribution| {
+					let documents = contribution.file.documents.as_ref()?;
+					Some((contribution, documents.value.include.as_ref()?))
+				})
+			else {
+				continue;
+			};
+
+			let file = &contribution.file.path;
+			let escaped = include
+				.value
+				.iter()
+				.enumerate()
+				.filter(|(_, pattern)| pattern.value.as_str().contains('\\'));
+			for (index, pattern) in escaped {
+				written
+					.entry((file, index))
+					.or_insert_with(|| EscapedInclude {
+						file,
+						is_preset: !contribution.import_chain.is_empty(),
+						index,
+						position: pattern.position,
+						pattern: &pattern.value,
+						anchored: BTreeMap::new(),
+					})
+					.anchored
+					.entry(contribution.anchor)
+					.or_insert_with(|| pattern.value.anchored_at(contribution.anchor));
+			}
+		}
+		written.into_values()
 	}
 
 	/// Whether `directory` is a root, and why: the directory config's `root` when

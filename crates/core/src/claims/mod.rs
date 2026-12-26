@@ -54,7 +54,8 @@
 //! failure of the snapshot itself stops discovery, as a [`BackendError`]
 //! (exit 4).
 //!
-//! Paths that differ only in case are diagnosed here. Submodules
+//! Paths that differ only in case are diagnosed here, as are `include`
+//! patterns with a backslash that match nothing. Submodules
 //! and the other canonicalization problems surface only through
 //! [`Snapshot::canonical_oids`], which discovery never calls, so the step that
 //! hashes reports them.
@@ -63,6 +64,7 @@ mod case;
 mod diagnostic;
 mod elsewhere;
 pub(crate) mod graph;
+mod include;
 mod inventory;
 mod read;
 mod series;
@@ -168,6 +170,7 @@ pub fn discover<S: Snapshot>(
 		&mut diagnostics,
 	);
 	case::collisions(&owned, &mut diagnostics);
+	include::unmatched_escapes(&tracked, configs, &mut diagnostics);
 	read::unread_declarations(unread, &claims, &mut diagnostics);
 
 	diagnostics.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));

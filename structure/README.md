@@ -306,7 +306,7 @@ Context rules cannot downgrade errors.
 | `missing-source` | configuration-error | An explicit live source is absent. |
 | `invalid-pattern` | configuration-error | A source pattern cannot compile or resolve. |
 | `self-dependency` | configuration-error | A document names itself as a source. |
-| `empty-pattern` | warning | A source pattern matches no tracked path. |
+| `empty-pattern` | warning | A source pattern, or a `documents.include` pattern that holds a backslash, matches no tracked path. |
 | `on-file-source` | configuration-error | A source document needs lockfile tracking. |
 | `dependency-cycle` | configuration-error | Document dependencies form a cycle. |
 | `series-overlap` | configuration-error | A file matches multiple series. |

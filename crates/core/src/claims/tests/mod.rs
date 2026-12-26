@@ -1,6 +1,7 @@
 //! Tests of discovery against in-memory snapshots and configs.
 
 mod claims;
+mod include;
 mod locations;
 mod projects;
 mod series;

@@ -169,7 +169,7 @@ that cite it.
 | Code | What to do |
 |---|---|
 | `missing-source` | Restore the source if its deletion was accidental. If it is a tracked document that moved, run `rename <old> <new>` after `git mv` to preserve its reviews and update dependent sources. Otherwise remove the obsolete source with `untrack <document> --source <old path>`, add any replacement with `track <document> --source <new path>`, then review the document. |
-| `empty-pattern` | A source pattern matches no file. Correct it with `track --pattern` and `untrack --pattern`. One that was never reviewed also keeps a reviewed document `stale`, and `attest` refuses it. |
+| `empty-pattern` | A source pattern matches no file. Correct it with `track --pattern` and `untrack --pattern`. One that was never reviewed also keeps a reviewed document `stale`, and `attest` refuses it. When it names `documents.include` in a config, that pattern holds a backslash and selects no document, so files may go unchecked: separate directories with `/`. |
 | `unread-declaration` | The document is UTF-16 or UTF-32 text, in which a declaration is not read. Save it as UTF-8, or `track` it in a lockfile. |
 | `missing-document` | A tracked document is gone. If it was deleted on purpose, `retire` it; if it was moved, run `source-sentry rename <old> <new>` after `git mv`, keeping its reviews. |
 | `broken-seal` | A record changed. Restore it from git, for example `git restore --source=<commit> -- <path>`. Never reseal it. |

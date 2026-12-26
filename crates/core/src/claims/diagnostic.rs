@@ -122,7 +122,8 @@ pub enum DiagnosticKind {
 	InvalidPattern,
 	/// A path or pattern source that resolves to the document itself.
 	SelfDependency,
-	/// A pattern source that matches no tracked path. A warning.
+	/// A pattern that matches no tracked path: a pattern source, or an
+	/// `include` pattern with a backslash. A warning.
 	EmptyPattern,
 	/// A source that is an on-file document, which must use lockfile
 	/// tracking instead.

@@ -153,6 +153,62 @@ impl PathPattern {
 		&self.source
 	}
 
+	/// The pattern with `/` for each run of backslashes, as its author would
+	/// write it who took the backslash for a separator, as on Windows.
+	///
+	/// A leading `\!` or `\#` is kept, since the pattern needs it. `None` when
+	/// no other backslash remains, when one can only be an escape, such as
+	/// those of `\[draft\].md`, or when `/` would give a pattern that is
+	/// invalid or that no path can match.
+	pub(super) fn separated(&self) -> Option<Self> {
+		let prefix = self
+			.source
+			.get(..2)
+			.filter(|start| matches!(*start, "\\!" | "\\#"))
+			.unwrap_or_default();
+		let body = &self.source[prefix.len()..];
+		if !body.contains('\\') {
+			return None;
+		}
+
+		let mut separated = prefix.to_owned();
+		let mut in_class = false;
+		let mut characters = body.chars().peekable();
+		while let Some(character) = characters.next() {
+			if character != '\\' {
+				in_class = character == '[' || (in_class && character != ']');
+				separated.push(character);
+				continue;
+			}
+
+			while characters.next_if_eq(&'\\').is_some() {}
+			let is_escape = in_class
+				|| separated.ends_with('/')
+				|| match characters.peek() {
+					Some('/' | ' ' | ']' | '{' | '}') => true,
+					Some('[') => body.contains("\\]"),
+					_ => false,
+				};
+			if is_escape {
+				return None;
+			}
+			separated.push('/');
+		}
+
+		// `.\docs` is the config's own directory, which `/` starts from.
+		if separated.starts_with("./") {
+			separated.remove(0);
+		}
+		let is_unmatchable = separated
+			.split('/')
+			.any(|part| matches!(part, "." | "..") || part.ends_with(':'));
+		if is_unmatchable {
+			return None;
+		}
+		let separated = Self::compile(&separated, false).ok()?;
+		Some(separated.anchored_at(&self.anchor))
+	}
+
 	/// The directory the pattern is relative to.
 	#[must_use]
 	pub fn anchor(&self) -> &RepoPath {
@@ -601,6 +657,47 @@ mod tests {
 			matches("thin/***", &["thin", "thin/leaf.md"]),
 			[false, true]
 		);
+	}
+
+	/// A backslash that may have been meant as a separator becomes `/`. The
+	/// ones that are certainly escapes, or that would leave a pattern that
+	/// matches nothing, give no other spelling.
+	#[test]
+	fn backslashes_meant_as_separators_are_respelled() {
+		let separated = |pattern: &str| {
+			PathPattern::compile(pattern, false)
+				.unwrap_or_else(|error| panic!("`{pattern}` compiles: {error:?}"))
+				.separated()
+				.map(|pattern| pattern.as_str().to_owned())
+		};
+
+		for (pattern, expected) in [
+			(r"docs\*.md", "docs/*.md"),
+			(r"docs\\*.md", "docs/*.md"),
+			(r"\docs\**\*.md", "/docs/**/*.md"),
+			(r".\docs\*.md", "/docs/*.md"),
+			(r"docs\guides/*.md", "docs/guides/*.md"),
+			(r"adr\[0-9]*.md", "adr/[0-9]*.md"),
+			(r"docs\\", "docs/"),
+			(r"\#drafts\*.md", r"\#drafts/*.md"),
+		] {
+			assert_eq!(separated(pattern).as_deref(), Some(expected), "{pattern}");
+		}
+		for pattern in [
+			"docs/*.md",
+			r"\#x.md",
+			r"\!x.md",
+			r"docs/\*.md",
+			r"docs\/x.md",
+			r"\[draft\].md",
+			r"[\]a].md",
+			r"\{a,b\}.md",
+			r"my\ notes.md",
+			r"..\docs\*.md",
+			r"C:\docs\*.md",
+		] {
+			assert_eq!(separated(pattern), None, "{pattern}");
+		}
 	}
 
 	#[test]

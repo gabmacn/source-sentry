@@ -22,6 +22,7 @@ For user-facing rules on declarations, patterns, series, and discovery, see [`..
 | `crates/core/src/claims/series.rs` | Collects all configured series, matches candidate paths (`Present`, `Missing`, `Retired`), parses versions, flags overlaps/invalid/duplicate versions, and sorts members by `(version, path)`. |
 | `crates/core/src/claims/version.rs` | Value-based `Version` parsing and ordering (`Integer`, `Dotted` with trailing-zero normalization, and strict `Date`). |
 | `crates/core/src/claims/case.rs` | Warns about possible case collisions when tracked siblings or their ancestor directories share a Unicode lowercase spelling (`CaseCollision`). `case_variants` finds the known spellings of a path written in another letter case, for refusals. |
+| `crates/core/src/claims/include.rs` | Warns about `documents.include` patterns in effect that hold a backslash and match no tracked file, and suggests `/` (`EmptyPattern`). A preset's pattern is judged once for all its importers, and only reported when `/` would make it match. |
 | `crates/core/src/claims/diagnostic.rs` | Shared `Diagnostic`, `DiagnosticKind` (stable kebab-case codes with fixed severities), `Severity`, and `Location` used by both discovery and evaluation. |
 
 ## Discovery pipeline
@@ -41,6 +42,7 @@ Snapshot + ConfigSet
   ├─► unclaimed::scan  ─► owned eligible files under documentation roots without any claim
   ├─► series           ─► match configured series, parse & sort versions
   ├─► case::collisions ─► sibling case-folding collisions on owned paths and ancestor dirs
+  ├─► include::unmatched_escapes ─► `include` patterns with a backslash that match no tracked path
   ├─► sort & dedup diagnostics
   └─► populate Unclaimed::inherit_from via Inventory::predecessor
         │
