@@ -5,8 +5,9 @@
 //! 1. [`select_context`] picks the context the caller asked for, or the
 //!    default context: the repository's own `default` if it declares one,
 //!    otherwise the built-in context of [`default_context`].
-//! 2. [`validate_context`] and [`validate_rules`] check contexts and scoped
-//!    rules against the declared classes.
+//! 2. [`validate_context`] checks each context, and its rules with
+//!    [`validate_rules`], against the declared classes. Scoped rules are
+//!    checked when their configs load.
 //! 3. [`judge`] gives each document an [`Outcome`](crate::model::Outcome),
 //!    with the rule or fallback behind every fact.
 //! 4. A [`Summary`] collects the outcomes and the errors, and

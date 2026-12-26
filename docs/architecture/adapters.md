@@ -112,6 +112,6 @@ Lockfiles use deterministic pretty-printed JSON (`SCHEMA = 1`) with relative key
   - Never overwrite an unreadable existing frontmatter declaration.
   - Keep `scan.rs` operating on `&[u8]` and keep `mark_continuations` per-entry.
   - Preserve `(previous_project, previous)` vs. `(project, document)` separation during renames and cross-project moves.
-  - Keep 1-based line arithmetic consistent (opening `---` is line 1; body index `i` is line `i + 2`; `whole.rs` adds `+ 1` to `serde_saphyr`'s span line).
+  - Keep 1-based line arithmetic consistent (opening `---` is line 1; body index `i` is line `i + 2`; `whole.rs` counts the `\n` before a span's byte offset and adds `2`, since `serde_saphyr` also counts a lone `\r` as a line break).
 - **Preserve lockfile write-side guarantees:** Always re-validate inside `to_bytes_in_project`, and do not sort `classes`, `owners`, or `retired` tombstones.
 - **Keep `adapters` below `config` and `claims`:** `adapters/declaration.rs` compiles patterns with `model::SourceGlob::compile_project`, and the frontmatter adapter quotes values and reads scalars back with `yaml::quote` and `yaml::scalar_at`, because `config` and `claims` both build on `adapters`. Errors carry `model::Position`, printed with `Position::in_words` (`line L, column C`).

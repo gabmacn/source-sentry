@@ -43,6 +43,7 @@ Snapshot + ConfigSet
   ├─► series           ─► match configured series, parse & sort versions
   ├─► case::collisions ─► sibling case-folding collisions on owned paths and ancestor dirs
   ├─► include::unmatched_escapes ─► `include` patterns with a backslash that match no tracked path
+  ├─► read::unread_declarations ─► declarations in UTF-16 or UTF-32 that are not read
   ├─► sort & dedup diagnostics
   └─► populate Unclaimed::inherit_from via Inventory::predecessor
         │
@@ -58,7 +59,7 @@ Notice the scope boundary: `sources::resolve` resolves against `tracked` (the **
 
 Every collection in `Inventory` is deterministically sorted so repeated discoveries of the same snapshot are value-equal:
 
-- `lockfiles`: sorted by `path`, including unparsable lockfiles with `parsed: false` so mutations never overwrite corrupt files.
+- `lockfiles`: the project's own in path order, including unparsable lockfiles with `parsed: false` so mutations never overwrite corrupt files, then each enclosing lockfile that holds entries for the project's documents.
 - `claims`: sorted by `(document, declared_in, field)`. All claims of a double-claimed document are retained.
 - `tombstones`: sorted by `(document, lockfile)` in both discovery and merged inventories. Entries sharing that key keep their stored order.
 - `elsewhere`: `BTreeMap<DocumentId, BTreeSet<Location>>` of remote identities claimed in other projects.

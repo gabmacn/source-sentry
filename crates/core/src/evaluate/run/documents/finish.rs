@@ -188,8 +188,8 @@ impl Finisher<'_> {
 	/// The count starts at the stored instant of its last reread, or, for a
 	/// document never reread, at its declaration's clock. A declaration that
 	/// exists only in the working tree counts from the instant of evaluation,
-	/// provisionally, so that it can make the document `reread-due` but not
-	/// `reread-overdue`.
+	/// provisionally. Its first due date is then after that day, so the
+	/// document is not yet `reread-due`.
 	fn reread(
 		&mut self,
 		claim: &Claim,

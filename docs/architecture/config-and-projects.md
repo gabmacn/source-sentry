@@ -63,7 +63,7 @@ Every YAML config file passes through:
 
 1. UTF-8 validation (`NotUtf8`).
 2. `diagnose::deserialize::<RawFile>` using `yaml::strict_options()` + `no_schema = true` wrapped in `serde_path_to_error`.
-   - **Spanned-shape invariant:** Every field in `RawFile`, `RawDefine`, `RawDocuments`, `RawAdapter`, and `RawSeries` is wrapped in `Field<T>` (`Absent | Null(Position) | Value(Located<T>)`) and every map value / sequence element in `Item<T>` (`Spanned<T>`), stopping at unspanned model types (`Rule`, `Context`, `Schedule`, enums). `diagnose::render_setting` strips the synthetic `"value"` path segment introduced by `serde_saphyr::Spanned`.
+   - **Spanned-shape invariant:** Every field in `RawFile`, `RawDefine`, `RawDocuments`, `RawAdapter`, and `RawSeries` is wrapped in `Field<T>` (`Absent | Null(Position) | Value(Located<T>)`) and every map value / sequence element in `Item<T>` (`Spanned<T>`), stopping at unspanned values (`Schedule`, enums). `RawContext` and `RawRule` span only their `rules` and `classes`; `fallback`, `facts`, `outcome` and the single classes of a rule have no position of their own. `diagnose::render_setting` strips the synthetic `"value"` path segment introduced by `serde_saphyr::Spanned`.
    - Type wrappers check the scalar type resolved by YAML, including supported explicit tags. Without a tag, a quoted scalar is text and a bare number or boolean has its own type.
 3. Semantic conversion (`Converter`):
    - Rejects keys forbidden for `ConfigKind` (`ForbiddenSetting`) and explicit empty/`null` values (`EmptyValue`, while allowing an empty file and `cadence: null` / `reread: null`).
@@ -123,7 +123,7 @@ Merge rules per setting:
 
 ## Modifying this subsystem
 
-- **Preserve the `Spanned` / `render_setting` invariant:** Every new field in `RawFile` or nested raw structs must be wrapped in `Field<T>`, and every map value / sequence element in `Item<T>`, stopping at unspanned model types. Breaking this breaks `diagnose::render_setting`'s `"value"` stripping.
+- **Preserve the `Spanned` / `render_setting` invariant:** Wrap every new field in `RawFile` or a nested raw struct that needs a position in `Field<T>`, and every such map value or sequence element in `Item<T>`. Nothing below an unspanned value may be spanned. Breaking this breaks `diagnose::render_setting`'s `"value"` stripping.
 - **Checklist for adding a top-level config key:**
   1. Add it to `TOP_LEVEL_KEYS`, `ConfigKind::allows`, and `ConfigKind::belongs_elsewhere` in `parse.rs`.
   2. Add it to `RawFile`, `Parsed`, and `Converter::file` in `parse.rs`.

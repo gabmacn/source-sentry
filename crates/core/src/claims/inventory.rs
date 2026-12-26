@@ -29,8 +29,9 @@ pub struct Inventory {
 	pub time_zone: String,
 	/// The snapshot this inventory describes.
 	pub revision: Revision,
-	/// Every lockfile, local and remote, sorted by path, including those that
-	/// failed to parse.
+	/// Every lockfile of the project, local and remote, in path order,
+	/// including those that failed to parse, then each enclosing lockfile that
+	/// holds entries for the project's documents.
 	pub lockfiles: Vec<LockfileInfo>,
 	/// Every claim, sorted by document, then by the file and field that
 	/// declare it. A document with more than one claim has a

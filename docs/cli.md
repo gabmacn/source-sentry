@@ -183,7 +183,7 @@ series' own schedule is an `invalid-config` error that points to the
 config's own `schedule`, and a whole-document reread dated after `--at`, on
 a document with a reread schedule, is a `future-reread` configuration error
 at its `reviewed` field. Deadlines and series windows are also checked
-when the inherited grace, repository time zone and relevant clocks are
+when the inherited grace, the project's time zone and the relevant clocks are
 resolved; a valid cadence can still lack a required future due date.
 
 The report gate and the continue gate are two invocations, which differ only
@@ -197,12 +197,11 @@ Context production · 2026-11-07 19:00 CET (Europe/Berlin) · working tree on 4f
 fail  docs/privacy.md              overdue (missed review by 2026-11-03 CET)
       db/schema.sql changed in 7d2e9b0, counted from 2026-10-20 CEST
       production: privacy + stale → fail (.source-sentry/source-sentry.yaml:24)
+      warning  empty-pattern  docs/source-sentry.lock:31  `/db/legacy/*.sql` matches no tracked file
 warn  docs/onboarding.md           unattested since 2026-10-30 CET
 note  docs/architecture.md         stale (review by 2026-11-16 CET)
       services/api/src/routes.rs changed in 3b8e1f4, counted from 2026-11-05 CET
 note  audits: security-audits      missed the window ending 2026-09-01 CEST
-
-warning  empty-pattern  docs/source-sentry.lock:31  `/db/legacy/*.sql` matches no tracked file
 
 1 failing · 1 warning · 2 notices · 9 passing · exit 2
 ```
@@ -1456,9 +1455,9 @@ was deleted only from the working tree is still in the index, so creating it
 again marks nothing.
 
 A command refuses to create a lockfile that was deleted only from the working
-tree while git's index still holds entries of it that would be lost. `track`
-and `rename` also refuse to declare a document on file or in another lockfile
-while an entry of it stands in such a lockfile. The message names those
+tree while git's index still holds entries of it that would be lost. `track`,
+`init` and `rename` also refuse to declare a document on file or in another
+lockfile while an entry of it stands in such a lockfile. The message names those
 documents and prints two commands: `git restore`, which brings the lockfile
 back, and `git rm --cached`, which stages its deletion if the entries are
 meant to go. A lockfile that `track --from` or `rename`

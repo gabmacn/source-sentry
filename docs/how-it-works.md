@@ -410,8 +410,8 @@ that introduced it, as the clock of an unattested document does: it is due
 on the first date of its schedule after it was tracked. A schedule's dates
 begin at its `dtstart`, so a `dtstart` after that is itself the first due
 date. A declaration not yet committed counts from the instant of the check,
-provisionally, as a change not yet committed does: it can make the document
-`reread-due`, but never `reread-overdue`.
+provisionally, as a change not yet committed does. Its first due date is
+then after the day of the check, so the document is not yet `reread-due`.
 
 > **Why.** A document tracked later still gets a full interval, and a
 > future `dtstart` gives existing documents time when the setting is
@@ -922,8 +922,10 @@ tracked by identity:
 Remote documents are kept in one lockfile per **owner**, under
 `.source-sentry/remotes/`. The owner's name is the lockfile's name without
 `.lock`. A valid name starts with an ASCII letter, digit, `-` or `_`, and
-can also contain `.` after the first character. A file named just `.lock`
-or `.yaml` in that directory is an owner file with an invalid empty name.
+can also contain `.` after the first character. A name that Windows reserves
+for a device is not valid: `con`, `prn`, `aux`, `nul`, `com1` to `com9` or
+`lpt1` to `lpt9`, in any case, alone or before a `.`. A file named just
+`.lock` or `.yaml` in that directory is an owner file with an invalid empty name.
 `check` and `migrate` report the invalid name.
 
 > **Why.** Conflicts follow the people who edit, not the services that

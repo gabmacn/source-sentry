@@ -72,7 +72,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
                                     │
          ┌──────────────────────────┴───────────────────────────┐
          ▼ (no repo needed)                                     ▼
-   completions                                          Workspace::open(-C)
+   completions                                          Workspace::open_current(-C)
                                                                 │
                                                   set scope (project / document)
                                                                 │
@@ -104,7 +104,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 |---|---|---|---|---|
 | `0` | `SUCCESS` | Below `--fail-on` | Applied, no-op, or `--dry-run` | Completed (or quit in `review`) |
 | `1` | `NOT_CONFIRMED` | `warn` outcome (at `--fail-on warn`) | Declined or non-TTY without `--yes` | Non-TTY in `review` |
-| `2` | `REFUSED` | `fail` outcome | Domain refusal (`MutateError`) | Unmatched target (`explain`), domain refusal (`diff`) or startup refusal (`review`) |
+| `2` | `REFUSED` | `fail` outcome | Domain refusal (`MutateError`) | Unmatched target (`explain`), domain refusal (`diff`), or startup refusal or refused answer (`review`) |
 | `3` | `CONFIGURATION` | Config or integrity error | Config or integrity error | Config/integrity error (`impact` still prints partial results) |
 | `4` | `OPERATIONAL` | Operational or write failure | Operational, `ApplyError`, or write failure | Operational or write failure |
 | `64` | `USAGE` | Invalid CLI usage | Invalid CLI usage | Invalid CLI usage |
@@ -130,7 +130,7 @@ The command checks that the plan was written and flushed before asking for confi
 
 ### Round-trip `diff` to `attest` binding
 
-`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). The selector is resolved from the directory where the command is meant to run, because `Workspace::selected_pattern`, which `untrack` shares, reads a relative pattern from there before it tries the declared spelling. `quote::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths. When a selected source is an unrecorded empty pattern (`SourceDiff::is_unrecorded_empty_pattern`), which `attest` always refuses, or when `attest` cannot write the file that holds the declaration (`recording_refusal`), `diff` emits no command, and the JSON `attest` is `null`. It is also `null` when `command_selector` finds no spelling that selects a pattern from the project root: a pattern without wildcards can be selected from a subdirectory by its declared spelling, while at the root each of its spellings also names a declared path to the same file, which `selected_source` refuses as ambiguous. The human command starts in the current directory, where the typed selector itself always qualifies.
+`diff` constructs an exact copy-pasteable `attest` command with `--expect` entries bound to the OIDs shown. Before emitting `--source <selector>`, `command_selector` verifies the selector round-trips cleanly through `Workspace::selection_from` (injecting `./` if needed so a path is never misparsed as a pattern of the same spelling). The selector is resolved from the directory where the command is meant to run, because `Workspace::selected_pattern`, which `untrack` shares, reads a relative pattern from there before it tries the declared spelling. `quote::shell_word` quotes arguments safely for both POSIX shells and PowerShell. In JSON mode, the emitted `attest` argument list is anchored to the document's project root using `/` or `:/` paths. When `attest` would refuse a selected source as it stands (`SourceDiff::is_refused`: an unrecorded empty pattern, or a source with an unmerged file), or when `attest` cannot write the file that holds the declaration (`recording_refusal`), `diff` emits no command, and the JSON `attest` is `null`. It is also `null` when `command_selector` finds no spelling that selects a pattern from the project root: a pattern without wildcards can be selected from a subdirectory by its declared spelling, while at the root each of its spellings also names a declared path to the same file, which `selected_source` refuses as ambiguous. The human command starts in the current directory, where the typed selector itself always qualifies.
 
 ## Interactive review architecture
 
@@ -173,7 +173,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 - **Caching and idle prefetching:** `App` compares documents against the current evaluation's `WorkingTreeSnapshot`, caches `Rc<Shown>` entries across reloads whenever stamp, outcome, facts, declaration, placement, and file text are unchanged, and prefetches upcoming documents inside `events()` whenever `event::poll(Duration::ZERO)` reports idle. Writes always open a fresh snapshot and enforce expectations.
 - **Undersized terminal guard:** When the terminal shrinks below `80×20`, `App` (through `layout.fits`) blocks all input except `q` and `Ctrl-C` while preserving armed answers and modal overlays. Any unrecognized key (`Key::Other`) withdraws an armed answer without acting.
 - **Terminal teardown guarantees:** `take_over`, `hand_back` (used around external editor launches), and `release_mouse_on_panic` guarantee raw mode, alternate screen, and mouse capture are restored on normal exit, errors, editor hand-off, and panics.
-- **Two-part closing (`closing.rs`):** Immediately after leaving the alternate screen, `review` prints `Part::Known` (emblem, recorded counts, and `checking…`), then runs a final `Session::refresh()` so external edits and cascades are reported truthfully. When terminal width permits, it moves the cursor up to overwrite the `Remaining` line in place before printing `Part::Evaluated`.
+- **Two-part closing (`closing.rs`):** Immediately after leaving the alternate screen, `review` prints `Part::Known` (emblem, recorded counts, and `checking…`) if it fits the terminal's width, then runs a final `Session::refresh()` so external edits and cascades are reported truthfully. It then moves the cursor up to overwrite the `Remaining` line in place before printing `Part::Evaluated`. If `Part::Known` did not fit, the whole closing is printed after the refresh. Under `--quiet`, each part is printed plainly and nothing is overwritten.
 
 ## Notable design choices
 
