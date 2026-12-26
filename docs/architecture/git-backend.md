@@ -44,7 +44,7 @@ Two invariants govern every module in `crates/git/`:
 
 ## Hybrid `git2` and `git` CLI split
 
-Source Sentry deliberately combines `git2` (vendored libgit2 with `unstable-sha256` enabled) with targeted invocations of the `git` executable:
+Source Sentry deliberately combines `git2` (vendored libgit2, which reads SHA-1 and SHA-256 repositories) with targeted invocations of the `git` executable:
 
 - **`git2` handles in-process object and graph reads:** `find_blob`, `find_commit`, `find_tree`, `revparse_single`, `head`, `CommitSnapshot` tree traversal, `FirstParentWalk` history traversal, and SHA-1 native blob hashing.
 - **The `git` CLI handles working-tree semantics and environment parity:**

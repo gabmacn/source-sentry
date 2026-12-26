@@ -242,6 +242,9 @@ that version's section, so a release cannot be made without one.
   `Diagnostic::concerns` say whom an error is about. In the
   `source-sentry-git` crate, `PathCommit::committed` is a timestamp and
   replaces `date`.
+- `git2` is updated to 0.22, which brings libgit2 2.0, and `serde_json`
+  to 1.0.157. Repositories that store refs as `reftable` are still
+  refused.
 
 ### Fixed
 

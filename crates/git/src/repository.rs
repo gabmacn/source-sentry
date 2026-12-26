@@ -34,9 +34,8 @@ pub struct ReviewerNames {
 /// write plans and [`GitRepository::reviewer_names`]. History and
 /// committed snapshots need only `git2`.
 ///
-/// Both SHA-1 and SHA-256 repositories can be opened. SHA-256
-/// needs `git2`'s `unstable-sha256` feature, which the workspace enables;
-/// object IDs carry the repository's algorithm throughout.
+/// Both SHA-1 and SHA-256 repositories can be opened. Object IDs carry the
+/// repository's algorithm throughout.
 pub struct GitRepository {
 	repository: git2::Repository,
 	git: Git,
@@ -695,14 +694,9 @@ fn reftable_failure(git_dir: &Path) -> BackendError {
 
 /// A repository that `git2` could not open at `path`.
 fn open_failure(path: &Path, source: git2::Error) -> BackendError {
-	let hint = if source.message().contains("object format") {
-		"; reading SHA-256 repositories needs git2's `unstable-sha256` feature"
-	} else {
-		""
-	};
 	caused(
 		BackendErrorKind::Git,
-		format!("cannot open a git repository at {}{hint}", path.display()),
+		format!("cannot open a git repository at {}", path.display()),
 		source,
 	)
 }

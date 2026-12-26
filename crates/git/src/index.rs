@@ -1,7 +1,7 @@
 //! The index's membership, as `git ls-files` reports it.
 //!
 //! The index is read through the `git` executable rather than `git2`, because
-//! libgit2 1.9 rejects a sparse index (`sdir`) and a split index (`link`) as
+//! libgit2 2.0 rejects a sparse index (`sdir`) and a split index (`link`) as
 //! unsupported mandatory extensions, and a sparse checkout is exactly what
 //! snapshots must support.
 

@@ -85,8 +85,7 @@ pub(crate) fn blob_oid(
 				})?;
 			object_id(oid, algorithm)
 		}
-		// `git2` 0.21 hashes SHA-256 only with its unstable feature, so this
-		// computes git's object hash directly: `blob <size>\0<content>`.
+		// Git's object hash, computed directly: `blob <size>\0<content>`.
 		HashAlgorithm::Sha256 => {
 			let mut hasher = Sha256::new();
 			hasher.update(format!("blob {}\0", content.len()).as_bytes());
