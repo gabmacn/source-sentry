@@ -105,7 +105,8 @@ A lockfile has three keys:
 
 Unknown fields and duplicate object keys are errors. Local document keys
 must already be canonical: no leading or trailing `/`, `.`, `..` or empty
-components, and no file named `source-sentry.lock`. Only the nearest ancestor
+components. A key cannot name a file called `source-sentry.lock`, an owner
+lockfile, or a bare `.source-sentry/remotes/.yaml`. Only the nearest ancestor
 lockfile may list or retire a document. A retired path may be reused, so a key
 may appear in both `documents` and `retired`. Retiring it again adds another
 tombstone, keeping every earlier seal, completion and rename list. Empty
@@ -188,7 +189,10 @@ A remote lockfile tracks documents that live outside the repository. There is
 one per owner, beside an optional config of the same name that sets defaults
 for its documents. The owner name in `<owner>.lock` and `<owner>.yaml` uses
 ASCII letters, digits, `-`, `_` and `.`, with a letter, digit, `-` or `_`
-first. In the project's `.source-sentry/remotes/` directory, a bare `.lock`
+first. It cannot be a name that Windows reserves for a device: `con`, `prn`,
+`aux`, `nul`, `com1` to `com9` or `lpt1` to `lpt9`, in any case, alone or
+before a `.`.
+In the project's `.source-sentry/remotes/` directory, a bare `.lock`
 or `.yaml` is an owner file with an invalid empty name. The format matches
 a local lockfile, with these differences:
 

@@ -11,9 +11,10 @@ For user-facing path spelling rules, see [`../how-it-works.md`](../how-it-works.
 | `crates/core/src/model/mod.rs` | Module declarations and flat re-exports of all model types, error enums, and path helpers. |
 | `crates/core/src/model/path.rs` | Canonical `RepoPath`, `PathError`, source resolution (`resolve_source`, `resolve_project_source`, `resolve_rooted`), and `directory`, which writes a directory as its path or `.` for the root. |
 | `crates/core/src/model/glob.rs` | Pattern sources (`SourceGlob`, `PatternProblem`): resolved, compiled and expanded over tracked paths. |
+| `crates/core/src/model/glob/alternatives.rs` | Brace alternatives of a pattern source: parsing, normalizing and matching, with `..` resolved in `alternatives/parents.rs` and respelling in `alternatives/spelling.rs`. |
 | `crates/core/src/model/position.rs` | `Position`, a 1-based line and column, with two printed forms: `compact` (`L:C`, after a file name) and `in_words` (`line L, column C`). |
 | `crates/core/src/model/display.rs` | `PathDisplay` lets callers choose how a message renders paths and document identities. `RecordedPaths` uses the repository's spelling. |
-| `crates/core/src/model/owner.rs` | The remote owner-name rule (`is_owner_name`, `OWNER_NAME_RULE`): ASCII letters, digits, `-`, `_` and `.`, not starting with `.`. |
+| `crates/core/src/model/owner.rs` | The remote owner-name rule (`is_owner_name`, `OWNER_NAME_RULE`): ASCII letters, digits, `-`, `_` and `.`, not starting with `.`, and not a name that Windows reserves for a device. Also `OwnerProblem`, why an owner identifier is refused. |
 | `crates/core/src/model/rebase.rs` | Re-expressing relative path and pattern spellings across directories (`rebase_path`, `rebase_pattern`, `RebaseError`). |
 | `crates/core/src/model/oid.rs` | Algorithm-tagged git IDs (`HashAlgorithm`, `ObjectId`, `CommitId`, `OidError`). |
 | `crates/core/src/model/identity.rs` | Local and remote document identities (`DocumentId`, `RemoteIdentity`, `Service`, `IdentityError`). |
@@ -123,5 +124,5 @@ The dependencies of `model` are `std`, `serde`, `jiff`, `globset`, `regex`, `thi
 - **Keep rebasing synchronized:** Changes to forbidden path prefixes in `path.rs` must stay aligned with `protect_relative` in `rebase.rs`, and the glob metacharacter list must stay aligned with `globset` settings.
 - **Extension points:**
   - Adding a `Fact`: update `Fact`, `Fact::name`, evaluation logic, default policy contexts, and report serialization.
-  - Adding a remote `Service`: update `Service`, `Service::name`, `RemoteIdentity::from_str`, and URL validation in `adapters`.
+  - Adding a remote `Service`: update `Service`, `Service::ALL` and `Service::name`; `RemoteIdentity::from_str` follows from `ALL`.
   - Adding a `Declaration` field: insert alphabetically, make optional fields skip default on serialize, enforce placement rules in `adapters`, and check lockfile schema compatibility.

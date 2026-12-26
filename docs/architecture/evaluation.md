@@ -10,11 +10,12 @@ For the user-facing rules on clocks, schedules, reread schedules, and series win
 |---|---|
 | `crates/core/src/evaluate/mod.rs` | Public facade exporting `cadence`, `changes`, `clock`, `schedule`, `settings`, and `run`'s entrypoints (`check`, `context_errors`, `unloadable`). |
 | `crates/core/src/evaluate/settings.rs` | Merges a document's `Declaration` over `DocumentDefaults` into `EffectiveSettings` with per-field `SettingOrigin` attribution. |
-| `crates/core/src/evaluate/schedule.rs` | `EffectiveSchedule`, `Deadline`, `DeadlineKind` (`Change`, `Reread`), `deadline`, and `reread_deadline`, re-exporting `ScheduleError`, `written_rules`, `invalid_rules`, and `add_days` from `crate::schedule`. |
+| `crates/core/src/evaluate/schedule.rs` | `EffectiveSchedule`, `Deadline`, `DeadlineKind` (`Change`, `Reread`), `deadline`, and `reread_deadline`, re-exporting `ScheduleError`, `TimeZone`, `written_rules`, `invalid_rules`, and `add_days` from `crate::schedule`. |
 | `crates/core/src/evaluate/schedule/recurrence.rs` | Re-exports `Recurrence` and `HORIZON_DAYS` from `crates/core/src/schedule/recurrence.rs` for the evaluation's schedule module. |
 | `crates/core/src/schedule.rs` | Recurrence validation below `config` and `claims`: `ScheduleError`, `written_rules`, `invalid_rules`, and `add_days`. Configs and discovery validate every written schedule through it. |
 | `crates/core/src/schedule/recurrence.rs` | `Recurrence` wrapping `rrule` (isolating `chrono`), strict date-only RFC 5545 validation, 400-year horizon (`HORIZON_DAYS = 146_097`), and lazy memoized expansion (`Arc<Mutex<Expansion>>`). |
-| `crates/core/src/evaluate/schedule/zone.rs` | `TimeZone` wrapping `jiff` with bundled tzdb, exact case-sensitive IANA matching, `local_date`, and DST-safe `start_of_day`. |
+| `crates/core/src/schedule/recurrence/week_numbers.rs` | Week-number selection for yearly rules with a negative `BYWEEKNO`, counted from the end of each week-numbering year. |
+| `crates/core/src/schedule/zone.rs` | `TimeZone` wrapping `jiff` with bundled tzdb, exact case-sensitive IANA matching, `local_date`, and DST-safe `start_of_day`. |
 | `crates/core/src/evaluate/cadence.rs` | Pure series cadence evaluator: overlapping `(d_{k-1}, d_k + grace]` windows, greedy earliest-window completion credits, and `overdue` vs. `missed` classification. |
 | `crates/core/src/evaluate/clock.rs` | First-parent walk engine (`trailing_runs`), suffix-minimum timestamp dating, 24-hour `FUTURE_TOLERANCE`, `BlobLookup` path deduplication, `drift` / `drift_sources`, and `introduced_at`. |
 | `crates/core/src/evaluate/run.rs` | Single-project pipeline (`check_within`), `Coverage` (`Project` vs. `Cited`), `unloadable`, `judge_all`, `mark_awaiting_seal`, and unclaimed subject construction. |
@@ -74,7 +75,7 @@ evaluate::check(snapshot, history, configs, inventory, at, context)
 
 - Maintains `suffix_minimum = min(committer_time)` across all commits from `from` through the current commit.
 - Deduplicates all active predicates' paths into one `History::blobs_at(commit, &paths)` call via `BlobLookup`, rebuilding `BlobLookup` whenever a predicate finishes.
-- Each predicate stops on its first `false` commit; the entire walk ends as soon as no predicate remains active.
+- Each predicate stops on its first `false` commit, or at the commit where `RunPredicate::ends_at` completes its run; the entire walk ends as soon as no predicate remains active.
 
 Outcome mapping per predicate:
 
@@ -93,7 +94,7 @@ Within that 24-hour tolerance (`start > at`), `ClockContext::clamped` clamps `du
 
 ### Provenance across moves, lockfiles, and renames (`run/history.rs`, `provenance.rs`)
 
-Every project evaluation executes at most **two** history walks: `drifts` (drifted path sources, drifted pattern matches, and removed pattern members) and `starts` (unattested declarations, unattested sources, newly added pattern matches, never-reread declarations, and series completion markers).
+Every project evaluation executes at most **two** history walks: `drifts` (drifted path sources, drifted pattern matches, and removed pattern members) and `starts` (unattested declarations, unattested sources, patterns that match no file, newly added pattern matches, never-reread declarations, series completion markers, and the introduction of each drifted source or removed member, searched no further back than its drift).
 
 To ensure moves and renames never reset clocks:
 
@@ -140,7 +141,7 @@ The `display_*` methods write instants and dates for people in the project's zon
 
 ### Reread schedules (`reread_deadline`, `Finisher::reread`)
 
-- Applies to live documents in the target project (`Coverage::Project`) that have `schedule.reread` set and are not `awaiting-seal`.
+- Applies to live documents in the target project (`Coverage::Project`) that have `schedule.reread` set, are not missing and are not `awaiting-seal`.
 - Base instant is `declaration.reviewed.at` if ever reread, else the declaration's `Condition::Declared` clock (clamped to `at` if committed, provisional `at` if uncommitted). Stored `reviewed.at > at` is a `FutureReread` configuration error.
 - Due date is the first occurrence strictly after `local_date(base)` (`next_on_or_after(local_date(base) + 1)`). Grace does not apply.
 - Produces `Fact::RereadDue` and `Fact::RereadOverdue`, which **never** propagate to downstream documents.

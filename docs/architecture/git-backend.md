@@ -15,10 +15,11 @@ Two invariants govern every module in `crates/git/`:
 
 | File | Responsibility |
 |---|---|
-| `crates/git/src/lib.rs` | Public API surface: `GitRepository`, `ReviewerNames`, `WorkingTreeSnapshot`, `CommitSnapshot`, `ApplyError`, `Unwritable`, `AssumeUnchangedPlaceholder`, `PathCommit`, `PathCommits`. |
+| `crates/git/src/lib.rs` | Public API surface: `GitRepository`, `ReviewerNames`, `WorkingTreeSnapshot`, `CommitSnapshot`, `ApplyError`, `CheckedApplyError`, `Unwritable`, `AssumeUnchangedPlaceholder`, `PathCommit`, `PathCommits`. |
 | `crates/git/src/repository.rs` | Repository opening (`open`, `open_from_env`), `HEAD` and revision resolution, git configuration queries (including `reviewer_names`, the raw values of `source-sentry.reviewer` and `user.name`), working-tree status helpers, temporary-index detection, and alternate object database attachment. |
 | `crates/git/src/discover.rs` | Environment-honouring discovery via `git rev-parse --path-format=absolute` and `git count-objects -v` to resolve `git_dir`, `common_dir`, `objects`, `work_dir`, `prefix`, and `GIT_ALTERNATE_OBJECT_DIRECTORIES`. |
 | `crates/git/src/command.rs` | Bound and unbound `git` subprocess execution, common environment settings that disable replacement refs and lazy fetches, concurrent stdin/stdout piping, and Windows long-path diagnostics. |
+| `crates/git/src/quote.rs` | Unquotes the C-style quoted strings that git prints. |
 | `crates/git/src/ids.rs` | Conversions between `git2::Oid` / `git2::ObjectFormat` and `ObjectId` / `HashAlgorithm`, plus native in-memory blob hashing (`blob_oid`) for SHA-1 and SHA-256. |
 | `crates/git/src/error.rs` | `Failure` error wrapper and mapping of `git2` missing-object errors to `BackendErrorKind::MissingObject`. |
 | `crates/git/src/advice.rs` | `AssumeUnchangedPlaceholder`, the `BackendError` source whose message advises a git command. It names the command as a core `Suggestion`, which the caller's `RenderContext` spells. |
@@ -31,11 +32,15 @@ Two invariants govern every module in `crates/git/`:
 | `crates/git/src/attributes/origin.rs` | Git-compatible `.gitattributes` stack evaluator used to locate the defining line of an unsupported filter or disambiguate reserved filter driver names. |
 | `crates/git/src/attributes/wildmatch.rs` | Byte-level port of git's `wildmatch` matcher (`**`, POSIX character classes, bracket ranges, ASCII casefolding) used by `attributes/origin.rs`. |
 | `crates/git/src/lfs.rs` | Native streaming Git LFS clean-filter implementation (`clean_file`, `pointer`, `decode`) following the Git LFS 3 client and writing `spec/v1` pointers. |
-| `crates/git/src/eol.rs` | Detection of kept-CRLF index entries (`kept_index_crlf`) via bounded-batch `git ls-files -z --eol` queries. |
+| `crates/git/src/eol.rs` | Conversion routes and line endings for the kept-CRLF check, via bounded-batch `git ls-files -z --eol` queries (`inspect`), and the check of files with a `working-tree-encoding` (`encoded_crlf_changes`). |
 | `crates/git/src/history.rs` | `History` implementation for `GitRepository`: lazy `FirstParentWalk` reading `<common_dir>/shallow`, `blobs_at`, `blobs_in`, `trees_in`, and `blob`. |
 | `crates/git/src/log.rs` | Path commit listing (`path_commits`) via `git log -z --literal-pathspecs` for interactive review history views. |
 | `crates/git/src/intent.rs` | Pre-checks (`ignored`, `outside_sparse_checkout`) and index mutations (`mark`, `unmark`) for newly created files. |
 | `crates/git/src/write.rs` | Five-phase atomic write-plan execution with raw byte-hash verification, staging, re-verification, rollback, and intent-to-add marking. |
+| `crates/git/src/write/inspect.rs` | What is on disk at each target, without following symbolic links. |
+| `crates/git/src/write/verify.rs` | Checks of every target against the plan, before anything changes and again before each step. |
+| `crates/git/src/write/stage.rs` | New contents written beside their targets, and backup names for deletions. |
+| `crates/git/src/write/commit.rs` | The commit steps in order, and their rollback when a later one fails. |
 
 ## Hybrid `git2` and `git` CLI split
 
@@ -114,7 +119,7 @@ working-tree regular files
                                     ▼
 2. Kept-CRLF pre-filter (eol.rs: route + index CRLF scan + git ls-files -z --eol)
         │
-        ├─ kept CRLF conflict ──► Refusal::CrlfInIndex
+        ├─ kept CRLF conflict ──► Refusal::CrlfInIndex (CrlfInUnmergedIndex if unmerged)
         │
         └─ clean ───────────────► 3. Batched git hash-object --stdin-paths (no -w, LFS disabled)
 ```
@@ -134,7 +139,7 @@ Because `git check-attr` does not report *which* `.gitattributes` file and line 
 
 ### Kept-CRLF in the index (`CrlfInIndex`)
 
-Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `eol.rs` identifies paths that can use automatic conversion and whose index blob may contain CRLF. It queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits) to get the effective conversion route and line endings. This distinguishes boolean attribute states from literal values with the same `git check-attr` spelling. A disagreement produces a CRLF refusal and advice to renormalize the file.
+Under `text=auto` or `core.autocrlf`, `git add` preserves CRLF if the existing index blob already stores CRLF, whereas `git hash-object` ignores the index and normalizes to LF. `Canonicalizer::kept_index_crlf` identifies paths that can use automatic conversion and whose index blob may contain CRLF. For these, `eol::inspect` queries `git ls-files -z --eol` in bounded chunks (`MAX_PATHSPEC_BYTES = 16_000` to stay safely within Windows command-line limits) to get the effective conversion route and line endings. This distinguishes boolean attribute states from literal values with the same `git check-attr` spelling. A disagreement produces a CRLF refusal and advice to renormalize the file.
 
 For a possible disagreement on a path with `working-tree-encoding`, the raw working-tree line endings are insufficient. Git hashes the same bytes with and without automatic line-ending conversion in a scratch repository under the specified encoding. When those hashes agree, the ordinary hash supplies the canonical OID.
 

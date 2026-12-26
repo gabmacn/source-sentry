@@ -106,7 +106,7 @@ Lockfiles use deterministic pretty-printed JSON (`SCHEMA = 1`) with relative key
   1. For a declaration field, update `RawDeclaration` and its conversion in `RawDeclaration::validate` in `adapters/declaration.rs`.
   2. Enforce declaration site restrictions in `validate_fields`, which readers and writers share. For a tombstone field, check its site restrictions in `validate_retired`.
   3. Emit the field deterministically in `adapters/frontmatter/emit.rs`.
-  4. **If the field serializes as a JSON array, add its key name to `ARRAY_FIELDS` in `adapters/lockfile/shape.rs`**—otherwise `shape::check` will reject valid lockfiles.
+  4. **If the field holds an object, or an array of objects, add its key to `Walk::child_role` in `adapters/lockfile/shape.rs`**—otherwise `shape::check` accepts an array written in place of that object.
 - **Maintain strict YAML options everywhere:** Build parser options from `yaml::strict_options()` (plus `no_schema = true` when scalar typing matters) and use `WholeNumber` / `StrictSchedule` for integer fields.
 - **Preserve frontmatter safety invariants:**
   - Never overwrite an unreadable existing frontmatter declaration.

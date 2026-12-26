@@ -32,7 +32,7 @@ For user-facing configuration rules, inheritance, and nested projects, see [`../
 | `Repository` *(displayed as "project config")* | `<project>/.source-sentry/source-sentry.yaml` | `version` *(required)*, `time-zone`, `define`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series`. |
 | `Directory` | `<dir>/source-sentry.yaml` (outside `.source-sentry/`) | `root`, `inherit`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series`. |
 | `Preset` | `<project>/.source-sentry/presets/<name>.yaml` (subfolders allowed) | `define`, plus `imports`, `classes`, `owners`, `schedule`, `documents`, `rules`, `series` (forbids `version`, `time-zone`, `root`, `inherit`). |
-| `Paired` | `<project>/.source-sentry/remotes/<owner>.yaml` (direct children; the owner name must pass `model::is_owner_name`: ASCII letters, digits, `-`, `_` and `.`, not starting with `.`) | **Only** `imports`, `classes`, `owners`, `schedule`—both directly and transitively through imported presets. |
+| `Paired` | `<project>/.source-sentry/remotes/<owner>.yaml` (direct children; the owner name must pass `model::is_owner_name`: ASCII letters, digits, `-`, `_` and `.`, not starting with `.`, and not a name that Windows reserves for a device, such as `con` or `com1`) | **Only** `imports`, `classes`, `owners`, `schedule`—both directly and transitively through imported presets. |
 
 ## Loading and validation pipeline (`load.rs`, `sharing.rs`, `parse.rs`)
 

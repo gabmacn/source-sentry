@@ -1,6 +1,7 @@
 # Defaults for the documents in .source-sentry/remotes/legal.lock, which each
 # document there can still override. The shared name (legal here) uses ASCII
-# letters, digits, '-', '_' and '.', with a letter, digit, '-' or '_' first.
+# letters, digits, '-', '_' and '.', with a letter, digit, '-' or '_' first,
+# and is not a name that Windows reserves for a device, such as con or com1.
 # Only imports, classes, owners and schedule are allowed here, including
 # through every imported preset.
 # Importing documents, rules or series settings is an error. All discovered

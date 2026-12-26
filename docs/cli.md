@@ -515,7 +515,7 @@ Human output, sketched:
 2 files · working tree on 4f3c2a1
 
 direct  docs/auth.md       lockfile · classes api · owners security
-        src/auth.rs, declared as /src/auth/*.rs
+        src/auth.rs, declared as /src/auth*.rs
 via     docs/overview.md   on-file
         cites docs/auth.md, 2 steps from a file
 sealed  docs/v1/spec.md    lockfile
@@ -625,7 +625,8 @@ whether or not anything changed.
   named by `project`, or `null` when `diff` gives no command.
   The document uses
   its project-relative path; source and expectation arguments use rooted
-  spellings, with `:/` for repository paths outside a nested project.
+  spellings: `/` when the document belongs to the repository's own project,
+  and `:/` for every path when it belongs to a nested project.
   A pattern selector keeps its spelling when it selects the same source
   from the project root; otherwise a declared or rooted spelling is used.
   When each of these also names a declared path there, as when a document at
@@ -935,9 +936,9 @@ erase that change; the refusal says so and names the file.
 `a` lists every document that needs review with its outcome and whether its
 current comparison has been seen. `y` records the due ones; `i` includes the
 documents not due yet, which the list tags. The documents that `a` can only
-record by a reread are named under the question and tagged `left out`; `r`
-includes them, each then tagged `reread` and recorded as reread, and `r`
-again leaves them out. The arrow keys, `PgUp`, `PgDn`
+record by a reread are counted under the question and tagged `left out` in
+the list; `r` includes them, each then tagged `reread` and recorded as
+reread, and `r` again leaves them out. The arrow keys, `PgUp`, `PgDn`
 and the wheel scroll the list; any other key that the screen uses goes
 back. A document that cannot be compared is left out. If a source changes
 after confirmation, the batch reports the affected review and continues
@@ -946,9 +947,10 @@ once the cursor stops on it: moved there by a key or a click, or acted on
 while it is shown. The wheel over the sidebar passes over documents
 without seeing them, and a document read ahead is not seen either.
 
-The confirmations of `a` and of picked rows, batch refusal details, a path
-or a name shown whole, the list of projects and the answers that `u` lists
-scroll inside their box when they do not fit. In these boxes the arrow keys,
+The confirmations of `a` and of picked rows, batch refusal details, the
+reason why an answer was not recorded, a path or a name shown whole, the
+list of projects and the answers that `u` lists scroll inside their box when
+they do not fit. In these boxes the arrow keys,
 `PgUp`, `PgDn` and the wheel scroll, and never close the box. The list of
 keys that `?` shows scrolls in the same way on a terminal too short for it;
 where it fits, the arrow keys, `PgUp` and `PgDn` close it.
@@ -1056,8 +1058,10 @@ selection appear in the closing summary.
 When an item of a confirmed batch fails, both modes name the document and
 its error and keep recording the remaining eligible reviews. Line mode
 lists the reviews recorded in the batch, the failures, and which documents
-were not attempted. If the failure is recoverable, the session offers a
-fresh question. A failure that prevents the batch from continuing, such as
+were not attempted. After an item that was refused only because something
+changed, such as a source, the session goes on and asks about it again. Any
+other failure ends the session after the batch, with its status. A failure
+that prevents the batch from continuing, such as
 a failed rollback, leaves the remaining answers unattempted. If a rollback
 fails, the write error explains which changes could not be undone.
 
@@ -1099,9 +1103,9 @@ replacement and before the write, the answer is refused even if the save
 only changed another document's entry. The external save is preserved,
 the staged replacement is discarded, and the refreshed session asks again.
 
-If the review of one document cannot be recorded, for example because one
-of its source patterns has never matched a file, the session shows the
-reason and goes on: line mode asks about the document again, and the full
+If the review of one document, answered on its own, cannot be recorded, for
+example because one of its source patterns has never matched a file, the
+session shows the reason and goes on: line mode asks about the document again, and the full
 screen stays open on it. The error ends the session instead when it
 concerns more than that document, as when a file cannot be written or the
 repository cannot be read. A session that closes while such an answer is
@@ -1236,6 +1240,9 @@ source-sentry migrate [--dry-run] [--yes]
   sources cannot show that it has gone out of date, such as one without
   sources. `--no-reread` writes `reread: null`, which removes an inherited
   reread schedule, as `--no-cadence` writes `cadence: null`.
+- **`--class`** replaces the classes that the document inherits from the
+  configuration. The plan names each inherited class that is dropped; give it
+  with `--class` too to keep it.
 - **`--grace` and `--cadence`** postpone when a stale document is due. Under
   the built-in default context it is a notice until then, and a warning
   from its due day. A cadence batches the reviews of a document that
@@ -1329,7 +1336,9 @@ source-sentry migrate [--dry-run] [--yes]
   project. An explicit remote directory must be a tracked project root
   (the repository root counts); a refusal names the nearest project root.
   An owner's name uses ASCII letters, digits, `-`, `_` and `.`, and does
-  not start with `.`. Plans show resolved projects.
+  not start with `.`. A name that Windows reserves for a device is refused:
+  `con`, `prn`, `aux`, `nul`, `com1` to `com9` or `lpt1` to `lpt9`, in any
+  case, alone or before a `.`. Plans show resolved projects.
 
   A local document's declaration must stay in its own project. To move the
   document between projects, use `git mv` followed by `source-sentry rename`.

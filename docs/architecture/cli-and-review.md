@@ -104,7 +104,7 @@ argv ─► main::parse (clap) ─► output::set_color & Printer
 |---|---|---|---|---|
 | `0` | `SUCCESS` | Below `--fail-on` | Applied, no-op, or `--dry-run` | Completed (or quit in `review`) |
 | `1` | `NOT_CONFIRMED` | `warn` outcome (at `--fail-on warn`) | Declined or non-TTY without `--yes` | Non-TTY in `review` |
-| `2` | `REFUSED` | `fail` outcome | Domain refusal (`MutateError`) | Unmatched target (`explain`) or startup refusal (`review`) |
+| `2` | `REFUSED` | `fail` outcome | Domain refusal (`MutateError`) | Unmatched target (`explain`), domain refusal (`diff`) or startup refusal (`review`) |
 | `3` | `CONFIGURATION` | Config or integrity error | Config or integrity error | Config/integrity error (`impact` still prints partial results) |
 | `4` | `OPERATIONAL` | Operational or write failure | Operational, `ApplyError`, or write failure | Operational or write failure |
 | `64` | `USAGE` | Invalid CLI usage | Invalid CLI usage | Invalid CLI usage |
@@ -171,7 +171,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 ### Full-screen responsiveness and terminal safety
 
 - **Caching and idle prefetching:** `App` compares documents against the current evaluation's `WorkingTreeSnapshot`, caches `Rc<Shown>` entries across reloads whenever stamp, outcome, facts, declaration, placement, and file text are unchanged, and prefetches upcoming documents inside `events()` whenever `event::poll(Duration::ZERO)` reports idle. Writes always open a fresh snapshot and enforce expectations.
-- **Undersized terminal guard:** When the terminal shrinks below `80×20`, `App::fits` blocks all input except `q` and `Ctrl-C` while preserving armed answers and modal overlays. Any unrecognized key (`Key::Other`) withdraws an armed answer without acting.
+- **Undersized terminal guard:** When the terminal shrinks below `80×20`, `App` (through `layout.fits`) blocks all input except `q` and `Ctrl-C` while preserving armed answers and modal overlays. Any unrecognized key (`Key::Other`) withdraws an armed answer without acting.
 - **Terminal teardown guarantees:** `take_over`, `hand_back` (used around external editor launches), and `release_mouse_on_panic` guarantee raw mode, alternate screen, and mouse capture are restored on normal exit, errors, editor hand-off, and panics.
 - **Two-part closing (`closing.rs`):** Immediately after leaving the alternate screen, `review` prints `Part::Known` (emblem, recorded counts, and `checking…`), then runs a final `Session::refresh()` so external edits and cascades are reported truthfully. When terminal width permits, it moves the cursor up to overwrite the `Remaining` line in place before printing `Part::Evaluated`.
 
@@ -189,7 +189,7 @@ Each applied write records pre- and post-write file bytes in a `Step`, through t
 - **Adding order-sensitive paired flags:** `clap` derive does not preserve relative interleaving between two distinct repeated flags; follow the `Cli::from_matches` + `ordered_sources` pattern used for `--source` and `--pattern`.
 - **Extending full-screen `review`:**
   - Keep `screen/app.rs` and `session.rs` completely free of terminal/crossterm/inquire calls.
-  - Translate keys in `screen::translate` (preserving Windows `KeyEventKind::Release` filtering and `AltGr` = `Ctrl+Alt` handling), respect `App::fits`, register hit regions (`Target`) in `screen/draw.rs`, and update `keys_box` and `Overlay::scrolls` for any scrollable overlay.
+  - Translate keys in `screen::translate` (preserving Windows `KeyEventKind::Release` filtering and `AltGr` = `Ctrl+Alt` handling), respect `layout.fits`, register hit regions (`Target`) in `screen/draw.rs`, and update `keys_box` and `Overlay::scrolls` for any scrollable overlay.
   - Measure and wrap text using grapheme cell widths (`changes::expand_tabs`, `text::graphemes`), never byte lengths or `.chars().count()`.
   - Gate 24-bit ANSI styling behind `output::full_colour()`.
 - **Printing paths and commands:** Always format user-facing paths with `Workspace::display_path` and `root_shown` (never canonicalized `root`), and quote shell arguments with `quote::shell_word`.

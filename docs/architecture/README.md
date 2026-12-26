@@ -43,7 +43,7 @@ source-sentry (crates/cli)
 |---|---|
 | `Cargo.toml` | Workspace members, shared package metadata, annotated dependency list (each with a comment naming its job), and workspace lint configuration. |
 | `crates/core/src/lib.rs` | Product and repository-layout constants (`CONFIG_NAME`, `LOCKFILE_NAME`, `DIR_NAME`, `PRESETS_DIR_NAME`, `REMOTES_DIR_NAME`, `CACHE_DIR_NAME`) and top-level module declarations. |
-| `crates/core/src/ports.rs` | Repository read traits (`Snapshot`, `History`), boundary enums (`Revision`, `Canonical`, `Refusal`, `FirstParent`, `BackendError`), and mutation output types (`WritePlan`, `PlannedWrite`, `PlannedDelete`, `BytesHash`). |
+| `crates/core/src/ports.rs` | Repository read traits (`Snapshot`, `History`), boundary enums (`Revision`, `Canonical`, `Refusal`, `FirstParent`, `BackendError`), and mutation output types (`WritePlan`, `PlannedWrite`, `PlannedDelete`, `Precondition`, `BytesHash`). |
 | `crates/core/src/testing.rs` | In-memory `FakeSnapshot` and `FakeHistory` implementations (gated behind `#[cfg(any(test, feature = "testing"))]`) used across workspace tests. |
 
 ## Core pipeline
@@ -71,7 +71,7 @@ Snapshot + History + explicit Timestamp / Reviewer
 
 The pipeline above is the order of work. The order of dependencies between the core's modules is a strict layering, with no module cycles. From lowest to highest:
 
-1. `model`, with the leaf modules beside it: `yaml` (strict YAML options and text helpers), `schedule` (recurrence validation and `ScheduleError`), `ports`, and `testing`;
+1. `model`, with the leaf modules beside it: `yaml` (strict YAML options and text helpers), `schedule` (recurrence validation, `TimeZone` and `ScheduleError`), `graph` (walks over the document and preset graphs), `ports`, and `testing`;
 2. `policy`;
 3. `adapters`;
 4. `config`;
@@ -82,7 +82,7 @@ The pipeline above is the order of work. The order of dependencies between the c
 9. `report`;
 10. `review`, which reads evaluations and comparisons and plans through `mutate`, and which no other module uses.
 
-A module uses only modules below it, through `use crate::...` paths and doc links alike. When a module needs a type from a module above it, the type belongs lower: this is why `Position`, `SourceGlob`, `directory` and the owner-name rule live in `model`, why `quote` and `scalar_at` live in `yaml`, and why recurrence validation lives in `schedule` rather than in `evaluate::schedule`. Tests follow the same order, so a test that needs discovery lives with `claims`, not with `config`.
+A module uses only modules below it, through `use crate::...` paths and doc links alike. When a module needs a type from a module above it, the type belongs lower: this is why `Position`, `SourceGlob`, `directory` and the owner-name rule live in `model`, why `quote` and `scalar_at` live in `yaml`, and why recurrence validation and `TimeZone` live in `schedule` rather than in `evaluate::schedule`. Tests follow the same order, so a test that needs discovery lives with `claims`, not with `config`.
 
 ## Ports: `Snapshot`, `History`, and `WritePlan`
 
@@ -93,7 +93,7 @@ The core communicates with the outside world strictly through `crates/core/src/p
 - **`Snapshot`** represents either the working tree (`Revision::WorkingTree { head }`) or a committed tree (`Revision::Commit(CommitId)`):
   - `paths()` returns all tracked `RepoPath`s in sorted order.
   - `read(path)` returns snapshot bytes; `read_canonical(path, canonical)` returns canonical bytes when reproducible (e.g., undoing CRLF conversion or reading staged objects for clean diffs), or `None` when not reproducible (such as an unstaged `working-tree-encoding`).
-  - `canonical_oids(paths)` batches canonical blob OID computation in input order, returning `Canonical` per path: `Oid(ObjectId)`, or `Refused(Refusal)` with a structured non-hashable condition (`UnsupportedFilter`, `UnsupportedLfsExtension`, `CrlfInIndex`, `Submodule`).
+  - `canonical_oids(paths)` batches canonical blob OID computation in input order, returning `Canonical` per path: `Oid(ObjectId)`, or `Refused(Refusal)` with a structured non-hashable condition (`UnsupportedFilter`, `UnsupportedLfsExtension`, `CrlfInIndex`, `CrlfInUnmergedIndex`, `Submodule`).
 - **`History`** exposes first-parent commit history lazily:
   - `first_parent_walk(start)` returns `impl Iterator<Item = Result<Commit, BackendError>> + '_`, where each `Commit` carries `id`, `committer_time`, and `first_parent: FirstParent::{Commit, Root, Shallow}`.
   - `blobs_at(commit, paths)` batches historical blob OID lookups in input order.
@@ -144,4 +144,4 @@ Source Sentry supports multiple projects inside one repository (such as a monore
 - **Keep `Canonical` distinct from `BackendError`:** Path-level canonicalization conditions that should surface as diagnostics belong in `Canonical`; reserve `BackendError` for operational failures that force exit `4`.
 - **Update both backend and fakes together:** Any change to `Snapshot` or `History` must be implemented in `crates/git` and mirrored in `crates/core/src/testing.rs`.
 - **Respect workspace conventions:** Annotate every new dependency in root `Cargo.toml` with a comment stating its role; keep all three crates' versions synchronized; never use `unsafe`, `.unwrap()`, or unreasoned `#[allow]` attributes (use narrowly scoped `#[expect(..., reason = "...")]` when justified).
-- **Quarantine `chrono`:** Time-zone math uses `jiff` (with `tzdb-bundle-always` so Windows and Linux agree independently of OS tzdata). `chrono` is strictly isolated inside `crates/core/src/schedule/recurrence.rs` to bridge `rrule`.
+- **Quarantine `chrono`:** Time-zone math uses `jiff` (with `tzdb-bundle-always` so Windows and Linux agree independently of OS tzdata). `chrono` is strictly isolated inside `crates/core/src/schedule/recurrence.rs` and its `week_numbers.rs` to bridge `rrule`.

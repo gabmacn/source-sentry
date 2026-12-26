@@ -124,9 +124,10 @@ document stale and it is not due yet:
 ### Reviewing a stale document
 
 1. Run `source-sentry diff <document>`. It shows each source's changes since
-   its last review and ends with an `attest` command. If a selected pattern
-   matches no file and was never attested, it gives no command: correct the
-   pattern or `untrack` it, then run `diff` again.
+   its last review and ends with an `attest` command. When `attest` would
+   refuse, it says why and gives no command. For example, if a selected
+   pattern matches no file and was never attested, correct the pattern or
+   `untrack` it, then run `diff` again.
 2. Read the changes and the document. Edit the document until it is accurate
    again, or confirm that it already is.
 3. Run the printed `attest` command, adding `--reviewer "<your name>" --yes`.
@@ -270,8 +271,9 @@ exits 3.
   a stable `code`. `exit-code` and `gates` repeat the verdict. Each subject
   carries `project`, and its paths are relative to that project.
 - `source-sentry diff <document> --format json` prints the changes of each
-  source and `attest`, the command as a list of arguments. Run that list
-  from the root of the project named by `project`.
+  source and `attest`, the command as a list of arguments, or `null` when
+  there is none to run. Run that list from the root of the project named by
+  `project`.
 - `source-sentry impact <path>... --format json` prints `documents`, each
   with its `project`, its `depth`, `sealed`, and `reached`: the files and
   declared sources that match it, or the document it was reached through.

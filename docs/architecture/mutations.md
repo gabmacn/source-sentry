@@ -29,6 +29,7 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 | `crates/core/src/mutate/track/register.rs` | Resolves a request to a new registration or an extension, registers unclaimed documents, and confirms the result against rediscovery (`register`, `confirm`, `rediscovered`, `on_file_allowed`). |
 | `crates/core/src/mutate/track/extend.rs` | Extends an existing claim in place, adding sources once and merging settings (`extend`, `add`). |
 | `crates/core/src/mutate/track/lockfiles.rs` | Chooses the lockfile that lists a document and enforces lockfile split/merge rules, carrying tombstones (`lockfile_directory`, `prepare_lockfile`). |
+| `crates/core/src/mutate/track/schedule.rs` | Refuses a requested grace period, cadence or reread schedule whose deadline cannot be computed (`deadlines_computable`). |
 | `crates/core/src/mutate/track/declaration.rs` | Builds the unattested declaration a request describes, validating its sources through `declare::sources` (`declaration`). |
 | `crates/core/src/mutate/succession.rs` | Inherits explicit settings and rebased sources from an earlier series member during registration (`inherit`, `Inherited`). |
 | `crates/core/src/mutate/untrack.rs` | Selectively removes declared sources or patterns in place (`untrack`, `UntrackRequest`, `UntrackSummary`). |
@@ -46,7 +47,7 @@ For user-facing mutation rules and confirmation semantics, see [`../how-it-works
 Mutating commands that edit files follow a common six-stage pattern with command-specific steps:
 
 ```text
-1. Repo::new (+ checked_reviewer for actor-recording commands: attest, seal, retire, rename)
+1. Repo::new (+ checked_reviewer for actor-recording commands: attest, seal, retire, rename, and untrack when it completes a series entry)
         │
 2. Preconditions & narrow TOLERATED fatal-diagnostic gate
         │
@@ -64,7 +65,7 @@ Mutating commands that edit files follow a common six-stage pattern with command
 
 Not every command runs every step:
 
-- Commands that record no actor (`track`, `untrack`, `track_from`, `init`) skip `checked_reviewer` while still using `Edits` and `verify::verify`.
+- Commands that record no actor (`track`, `track_from`, `init`, and `untrack` unless it completes a living-series entry) skip `checked_reviewer` while still using `Edits` and `verify::verify`.
 - `migrate` currently validates schema 1 lockfiles through the adapters and checks discovery's diagnostics for their written schedules. It returns an empty `WritePlan` without invoking `Edits` or `verify::verify`.
 
 ### Narrow `TOLERATED` diagnostic gating
@@ -73,7 +74,7 @@ Commands refuse to mutate a document that carries fatal diagnostics (`repo.refus
 
 - `attest` / `diff`: `MissingSource` (still refused if that missing source is selected).
 - `seal` / `track` (new & extend): none.
-- `untrack`: `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`.
+- `untrack`: `MissingSource`, `InvalidSourcePath`, `LockfileSource`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`.
 - `retire`: `MissingDocument`, `MissingRecord`, `MissingSource`, `InvalidSourcePath`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
 - `relocate` (`track_from`): `OutsideAuthority`, `OnFileSource`, `MissingSource`, `InvalidPattern`, `SelfDependency`, `UndeclaredClass`, `DependencyCycle`.
 - `rename`: `MissingDocument`, `MissingRecord`, and the errors of the document's own sources that `untrack` can resolve once the rename is recorded (`MissingSource`, `LockfileSource`, `InvalidPattern`, `SelfDependency`, `DependencyCycle`), plus the series errors of the old path (`InvalidVersion`, `SeriesOverlap`, `DuplicateVersion`), which a rename can resolve. `validate::integrity` refuses those that the new path has.
