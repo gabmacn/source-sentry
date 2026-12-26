@@ -217,6 +217,14 @@ that version's section, so a release cannot be made without one.
   starts, and asks for another in the full screen.
 - In the JSON of `diff`, `attest` is `null` when `attest` would refuse the
   selection, and the text prints no command.
+- A path typed in another letter case than git tracks is still refused, and
+  the message now names the tracked spelling instead of advising `git add`.
+- The plans of `track --class` and `init --class` name the inherited
+  classes that they drop.
+- `check` warns (`empty-pattern`) about a `documents.include` pattern that
+  holds a backslash and matches no tracked file, such as `docs\*.md`, and
+  suggests the spelling with `/`. Before, it left the documents out
+  silently.
 - In the `source-sentry-core` crate, the `History` trait gains a required
   method, `trees_in`. `TimeZone` formats every date that people read, and
   `TimeZone::local_time` is gone. `Diagnostic::documents` and
@@ -489,8 +497,8 @@ that version's section, so a release cannot be made without one.
 - A quote or bracket left unclosed in another frontmatter key no longer
   hides the declaration below it. A lone carriage return above the
   declaration no longer makes it unreadable.
-- A lockfile that starts with a UTF-8 byte order mark can be read, and
-  keeps the mark when it is rewritten.
+- A lockfile that starts with a UTF-8 byte order mark can be read. A
+  command that rewrites it leaves the mark out.
 - `check` and `explain` warn when a UTF-16 or UTF-32 document holds a
   declaration, which is read only in UTF-8.
 - On Windows, tracked files below a directory junction are read, as git
@@ -551,6 +559,13 @@ that version's section, so a release cannot be made without one.
   names whole, and its `?` box scrolls on a short terminal.
 - When the terminal fails during the full-screen `review`, the reviews
   already recorded are still listed.
+- In the full-screen `review`, going back from a batch because a document's
+  text changed names the documents that were not recorded. Quitting at that
+  question reports the failures that the batch had already found and exits
+  non-zero.
+- `diff --format json` no longer fails when a pattern selected from a
+  subdirectory names the same file as a declared path. It shows the pattern,
+  with `attest` as `null`.
 - Bash completes option values that are file names with spaces or glob
   characters, and continues into directories.
 
