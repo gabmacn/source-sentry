@@ -19,8 +19,8 @@
 //! their declared path or pattern, and members by path; the output is
 //! pretty-printed with two-space indentation, one value per line, and ends
 //! with a newline. Writing a parsed canonical lockfile reproduces its bytes,
-//! apart from a byte order mark, which writing never adds; a command that
-//! rewrites a lockfile puts back the mark the lockfile was read with.
+//! apart from a byte order mark: JSON has no place for one, so writing leaves
+//! it out.
 
 mod shape;
 
@@ -542,7 +542,7 @@ fn validate_tombstones(
 
 /// A UTF-8 byte order mark, which some editors write at the start of a file:
 /// Windows PowerShell 5.1's `Set-Content -Encoding UTF8` among them.
-pub(crate) const BOM: &[u8] = b"\xEF\xBB\xBF";
+const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// `bytes` without one leading [`BOM`]. JSON has no place for the mark, so a
 /// lockfile is read from after it, as frontmatter is.

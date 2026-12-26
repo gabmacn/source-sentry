@@ -14,7 +14,7 @@ use crate::mutate::{
 	MutateError, Placement, ScheduleRequest, SourceSpec, Target, TrackRequest,
 	UntrackRequest, track, untrack,
 };
-use crate::ports::Precondition;
+use crate::ports::{Canonical, Precondition, WritePlan};
 
 /// A registration of `document` at `target` with `sources`.
 fn request(
@@ -360,52 +360,89 @@ fn an_explicit_ancestor_directory_is_accepted() {
 }
 
 /// A lockfile that starts with a byte order mark is read, and a rewrite
-/// keeps the mark, as a frontmatter rewrite does. A lockfile without one
-/// does not gain one.
+/// leaves the mark out. The plan expects the bytes that were read, mark
+/// included, so removing the mark in the meantime makes the plan stale.
 #[test]
-fn a_rewritten_lockfile_keeps_its_byte_order_mark() {
+fn a_rewritten_lockfile_loses_its_byte_order_mark() {
 	let owner = ".source-sentry/remotes/legal.lock";
-	for mark in ["\u{FEFF}", ""] {
-		let marked = format!("{mark}{}", lockfile(&[], &[]));
-		let tree = fixture(&[("source-sentry.lock", &marked), (owner, &marked)]);
-		tree.assert_clean();
+	let unmarked = lockfile(&[], &[]);
+	let marked = format!("\u{FEFF}{unmarked}");
+	let tree = fixture(&[("source-sentry.lock", &marked), (owner, &marked)]);
+	tree.assert_clean();
 
-		let local_request =
-			request(local("docs/guide.md"), nearest(), vec![source("/src/a.rs")]);
-		let mut remote_request = request(
-			remote("abstract:video"),
-			Target::Remote {
-				project: crate::model::RepoPath::ROOT,
-				owner: "legal".to_owned(),
-			},
-			vec![source("/src/a.rs")],
+	let local_request =
+		request(local("docs/guide.md"), nearest(), vec![source("/src/a.rs")]);
+	let mut remote_request = request(
+		remote("abstract:video"),
+		Target::Remote {
+			project: crate::model::RepoPath::ROOT,
+			owner: "legal".to_owned(),
+		},
+		vec![source("/src/a.rs")],
+	);
+	remote_request.url = Some("https://example.com/video".to_owned());
+
+	let mut after = tree;
+	for (file, request) in [
+		("source-sentry.lock", local_request),
+		(owner, remote_request),
+	] {
+		let planned =
+			track(&after.snapshot, &after.configs, &after.inventory, &request)
+				.unwrap();
+
+		let saved = Tree::of(
+			after
+				.snapshot
+				.clone()
+				.with_file(file, unmarked.as_bytes())
+				.with_canonical(file, Canonical::Oid(after.canonical(&path(file)))),
 		);
-		remote_request.url = Some("https://example.com/video".to_owned());
+		assert_eq!(saved.try_apply(&planned.plan).err(), Some(path(file)));
 
-		let mut after = tree;
-		for request in [local_request, remote_request] {
-			let planned =
-				track(&after.snapshot, &after.configs, &after.inventory, &request)
-					.unwrap();
-			after = after.apply(&planned.plan);
+		after = after.apply(&planned.plan);
+		assert!(after.text(file).starts_with('{'), "{:?}", after.text(file));
+	}
+
+	after.assert_clean();
+	assert_eq!(
+		after.claim(&local("docs/guide.md")).mode,
+		Mode::LocalLockfile
+	);
+	assert_eq!(
+		after.claim(&remote("abstract:video")).mode,
+		Mode::RemoteLockfile {
+			owner: "legal".to_owned(),
 		}
+	);
+}
 
-		after.assert_clean();
-		assert_eq!(
-			after.claim(&local("docs/guide.md")).mode,
-			Mode::LocalLockfile
-		);
-		assert_eq!(
-			after.claim(&remote("abstract:video")).mode,
-			Mode::RemoteLockfile {
-				owner: "legal".to_owned(),
-			}
-		);
-		for file in ["source-sentry.lock", owner] {
-			let text = after.text(file);
-			assert_eq!(text.starts_with('\u{FEFF}'), !mark.is_empty(), "{text:?}");
-			assert!(text.contains("\"schema\": 1"), "{text:?}");
-		}
+/// A command that changes no entry leaves a lockfile as it is, with its byte
+/// order mark: the mark alone is no reason to write the file.
+#[test]
+fn a_byte_order_mark_alone_plans_no_write() {
+	let owner = ".source-sentry/remotes/legal.lock";
+	let marked = |key: &str| {
+		format!(
+			"\u{FEFF}{}",
+			lockfile(&[(key, r#"{"owners": ["legal"]}"#)], &[])
+		)
+	};
+	let tree = fixture(&[
+		("source-sentry.lock", &marked("docs/guide.md")),
+		(owner, &marked("abstract:video")),
+	]);
+	tree.assert_clean();
+
+	for document in [local("docs/guide.md"), remote("abstract:video")] {
+		let request = TrackRequest {
+			target: None,
+			owners: vec!["legal".to_owned()],
+			..request(document, nearest(), Vec::new())
+		};
+		let planned =
+			track(&tree.snapshot, &tree.configs, &tree.inventory, &request).unwrap();
+		assert_eq!(planned.plan, WritePlan::default());
 	}
 }
 
