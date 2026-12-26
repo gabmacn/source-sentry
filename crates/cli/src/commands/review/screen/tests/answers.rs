@@ -711,12 +711,64 @@ fn an_answer_that_cannot_be_recorded_leaves_the_screen_open() {
 	}
 }
 
+/// A document that is refused in an answer to several, all or picked, is
+/// treated as one answered on its own: the others are recorded and can be
+/// taken back, the screen stays open, and closing the session reports it
+/// unless a later answer recorded it.
+#[test]
+fn a_document_refused_in_a_batch_leaves_the_screen_open() {
+	use crate::exit;
+
+	let all = [Key::Char('a'), Key::Char('y')];
+	let picked = [
+		Key::Extend(true),
+		Key::Extend(true),
+		Key::Char('y'),
+		Key::Char('y'),
+	];
+	for (answer, corrected) in
+		[(&all[..], false), (&all[..], true), (&picked[..], true)]
+	{
+		let repo = Repo::new(json!({
+			"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+			"docs/b.md": {"sources": [{"pattern": "/src/*.zig"}]},
+			"docs/c.md": {"sources": [{"path": "/src/b.rs"}]},
+		}));
+		let original = repo.read("source-sentry.lock");
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut app = App::new(&workspace, &args).unwrap();
+		press(&mut app, answer);
+
+		let rows = drawn(&mut app, 120, 30);
+		assert!(shows(&rows, "Recorded 2 reviews."), "{}", rows.join("\n"));
+		assert!(shows(&rows, "docs/b.md was not recorded: the pattern"));
+		assert_eq!(app.sidebar.open.len(), 1);
+		assert_eq!(app.sidebar.open[0].document.to_string(), "docs/b.md");
+
+		press(&mut app, &[Key::Escape, Key::Char('u'), Key::Char('u')]);
+		assert_eq!(repo.read("source-sentry.lock"), original);
+
+		if corrected {
+			repo.write("src/new.zig", "new\n");
+			repo.git(&["add", "src/new.zig"]);
+			app.edited(Ok(())).unwrap();
+			press(&mut app, &[Key::Char('a'), Key::Char('y')]);
+			assert!(repo.entry("docs/b.md")["sources"][0]["reviewed"].is_object());
+		}
+
+		let closed = super::super::close(&mut app, Ok(None), |_, _| {});
+		assert_eq!(
+			closed.err().map(|failure| failure.code),
+			(!corrected).then_some(exit::REFUSED)
+		);
+	}
+}
+
 /// An error that ends the session keeps its own exit code and names the
-/// answers that could not be recorded before it. A batch that stops on the
-/// same document names it once.
+/// answers that could not be recorded before it. A document that was refused
+/// alone, then in a batch, is named once.
 #[test]
 fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
-	use super::super::app::Flow;
 	use crate::exit::{self, Failure};
 
 	let repo = Repo::new(json!({
@@ -726,6 +778,8 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 	let (workspace, args) = (repo.workspace(), repo.args(&[]));
 	let mut app = App::new(&workspace, &args).unwrap();
 	press(&mut app, &[Key::Char('y'), Key::Enter, Key::Escape]);
+	press(&mut app, &[Key::Char('a'), Key::Char('y')]);
+	assert!(matches!(app.overlay(), Some(Overlay::BatchProblems(_))));
 
 	let failed = Failure::new(exit::OPERATIONAL, "cannot write the lockfile");
 	let failure =
@@ -738,51 +792,58 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 		"{}",
 		failure.message
 	);
-
-	press(&mut app, &[Key::Char('a')]);
-	let Flow::Stop(stopped) = app.key(Key::Char('y')).unwrap() else {
-		panic!("expected the batch to stop the session");
-	};
-	let failure =
-		super::super::close(&mut app, Ok(Some(stopped)), |_, _| {}).unwrap_err();
-	assert_eq!(failure.code, exit::REFUSED);
 	assert_eq!(
-		failure
-			.message
-			.matches("docs/a.md was not recorded")
-			.count(),
+		failure.message.matches("- docs/a.md:").count(),
 		1,
-		"{}",
-		failure.message
-	);
-	assert!(
-		!failure.message.contains("1 answer was not recorded"),
 		"{}",
 		failure.message
 	);
 }
 
 /// Quitting while a batch waits for an answer about a changed document
-/// still reports the failures that the batch had found, with their exit
-/// code, and names the documents that it did not record. It does so also
-/// behind the warning of a window too small, and when the terminal fails. A
-/// batch without a failure leaves the exit code alone.
+/// still reports what the batch had found. A failed write ends the session
+/// with its own exit code, and names the documents that the batch did not
+/// record. A refused document is reported as one answered on its own, once.
+/// This also holds behind the warning of a window too small, and when the
+/// terminal fails. A batch without a failure leaves the exit code alone.
 #[test]
 fn quitting_a_paused_batch_reports_its_failures() {
 	use super::super::app::Flow;
 	use crate::exit::{self, Failure};
 
-	for (source, key, code) in [
-		("/src/*.zig", Some(Key::Interrupt), Some(exit::REFUSED)),
-		("/src/*.zig", Some(Key::Char('q')), Some(exit::REFUSED)),
-		("/src/*.zig", None, Some(exit::OPERATIONAL)),
-		("/src/*.rs", Some(Key::Interrupt), None),
+	const PATTERN: &str = "/src/*.zig";
+
+	for (source, failed_write, key, code) in [
+		(PATTERN, false, Some(Key::Interrupt), Some(exit::REFUSED)),
+		(PATTERN, false, Some(Key::Char('q')), Some(exit::REFUSED)),
+		(PATTERN, false, None, Some(exit::OPERATIONAL)),
+		(PATTERN, true, Some(Key::Interrupt), Some(exit::OPERATIONAL)),
+		(
+			"/src/*.rs",
+			true,
+			Some(Key::Char('q')),
+			Some(exit::OPERATIONAL),
+		),
+		("/src/*.rs", true, None, Some(exit::OPERATIONAL)),
+		("/src/*.rs", false, Some(Key::Interrupt), None),
 	] {
 		let repo = Repo::new(json!({
 			"docs/a.md": {"sources": [{"pattern": source}]},
 			"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
 			"docs/c.md": {"sources": [{"path": "/src/b.rs"}]},
 		}));
+		if failed_write {
+			repo.write("a/.source-sentry/source-sentry.yaml", "version: 1\n");
+			repo.write("a/code.rs", "code\n");
+			repo.write("a/z.md", "# Nested\n");
+			repo.write(
+				"a/source-sentry.lock",
+				r#"{"schema":1,"documents":{"z.md":{"sources":[{"path":"/code.rs"}]}},"retired":{}}"#,
+			);
+			repo.git(&["add", "--all"]);
+			repo.git(&["commit", "--quiet", "-m", "Nested project"]);
+			repo.git(&["update-index", "--skip-worktree", "a/source-sentry.lock"]);
+		}
 		let (workspace, args) = (repo.workspace(), repo.args(&[]));
 		let mut app = App::new(&workspace, &args).unwrap();
 		press(&mut app, &[Key::Char('a')]);
@@ -805,21 +866,29 @@ fn quitting_a_paused_batch_reports_its_failures() {
 		assert_eq!(
 			failure.as_ref().map(|failure| failure.code),
 			code,
-			"{source} {key:?}"
+			"{source} {failed_write} {key:?}"
 		);
 		let Some(failure) = failure else {
 			continue;
 		};
+		let message = &failure.message;
 		assert_eq!(
-			failure.message.starts_with("cannot read the keyboard\n"),
+			message.starts_with("cannot read the keyboard\n"),
 			key.is_none()
 		);
 		for text in [
-			"Recorded 0 reviews.\ndocs/a.md was not recorded: the pattern `/src/*.zig`",
+			"a/z.md was not recorded: cannot change a/source-sentry.lock",
 			"\ndocs/b.md was not recorded: Its text changed after it was shown.",
 			"\ndocs/c.md was not recorded: The batch ended before this document.",
 		] {
-			assert!(failure.message.contains(text), "{}", failure.message);
+			assert_eq!(message.contains(text), failed_write, "{message}");
+		}
+		let refused = usize::from(source == PATTERN);
+		for text in [
+			"1 answer was not recorded:\n  - docs/a.md: the pattern `/src/*.zig`",
+			"the pattern `/src/*.zig`",
+		] {
+			assert_eq!(message.matches(text).count(), refused, "{message}");
 		}
 	}
 }

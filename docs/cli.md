@@ -1057,12 +1057,15 @@ selection appear in the closing summary.
 When an item of a confirmed batch fails, both modes name the document and
 its error and keep recording the remaining eligible reviews. Line mode
 lists the reviews recorded in the batch, the failures, and which documents
-were not attempted. After an item that was refused only because something
-changed, such as a source, the session goes on and asks about it again. Any
-other failure ends the session after the batch, with its status. A failure
-that prevents the batch from continuing, such as
-a failed rollback, leaves the remaining answers unattempted. If a rollback
-fails, the write error explains which changes could not be undone.
+were not attempted. The session goes on after an item that was refused only
+because something changed, such as a source, and after one whose review
+cannot be recorded for a reason that concerns that document alone, as
+described under [Both modes](#both-modes). Line mode then asks about the
+document again. Any other failure, such as a file that cannot be written,
+ends the session after the batch, with its status. A failure that prevents
+the batch from continuing, such as a failed rollback, leaves the remaining
+answers unattempted. If a rollback fails, the write error explains which
+changes could not be undone.
 
 `d` uses `VISUAL`, then `EDITOR`, then git's `core.editor`; without an editor
 it tries `GIT_PAGER`, `PAGER` and git's `core.pager`, then plain output. The
@@ -1087,8 +1090,9 @@ document without recording that answer. Use `v` to switch panes. Going back
 from a batch leaves its earlier reviews recorded, names the documents that
 were not recorded, and returns them to the queue. If the session is quit
 while a batch waits for that confirmation, the failures that the batch had
-already found are reported after the closing, and the session exits with the
-status of the first.
+already found are reported after the closing. The session then exits with
+the status of the first one that would have ended it after the batch, or
+otherwise with that of a document whose review could not be recorded.
 
 If a source changes, the document goes missing, its stored declaration is
 edited or removed, or its configuration becomes invalid while its question
@@ -1102,10 +1106,11 @@ replacement and before the write, the answer is refused even if the save
 only changed another document's entry. The external save is preserved,
 the staged replacement is discarded, and the refreshed session asks again.
 
-If the review of one document, answered on its own, cannot be recorded, for
-example because one of its source patterns has never matched a file, the
-session shows the reason and goes on: line mode asks about the document again, and the full
-screen stays open on it. The error ends the session instead when it
+If the review of one document cannot be recorded, for example because one of
+its source patterns has never matched a file, the session shows the reason
+and goes on, whether the document was answered on its own or in a batch:
+line mode asks about it again, and the full screen stays open, with the
+document still in the queue. The error ends the session instead when it
 concerns more than that document, as when a file cannot be written or the
 repository cannot be read. A session that closes while such an answer is
 still not recorded names the document after the closing and exits with the

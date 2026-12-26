@@ -689,6 +689,80 @@ fn an_answer_that_cannot_be_recorded_leaves_the_session_running() {
 	);
 }
 
+/// A document that is refused within a batch is treated as one answered on
+/// its own: the others are recorded and the session asks about it again,
+/// however often the batch is repeated. The exit code reports it once, unless
+/// a later answer recorded it.
+#[test]
+fn a_document_refused_in_a_batch_leaves_the_session_running() {
+	for corrected in [false, true] {
+		let repo = Repo::new(json!({
+			"docs/a.md": {"sources": [{"path": "/src/a.rs"}]},
+			"docs/b.md": {"sources": [{"pattern": "/src/*.zig"}]},
+			"docs/c.md": {"sources": [{"path": "/src/b.rs"}]},
+		}));
+		let mut steps = vec![
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+			Step::Answer(Some(Answer::All)),
+			Step::Confirm(Some(true)),
+		];
+		if corrected {
+			steps.extend([
+				Step::Change("src/new.zig", "new\n".to_owned(), Answer::Yes),
+				Step::Answer(Some(Answer::Yes)),
+			]);
+		} else {
+			steps.push(Step::Answer(Some(Answer::Next)));
+		}
+		let mut script = Script::new(&repo, steps);
+		let result = repo.run(&[], &mut script);
+
+		assert_eq!(script.confirmations, [(3, 2), (1, 0)]);
+		assert_eq!(script.shown[0], local("docs/a.md"));
+		assert!(
+			script.shown[1..]
+				.iter()
+				.all(|shown| *shown == local("docs/b.md")),
+			"{:?}",
+			script.shown
+		);
+		assert_eq!(
+			script.messages[..2],
+			["Recorded docs/a.md.", "Recorded docs/c.md."]
+		);
+		for (summary, recorded) in [
+			(&script.messages[2], "\n    - docs/a.md\n    - docs/c.md"),
+			(&script.messages[3], " none"),
+		] {
+			assert!(
+				summary.starts_with(&format!(
+					"Review batch finished with failures.\n  Recorded in this batch:{recorded}\n  Failed while reviewing docs/b.md: the pattern `/src/*.zig`"
+				)),
+				"{summary}"
+			);
+		}
+
+		assert_eq!(
+			repo.entry("docs/b.md")["sources"][0]["reviewed"].is_object(),
+			corrected
+		);
+		if corrected {
+			result.unwrap();
+			continue;
+		}
+		let failure = result.unwrap_err();
+		assert_eq!(failure.code, exit::REFUSED);
+		assert!(
+			failure.message.starts_with(
+				"1 answer was not recorded:\n  - docs/b.md: the pattern `/src/*.zig`"
+			),
+			"{}",
+			failure.message
+		);
+	}
+}
+
 /// Once the declaration is corrected and the review recorded, nothing is
 /// left to report.
 #[test]
@@ -726,10 +800,10 @@ fn a_failed_write_ends_the_session() {
 
 /// An error that ends the session keeps its own exit code and names the
 /// answers that could not be recorded before it, whether it stops a single
-/// answer or a batch.
+/// answer or a batch. An answer refused in that batch is named once.
 #[test]
 fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
-	for batch in [false, true] {
+	for (alone, batch) in [(true, false), (true, true), (false, true)] {
 		let repo = Repo::new(json!({
 			"docs/a.md": {"sources": [{"pattern": "/src/*.zig"}]},
 		}));
@@ -742,10 +816,13 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 		repo.commit();
 		repo.git(&["update-index", "--skip-worktree", "z/source-sentry.lock"]);
 
-		let mut steps = vec![
-			Step::Answer(Some(Answer::Yes)),
-			Step::Answer(Some(Answer::Next)),
-		];
+		let mut steps = Vec::new();
+		if alone {
+			steps.extend([
+				Step::Answer(Some(Answer::Yes)),
+				Step::Answer(Some(Answer::Next)),
+			]);
+		}
 		if batch {
 			steps.extend([Step::Answer(Some(Answer::All)), Step::ConfirmRereads]);
 		} else {
@@ -766,6 +843,12 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 			failure.message.contains(
 				"\n1 answer was not recorded:\n  - docs/a.md: the pattern `/src/*.zig`"
 			),
+			"{}",
+			failure.message
+		);
+		assert_eq!(
+			failure.message.matches("the pattern `/src/*.zig`").count(),
+			1,
 			"{}",
 			failure.message
 		);

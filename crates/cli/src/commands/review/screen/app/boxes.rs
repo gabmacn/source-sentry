@@ -160,7 +160,7 @@ pub(in super::super) enum Overlay {
 	/// due ones by default, those not due yet on request, each with its
 	/// frozen comparison and how many the reviewer has not seen.
 	All(Batch),
-	/// The outcome of a batch with recoverable refusals.
+	/// The outcome of a batch whose failures leave the session open.
 	BatchProblems(String),
 	/// Why a single answer could not be recorded.
 	NotRecorded(String),

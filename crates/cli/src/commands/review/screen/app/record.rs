@@ -223,13 +223,14 @@ impl App<'_> {
 					self.session.unchanged_notice(&id)
 				});
 			}
-			Written::ItemFailed(failure) => {
+			Written::Refused(failure) => {
 				self.session.refresh_refused_answer(&id)?;
 				self.rebuild()?;
 				self.return_to(&id);
 				let notice = self.session.unrecorded_notice(&id, &failure);
 				self.open_box(Overlay::NotRecorded(notice));
 			}
+			Written::ItemFailed(failure) => return Err(failure),
 		}
 		Ok(())
 	}
@@ -284,9 +285,10 @@ impl App<'_> {
 	}
 
 	/// Ends the batch that still waits for an answer about a changed text
-	/// when the session ends. Returns its failures, with the documents that
-	/// it did not record, or `None` when no item failed: the closing then
-	/// lists what still needs review.
+	/// when the session ends. Returns the failures that end the session, with
+	/// the documents that the batch did not record, or `None` when there are
+	/// none: the closing then lists what still needs review, and the session
+	/// itself names the documents that the planner refused.
 	pub(in super::super) fn abandon_batch(&mut self) -> Option<Failure> {
 		let Mode::Boxed(open) = std::mem::replace(&mut self.mode, Mode::Browse)
 		else {
@@ -298,7 +300,7 @@ impl App<'_> {
 		let RecordAnyway::Batch(mut batch) = *answer else {
 			return None;
 		};
-		if batch.problems.code == exit::SUCCESS {
+		if !batch.problems.ends_session() {
 			return None;
 		}
 
@@ -480,6 +482,10 @@ impl App<'_> {
 					.session
 					.refresh_batch_refusal(&id, &compared, detail)
 					.map(Some),
+				Ok(Written::Refused(failure)) => {
+					batch.problems.add_refused(&stage, &failure);
+					self.session.refresh_batch().map(|()| None)
+				}
 				Ok(Written::ItemFailed(failure)) => Ok(Some(failure)),
 				Ok(Written::Recorded { .. } | Written::Unchanged) => self
 					.session
@@ -514,20 +520,21 @@ impl App<'_> {
 				.problems
 				.add_deferred(self.session.deferred_batch_errors());
 		}
-		if batch.problems.code == exit::SUCCESS {
+		if !batch.problems.ends_session() {
 			self.rebuild()?;
 			self.select(self.sidebar.first());
 		}
 		Ok(self.show_batch_result(&batch))
 	}
 
-	/// Reports the batch's successful writes and the reasons for its failures.
+	/// Reports the batch's successful writes and the reasons for its failures,
+	/// and stops the session when one of them calls for it.
 	fn show_batch_result(&mut self, batch: &ConfirmedBatch) -> Flow {
 		let summary = self.batch_result(batch);
 		if batch.problems.is_empty() {
 			self.notice = Some(summary);
 		} else {
-			if batch.problems.code != exit::SUCCESS {
+			if batch.problems.ends_session() {
 				return Flow::Stop(batch.problems.failure(summary));
 			}
 			self.open_box(Overlay::BatchProblems(summary));

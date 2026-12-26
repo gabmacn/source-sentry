@@ -55,8 +55,11 @@ pub(super) enum Written {
 	/// An approved input changed, so nothing was written. Holds the notice
 	/// to show after the caller refreshes the session.
 	Changed(String),
-	/// An error specific to this item, so nothing was written. Answers for
-	/// other documents can proceed.
+	/// The planner refused this document's review, so nothing was written.
+	/// The session remembers the answer as unrecorded and goes on.
+	Refused(Failure),
+	/// An error that ends the session, such as a failed write. A batch still
+	/// attempts its other items first.
 	ItemFailed(Failure),
 }
 
@@ -84,14 +87,14 @@ enum AnswerCheck {
 	/// The planner refused this document's review. Other documents can still
 	/// be recorded, one at a time or in a batch.
 	Refused(Failure),
-	/// This item failed for a reason that ends the session for a single
-	/// answer, such as a failed write. A batch still attempts its other items.
+	/// This item failed for a reason that ends the session, such as a failed
+	/// write. A batch still attempts its other items.
 	ItemFailed(Failure),
 	Failed(Failure),
 }
 
-/// A single answer that could not be recorded, kept until a later answer
-/// records what it covered.
+/// An answer that the planner refused, given alone or in a batch, kept until
+/// a later answer records what it covered.
 struct Unrecorded {
 	id: DocumentId,
 	selection: Selection,
@@ -104,10 +107,19 @@ struct Unrecorded {
 /// Failures found while applying a confirmed batch, in the order encountered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct BatchProblems {
-	/// The first nonzero exit status, if any.
-	pub(super) code: u8,
-	details: Vec<String>,
+	/// The first nonzero exit status, if any, which ends the session.
+	code: u8,
+	details: Vec<BatchDetail>,
 	rollback_failed: bool,
+}
+
+/// One line about a batch's failures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BatchDetail {
+	text: String,
+	/// Whether the planner refused the document, so that the session also
+	/// remembers the answer as unrecorded.
+	refused: bool,
 }
 
 impl BatchProblems {
@@ -122,9 +134,19 @@ impl BatchProblems {
 		} else {
 			""
 		};
-		self
-			.details
-			.push(format!("{stage}{outcome}: {}", failure.message));
+		self.details.push(BatchDetail {
+			text: format!("{stage}{outcome}: {}", failure.message),
+			refused: false,
+		});
+	}
+
+	/// Records a document that the planner refused, which does not end the
+	/// session.
+	pub(super) fn add_refused(&mut self, stage: &str, failure: &Failure) {
+		self.details.push(BatchDetail {
+			text: format!("{stage}: {}", failure.message),
+			refused: true,
+		});
 	}
 
 	/// Reports deferred errors that the individual items did not report.
@@ -136,7 +158,7 @@ impl BatchProblems {
 			if !self
 				.details
 				.iter()
-				.any(|detail| detail.ends_with(&failure.message))
+				.any(|detail| detail.text.ends_with(&failure.message))
 			{
 				self.add("Failed to refresh after the batch", &failure);
 			}
@@ -148,9 +170,23 @@ impl BatchProblems {
 		self.details.is_empty()
 	}
 
+	/// Whether a failure concerns more than the document it was found on, so
+	/// that the session ends after the batch.
+	pub(super) fn ends_session(&self) -> bool {
+		self.code != exit::SUCCESS
+	}
+
 	/// The reasons the affected items could not be recorded or evaluated.
+	/// When the session ends, the documents that the planner refused are left
+	/// out, since [`Session::with_unrecorded`] names them.
 	pub(super) fn details(&self, separator: &str) -> String {
-		self.details.join(separator)
+		let details: Vec<_> = self
+			.details
+			.iter()
+			.filter(|detail| !(detail.refused && self.ends_session()))
+			.map(|detail| detail.text.as_str())
+			.collect();
+		details.join(separator)
 	}
 
 	/// Returns the batch's error with the caller's summary.
@@ -167,6 +203,8 @@ impl BatchProblems {
 enum LineBatchItem {
 	Finished,
 	Skipped,
+	/// The planner refused the document, which the session remembers.
+	Refused(Failure),
 	Failed(Failure),
 }
 
@@ -320,7 +358,7 @@ pub(super) struct Session<'a> {
 	pub(super) recorded: Vec<(DocumentId, bool)>,
 	/// The answers behind those reviews, oldest first, for taking back.
 	steps: Vec<Step>,
-	/// The single answers that could not be recorded, oldest first.
+	/// The answers that the planner refused, oldest first.
 	unrecorded: Vec<Unrecorded>,
 	/// The explanation of changes observed since the session began.
 	pub(super) reasons: BTreeMap<DocumentId, String>,
@@ -711,25 +749,19 @@ impl<'a> Session<'a> {
 					)));
 				}
 				Err(AnswerCheck::Refused(error)) => {
-					// A batch reports its own failures, which name the document
-					// again.
 					self.forget_unrecorded(id, selection);
-					if !eligibility.is_batch() {
-						self.unrecorded.push(Unrecorded {
-							id: id.clone(),
-							selection: selection.clone(),
-							code: error.code,
-							reason: error.message.clone(),
-						});
-					}
+					self.unrecorded.push(Unrecorded {
+						id: id.clone(),
+						selection: selection.clone(),
+						code: error.code,
+						reason: error.message.clone(),
+					});
+					return Ok(Written::Refused(error));
+				}
+				Err(AnswerCheck::ItemFailed(error)) => {
 					return Ok(Written::ItemFailed(error));
 				}
-				Err(AnswerCheck::ItemFailed(error)) if eligibility.is_batch() => {
-					return Ok(Written::ItemFailed(error));
-				}
-				Err(AnswerCheck::ItemFailed(error) | AnswerCheck::Failed(error)) => {
-					return Err(error);
-				}
+				Err(AnswerCheck::Failed(error)) => return Err(error),
 			};
 		self.forget_unrecorded(id, selection);
 		self.recorded.push((id.clone(), reread));
@@ -1283,11 +1315,12 @@ impl<'a> Session<'a> {
 				)?;
 				Ok(true)
 			}
-			Written::ItemFailed(failure) => {
+			Written::Refused(failure) => {
 				ui.message(&self.unrecorded_notice(id, &failure));
 				self.refresh_refused_answer(id)?;
 				Ok(false)
 			}
+			Written::ItemFailed(failure) => Err(failure),
 		}
 	}
 
@@ -1436,7 +1469,9 @@ impl<'a> Session<'a> {
 	}
 
 	/// Attempts each confirmed item, retaining successful reviews and
-	/// reporting failures after the remaining eligible items have run.
+	/// reporting failures after the remaining eligible items have run. The
+	/// first document that was refused, or whose evidence changed, is the next
+	/// one asked about, unless a failure ends the session.
 	fn record_line_batch(
 		&mut self,
 		comparisons: &[(DocumentId, Comparison, bool)],
@@ -1455,9 +1490,14 @@ impl<'a> Session<'a> {
 			match self.record_line_item(id, compared, *reread, include_later, ui) {
 				Ok(LineBatchItem::Finished) => {}
 				Ok(LineBatchItem::Skipped) => not_attempted.push(id),
+				Ok(LineBatchItem::Refused(failure)) => {
+					retry.get_or_insert_with(|| id.clone());
+					problems
+						.add_refused(&format!("Failed while reviewing {name}"), &failure);
+				}
 				Ok(LineBatchItem::Failed(failure)) => {
-					if failure.code == exit::SUCCESS && retry.is_none() {
-						*retry = Some(id.clone());
+					if failure.code == exit::SUCCESS {
+						retry.get_or_insert_with(|| id.clone());
 					}
 					problems.add(&format!("Failed while reviewing {name}"), &failure);
 				}
@@ -1482,7 +1522,7 @@ impl<'a> Session<'a> {
 		if !problems.is_empty() {
 			let summary =
 				self.batch_summary(&problems, first_recorded, &not_attempted, stopped);
-			if problems.code != exit::SUCCESS {
+			if problems.ends_session() {
 				return Err(problems.failure(summary));
 			}
 			ui.message(&summary);
@@ -1518,6 +1558,10 @@ impl<'a> Session<'a> {
 				self.announce_recorded(id, compared, reread, document_changed, ui);
 				self.settle(id, &compared.diff, &Selection::All, eligibility)?;
 				return Ok(LineBatchItem::Finished);
+			}
+			Written::Refused(failure) => {
+				self.refresh_batch()?;
+				return Ok(LineBatchItem::Refused(failure));
 			}
 			Written::ItemFailed(failure) => {
 				return Ok(LineBatchItem::Failed(failure));
