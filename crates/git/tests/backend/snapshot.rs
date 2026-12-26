@@ -38,6 +38,28 @@ fn the_working_tree_lists_tracked_files_only() {
 }
 
 #[test]
+fn fixing_membership_keeps_the_list_but_still_reads_current_contents() {
+	let repo = TestRepo::init();
+	repo.write("kept.txt", "before\n");
+	repo.write("deleted.txt", "deleted\n");
+	repo.commit_all("add files");
+	let repository = repo.open();
+	let mut snapshot = repository.working_tree_snapshot().unwrap();
+	snapshot.fix_membership().unwrap();
+	repo.write("kept.txt", "after\n");
+	std::fs::remove_file(repo.path().join("deleted.txt")).unwrap();
+	snapshot.fix_membership().unwrap();
+	assert_eq!(
+		names(&snapshot.paths().unwrap()),
+		["deleted.txt", "kept.txt"]
+	);
+	assert_eq!(snapshot.read(&path("kept.txt")).unwrap(), b"after\n");
+	assert!(snapshot.read(&path("deleted.txt")).is_err());
+	let fresh = repository.working_tree_snapshot().unwrap();
+	assert_eq!(names(&fresh.paths().unwrap()), ["kept.txt"]);
+}
+
+#[test]
 fn an_unborn_head_has_no_commit() {
 	let repo = TestRepo::init();
 	repo.write("staged.txt", "staged\n");

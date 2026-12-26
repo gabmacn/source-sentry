@@ -25,6 +25,10 @@ that version's section, so a release cannot be made without one.
 
 ### Added
 
+- `check --all-projects` checks the starting project and every nested
+  project under their own rules. It reports each result, totals the
+  outcomes and errors, and returns the highest exit code. Use
+  `--format json` to get all the reports in one object.
 - `changes --base main` shows which documents gain or lose obligations
   and how their rule outcomes change, even when they pass today. Use
   `--rev` to compare two commits and `--format json` for scripts. A base

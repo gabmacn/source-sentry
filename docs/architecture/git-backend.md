@@ -85,6 +85,7 @@ Two concrete types implement `source_sentry_core::ports::Snapshot`:
 Key membership and safety rules for `WorkingTreeSnapshot`:
 
 - **Index defines membership.** Untracked files are never snapshot members. Tracked files deleted from disk are absent from `paths()`. Paths flagged `skip-worktree` (`S`) remain present and read their index blob. Intent-to-add files are present and hashed from disk. `Snapshot::read_index` reads what the index holds for a path, also when the file is deleted from disk.
+- **Multi-project checks share membership.** `WorkingTreeSnapshot::fix_membership` captures the path list for `check --all-projects` so each project sees the same boundaries. The backend still reads file contents on demand. Other commands keep the usual live presence checks.
 - **Unmerged conflict entries.** When a path has multiple index stages, `IndexRecord` keeps the first stage's mode and OID, stores stage 2 ("ours") in `consulted`, and classifies the working-tree entry by what is actually on disk. `Snapshot::is_unmerged` reports such a path.
 - **Submodules.** Gitlinks (`0o160000`) appear in `paths()` while their directory exists on disk (`Probe::holds_directory`) and always appear in `CommitSnapshot`. Their canonical status is `Refusal::Submodule`.
 - **Symlinks are never followed.** `Probe` uses `fs::symlink_metadata` and caches verified non-symlink ancestor directories. Symlinks are hashed by their target bytes via `blob_oid`, normalizing `\` to `/` on Windows.

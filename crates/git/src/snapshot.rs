@@ -50,6 +50,7 @@ pub struct WorkingTreeSnapshot<'repo> {
 	revision: Revision,
 	index: BTreeMap<RepoPath, IndexRecord>,
 	links: FollowedLinks,
+	fixed_paths: Option<Vec<RepoPath>>,
 }
 
 impl<'repo> WorkingTreeSnapshot<'repo> {
@@ -64,7 +65,23 @@ impl<'repo> WorkingTreeSnapshot<'repo> {
 			revision: Revision::WorkingTree { head },
 			index,
 			links: FollowedLinks::default(),
+			fixed_paths: None,
 		}
+	}
+
+	/// Capture membership once for a read-only traversal of many projects.
+	/// Subsequent path lists agree on project boundaries without probing
+	/// every working-tree file again. Contents are still read on demand,
+	/// so removing a captured file can cause a read to fail.
+	///
+	/// # Errors
+	///
+	/// Fails if the working tree cannot be enumerated.
+	pub fn fix_membership(&mut self) -> Result<(), BackendError> {
+		if self.fixed_paths.is_none() {
+			self.fixed_paths = Some(self.paths()?);
+		}
+		Ok(())
 	}
 
 	/// A probe of the working tree, which shares git's answers about links
@@ -89,6 +106,9 @@ impl Snapshot for WorkingTreeSnapshot<'_> {
 	}
 
 	fn paths(&self) -> Result<Vec<RepoPath>, BackendError> {
+		if let Some(paths) = &self.fixed_paths {
+			return Ok(paths.clone());
+		}
 		let mut probe = self.probe()?;
 		let mut paths = Vec::with_capacity(self.index.len());
 		for record in self.index.values() {

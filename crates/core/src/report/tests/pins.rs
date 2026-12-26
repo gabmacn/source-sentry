@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use jiff::civil::date;
 
-use super::super::{BaselineReport, CurrentReport};
+use super::super::{
+	AllProjectsReport, BaselineReport, CurrentReport, ProjectCheckReport,
+};
 use super::super::{
 	CheckReport, ClockReport, ContextReport, DeadlineReport, DiagnosticReport,
 	DiffEntryReport, DiffReport, DiffSourceReport, DocumentReport, ErrorCounts,
@@ -577,6 +579,66 @@ fn the_check_report_is_pinned_relative_to_a_deeper_project() {
 	let json =
 		to_project_json(&check_report(), &path("app/sub"), &roots()).unwrap();
 	assert_eq!(json, CHECK_DEEPER);
+}
+
+/// The same canonical paths have different spellings in the two checks.
+/// The combined format keeps every key and adds each project's identity.
+#[test]
+fn the_combined_check_rebases_each_entry_independently() {
+	let report = AllProjectsReport {
+		at: "2026-11-07T18:00:00Z".to_owned(),
+		exit_code: 4,
+		gates: GatesReport {
+			proceed: "fail",
+			report: "fail",
+		},
+		project: ".".to_owned(),
+		projects: ["app", "app/sub"]
+			.map(|name| ProjectCheckReport {
+				project: path(name),
+				report: check_report(),
+			})
+			.into(),
+		revision: RevisionReport::WorkingTree {
+			head: Some("sha1:7".to_owned()),
+		},
+		schema: 1,
+		summary: SummaryReport {
+			errors: ErrorCounts {
+				configuration: 0,
+				integrity: 2,
+				operational: 4,
+			},
+			outcomes: OutcomeCounts {
+				fail: 2,
+				notice: 2,
+				pass: 0,
+				warn: 2,
+			},
+		},
+		threshold: "warn",
+	};
+	let expected = |project: &str, check: &str| {
+		let mut entry: serde_json::Value = serde_json::from_str(check).unwrap();
+		entry["project"] = project.into();
+		entry
+	};
+	let json = to_project_json(&report, &path("app"), &roots()).unwrap();
+	let expected = serde_json::json!({
+		"at": "2026-11-07T18:00:00Z",
+		"exit-code": 4,
+		"gates": {"continue": "fail", "report": "fail"},
+		"project": "app",
+		"projects": [expected("app", CHECK), expected("app/sub", CHECK_DEEPER)],
+		"revision": {"head":"sha1:7", "kind":"working-tree"},
+		"schema": 1,
+		"summary": {
+			"errors": {"configuration":0, "integrity":2, "operational":4},
+			"outcomes": {"fail":2, "notice":2, "pass":0, "warn":2}
+		},
+		"threshold": "warn"
+	});
+	assert_eq!(json, serde_json::to_string_pretty(&expected).unwrap());
 }
 
 /// The diff report of a local document, and of one spelled like a remote

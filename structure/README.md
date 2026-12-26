@@ -41,7 +41,9 @@ time zone, classes, contexts, presets and remote documents. Enclosing
 configs supply no inherited settings.
 
 `check` and `init` cover the project containing the effective starting
-directory. Document commands use the document's project. `review` traverses
+directory by default. `check --all-projects` also evaluates nested projects,
+requiring the requested context in each. Document commands use the
+document's project. `review` traverses
 the starting project and its nested projects, each under its own configs;
 a project missing the selected context uses its own `default`, announced
 at the start of the session. Use `-C <directory>` to change the starting
@@ -225,6 +227,21 @@ invalid. A failure before evaluation, such as a revision that does not
 resolve, and invalid command-line usage print an error instead, with no JSON.
 The object's keys are sorted, as in lockfiles, and `schema` versions the
 format for tools that read it, such as CI jobs.
+
+`check --all-projects --format json` wraps the individual reports in a
+single object. Its `project` names the starting project. Its `projects`
+array lists that project and its descendants in repository path order.
+Each entry has the fields below plus a repository-relative `project` name
+(`.` for the repository), even if the project has no subjects.
+
+The combined object has its own `schema`, the shared `at`, `revision` and
+`threshold`, the highest `exit-code`, and both `gates`. A gate passes only
+if every project passes it. The combined `summary` adds each project's
+outcomes and errors. A diagnostic that affects two checks counts in both.
+If a project cannot be read, its report has a `project-read-failed`
+operational error at the project root and an empty `subjects` array.
+
+Each individual report follows the same format as `check --format json`.
 
 - **`at`, `revision`, `context` and `threshold`** say what was evaluated, and
   how. `exit-code` gives the result at that threshold, and `gates` gives

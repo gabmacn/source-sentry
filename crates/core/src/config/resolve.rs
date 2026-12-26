@@ -661,7 +661,7 @@ impl ConfigSet {
 	/// Whether this project owns `path`.
 	#[must_use]
 	pub fn owns(&self, path: &RepoPath) -> bool {
-		super::project_of(&self.projects, path) == self.project
+		super::projects::owns(&self.projects, &self.project, path)
 	}
 
 	/// The snapshot these configs were read from, which completes every

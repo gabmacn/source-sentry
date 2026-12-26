@@ -128,23 +128,48 @@ only rewrites files is applied.
 ## Checking
 
 ```
-source-sentry check [--context <name>] [--fail-on <warn|fail>]
+source-sentry check [--all-projects] [--context <name>] [--fail-on <warn|fail>]
                     [--rev <revision>] [--at <instant>] [--no-cache]
                     [--format <human|json>]
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
+| `--all-projects` | Also check every project nested in the starting project | off |
 | `--context` | The context that decides outcomes | `default` |
 | `--fail-on` | The threshold that makes the exit non-zero | `warn` |
 | `--rev` | Check a committed snapshot instead of the working tree | the working tree |
 | `--at` | The evaluation instant in RFC 3339. Fractions are truncated to nanoseconds. The supported range in UTC is `-000001-12-31T00:01:00Z` (written as `0000-01-01T00:00:00+23:59`) through `9999-12-30T22:00:00.999999999Z`, inclusive. | now |
 | `--no-cache` | Reserved: no cache exists yet, so it changes nothing | |
-| `--format` | `human`, or `json` as in `structure/report.example.json` | `human` |
+| `--format` | `human`, or `json` with one report or a [combined report](../structure/README.md#the-json-report) | `human` |
 
-`check` evaluates the project containing the effective starting directory,
-using its own configs and contexts. Nested projects are excluded, and human
-output names them in a note. Run `source-sentry -C <project> check` for each.
+By default, `check` evaluates the project containing the effective starting
+directory. Human output names any nested projects it left out. Use
+`source-sentry -C <project> check` to check one of them.
+
+With `--all-projects`, the starting project comes first, followed by its
+descendants in repository path order. Run from the repository root to
+include every project. Even an empty repository root gets a result.
+For example, if `app` and `app/service` are projects, this checks both
+and leaves out their enclosing project and siblings.
+
+```sh
+source-sentry -C app check --all-projects --rev HEAD --format json
+```
+
+All projects share one evaluation instant, revision and threshold.
+`--rev` selects the project markers in that commit. Each project uses
+its own configs, including its own definition of the selected context.
+An unknown context is a configuration error in that project (exit 3).
+A project with invalid configs or a read error still gets a report, and
+the check continues with the remaining projects.
+
+The human report ends with totals and the highest project exit code.
+With `--format json`, the same totals appear in `summary`, alongside
+`exit-code`, both `gates` and a `projects` array. Each entry contains the
+ordinary check report plus its repository-relative `project` name.
+`--quiet` keeps requested JSON and suppresses routine human output.
+
 A source document in another project contributes its freshness under that
 project's own declarations and schedules. Context and scoped-rule errors
 belong to checks of that project. The citing check evaluates the cited

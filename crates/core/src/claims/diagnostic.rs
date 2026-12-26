@@ -199,6 +199,9 @@ pub enum DiagnosticKind {
 	/// A deadline or cadence window that falls outside the calendar the
 	/// evaluator supports. An operational error, reported by evaluation.
 	DateOutOfRange,
+	/// A project whose files or history could not be read during a
+	/// multi-project check. The location names the affected project root.
+	ProjectReadFailed,
 }
 
 impl DiagnosticKind {
@@ -245,6 +248,7 @@ impl DiagnosticKind {
 			Self::ShallowHistory => "shallow-history",
 			Self::FutureDated => "future-dated",
 			Self::DateOutOfRange => "date-out-of-range",
+			Self::ProjectReadFailed => "project-read-failed",
 		}
 	}
 
@@ -264,7 +268,8 @@ impl DiagnosticKind {
 			| Self::CrlfInUnmergedIndex
 			| Self::ShallowHistory
 			| Self::FutureDated
-			| Self::DateOutOfRange => Severity::Operational,
+			| Self::DateOutOfRange
+			| Self::ProjectReadFailed => Severity::Operational,
 			Self::InvalidLockfile
 			| Self::InvalidDeclaration
 			| Self::RetiredInAnotherLockfile

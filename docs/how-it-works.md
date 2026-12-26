@@ -888,11 +888,14 @@ settings only by importing a preset by name.
 > **Why.** Nothing arrives unannounced, and a project taken out of its
 > repository cannot silently lose a setting it never named.
 
-**`check` covers one project; `review` walks into nested ones.**
+**`check` covers one project by default.** `check --all-projects` and
+`review` also visit every nested project.
 
-> **Why.** `check` is a gate, so it judges a project exactly as that
-> project would be judged on its own. `review` serves a person, who may
-> want to go through everything from the top.
+> **Why.** Each project should get the same judgement it would receive
+> on its own. A combined check runs each project's gate at the same instant
+> and returns the highest exit code. A requested context must exist in
+> every project. Interactive review can announce a fallback to a project's
+> default and let the reviewer decide how to proceed.
 
 **A document belongs to the project its path lies in,** and its declaration
 lives there. When a source is a document of another project, only that

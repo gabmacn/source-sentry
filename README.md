@@ -237,6 +237,7 @@ If one guide also cites another change, its review includes that change too.
 
 ```sh
 source-sentry check                     # Evaluate the working tree.
+source-sentry check --all-projects      # Include every nested project.
 source-sentry check --context production --fail-on fail
 source-sentry changes --base main       # What changed in documentation policy.
 source-sentry diff docs/privacy.md      # What changed since the last review.
@@ -256,8 +257,14 @@ The comparison shows that change and skips routine review updates.
 Projects nest: a tracked `.source-sentry/source-sentry.yaml` marks a project
 root, and the repository root is always a project. A path belongs to its
 nearest project. Each project uses its own configs, sharing only by explicit
-preset imports. `check`, `changes` and `init` cover the starting project. `review`
-traverses its nested projects. Document commands use the document's project.
+preset imports. By default, `check`, `changes` and `init` cover the starting
+project. `review` and `impact` include its nested projects. Document commands
+use the document's project.
+
+In a monorepo, run [`source-sentry check --all-projects`](docs/cli.md#checking)
+from the repository root to check every project. Each gets its own report
+under its own rules. The command returns the highest exit code. Add
+`--format json` for a combined summary and a `projects` array of check reports.
 
 Use `source-sentry -C <path> check` to run from another directory, as in git.
 Document and lockfile arguments are filesystem paths from that effective

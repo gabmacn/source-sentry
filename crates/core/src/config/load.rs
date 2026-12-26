@@ -120,6 +120,14 @@ struct Found {
 	lockfile_directories: BTreeSet<RepoPath>,
 }
 
+/// The part below this project's own `.source-sentry/` directory.
+fn tool_path<'a>(path: &'a RepoPath, project: &RepoPath) -> Option<&'a str> {
+	path
+		.strip_prefix(project)?
+		.strip_prefix(DIR_NAME)?
+		.strip_prefix('/')
+}
+
 /// Sorts the snapshot's paths into config files and lockfiles.
 ///
 /// Nothing under `.source-sentry/` is a directory config or a local
@@ -133,11 +141,7 @@ fn discover(paths: Vec<RepoPath>, project: &RepoPath) -> Found {
 			found.misnamed_projects.insert(root, path);
 			continue;
 		}
-		if let Some(inside) = path
-			.strip_prefix(project)
-			.and_then(|path| path.strip_prefix(DIR_NAME))
-			.and_then(|rest| rest.strip_prefix('/'))
-		{
+		if let Some(inside) = tool_path(&path, project) {
 			discover_inside(&mut found, &path, inside);
 			continue;
 		}
@@ -407,7 +411,7 @@ impl ConfigSet {
 		let project = super::project_of(&projects, start);
 		let owned = paths
 			.iter()
-			.filter(|path| super::project_of(&projects, path) == project)
+			.filter(|path| super::projects::owns(&projects, &project, path))
 			.cloned()
 			.collect();
 		let mut found = discover(owned, &project);

@@ -1,22 +1,27 @@
 //! `check`: evaluate a snapshot and exit with the gate's code.
 
+mod projects;
+
 use std::fmt::Write as _;
 
+use jiff::Timestamp;
 use source_sentry_core::claims::{
 	Diagnostic, DiagnosticKind, Outside, discover,
 	outside_the_index_with_declarations,
 };
-use source_sentry_core::config::{ConfigSet, LoadError};
+use source_sentry_core::config::{
+	ConfigSet, LoadError, project_of, project_roots,
+};
 use source_sentry_core::evaluate::{
 	DocumentState, Evaluation, SeriesSubject, SubjectKind, Timing, check,
 	unloadable,
 };
 use source_sentry_core::model::{DocumentId, Outcome, RepoPath};
-use source_sentry_core::policy::{ErrorKind, Threshold};
+use source_sentry_core::policy::{ErrorKind, Summary, Threshold};
 use source_sentry_core::ports::{BackendErrorKind, Snapshot};
 use source_sentry_core::report::{CheckReport, to_project_json};
 
-use crate::cli::{CheckArgs, EvaluationArgs, Format};
+use crate::cli::{CheckArgs, Format};
 use crate::describe;
 use crate::exit::{self, Failure};
 use crate::output::{self, Printer};
@@ -34,51 +39,49 @@ pub(super) fn run(
 	args: &CheckArgs,
 	printer: Printer,
 ) -> Result<u8, Failure> {
-	// A JSON report is written even when the configs cannot load.
-	let invalid = if args.format == Format::Json {
-		InvalidConfig::JsonReport
+	let repository = &workspace.repository;
+	let backend = |error| Failure::backend_in(workspace, &error);
+	let at = args.evaluation.at.unwrap_or_else(super::now);
+	if let Some(revision) = &args.evaluation.rev {
+		let snapshot = repository.commit_snapshot(revision).map_err(backend)?;
+		run_snapshot(workspace, &snapshot, args, at, printer)
 	} else {
-		InvalidConfig::HumanReport
-	};
+		let mut snapshot = repository.working_tree_snapshot().map_err(backend)?;
+		if args.all_projects {
+			snapshot.fix_membership().map_err(backend)?;
+		}
+		run_snapshot(workspace, &snapshot, args, at, printer)
+	}
+}
+
+fn run_snapshot(
+	workspace: &Workspace,
+	snapshot: &impl Snapshot,
+	args: &CheckArgs,
+	at: Timestamp,
+	printer: Printer,
+) -> Result<u8, Failure> {
+	if args.all_projects {
+		return projects::run(workspace, snapshot, args, at, printer);
+	}
 	let (evaluation, configs) =
-		evaluate_with_configs(workspace, &args.evaluation, invalid)?;
+		evaluate_project(workspace, snapshot, &workspace.scope, args, at)?;
 	let threshold = Threshold::from(args.fail_on);
 	match args.format {
 		Format::Json => {
 			let report = CheckReport::new(&evaluation, threshold);
-			let json =
-				to_project_json(&report, &evaluation.project, &evaluation.projects)
-					.map_err(|error| {
-						Failure::new(
-							exit::OPERATIONAL,
-							format!("cannot write the report: {error}"),
-						)
-					})?;
-			output::data(&json);
+			write_json(to_project_json(
+				&report,
+				&evaluation.project,
+				&evaluation.projects,
+			))?;
 		}
 		Format::Human if printer.is_quiet() => {
-			let fatal = evaluation
-				.diagnostics
-				.iter()
-				.filter(|diagnostic| diagnostic.severity().is_fatal());
-			for line in diagnostic_lines(workspace, fatal) {
-				output::write_err(&line);
-			}
+			print_errors(workspace, &evaluation);
 		}
 		Format::Human => {
-			// Only the working tree has files outside the index.
-			let outside = match &configs {
-				Some(configs) if args.evaluation.rev.is_none() => {
-					let untracked = workspace
-						.repository
-						.untracked_files()
-						.map_err(|error| Failure::backend_in(workspace, &error))?;
-					outside_the_index_with_declarations(&untracked, configs, |path| {
-						workspace.repository.read_working_file(path).ok().flatten()
-					})
-				}
-				_ => Vec::new(),
-			};
+			let untracked = untracked(workspace, args, printer)?;
+			let outside = outside_files(workspace, configs.as_ref(), &untracked);
 			printer.print(&render(workspace, &evaluation, threshold, &outside));
 			if let Some(configs) = &configs {
 				if args.evaluation.rev.is_none()
@@ -102,8 +105,9 @@ pub(super) fn run(
 					.collect();
 				if !nested.is_empty() {
 					printer.print(&format!(
-						"note  Nested projects not checked: {}. Check each separately.",
-						nested.join(", ")
+						"note  Nested projects not checked: {}. Run `{} check --all-projects` to include them.",
+						nested.join(", "),
+						workspace.command_prefix()
 					));
 				}
 			}
@@ -112,66 +116,87 @@ pub(super) fn run(
 	Ok(evaluation.exit_code(threshold).code())
 }
 
-/// How the command presents configuration errors.
-#[derive(Clone, Copy)]
-enum InvalidConfig {
-	/// Include load errors in the JSON report.
-	JsonReport,
-	/// Print load errors directly. Evaluate what can be reported independently
-	/// of an invalid time zone.
-	HumanReport,
+fn write_json(json: Result<String, serde_json::Error>) -> Result<(), Failure> {
+	output::data(&json.map_err(|error| {
+		Failure::new(
+			exit::OPERATIONAL,
+			format!("cannot write the report: {error}"),
+		)
+	})?);
+	Ok(())
 }
 
-/// Evaluates the snapshot that `args` selects, also returning any configs
-/// it loaded.
-fn evaluate_with_configs(
-	workspace: &Workspace,
-	args: &EvaluationArgs,
-	invalid: InvalidConfig,
-) -> Result<(Evaluation, Option<ConfigSet>), Failure> {
-	let at = args.at.unwrap_or_else(super::now);
-	let repository = &workspace.repository;
-	if let Some(revision) = &args.rev {
-		let snapshot = repository
-			.commit_snapshot(revision)
-			.map_err(|error| Failure::backend_in(workspace, &error))?;
-		evaluate_snapshot(workspace, &snapshot, at, &args.context, invalid)
-	} else {
-		let snapshot = repository
-			.working_tree_snapshot()
-			.map_err(|error| Failure::backend_in(workspace, &error))?;
-		evaluate_snapshot(workspace, &snapshot, at, &args.context, invalid)
+fn print_errors(workspace: &Workspace, evaluation: &Evaluation) {
+	let fatal = evaluation
+		.diagnostics
+		.iter()
+		.filter(|diagnostic| diagnostic.severity().is_fatal());
+	for line in diagnostic_lines(workspace, fatal) {
+		output::write_err(&line);
 	}
 }
 
-fn evaluate_snapshot<S: Snapshot>(
+/// Only the human working-tree report needs this repository-wide list.
+fn untracked(
 	workspace: &Workspace,
-	snapshot: &S,
-	at: jiff::Timestamp,
-	context: &str,
-	invalid: InvalidConfig,
+	args: &CheckArgs,
+	printer: Printer,
+) -> Result<Vec<RepoPath>, Failure> {
+	if printer.is_quiet() || args.evaluation.rev.is_some() {
+		Ok(Vec::new())
+	} else {
+		workspace
+			.repository
+			.untracked_files()
+			.map_err(|error| Failure::backend_in(workspace, &error))
+	}
+}
+
+fn outside_files(
+	workspace: &Workspace,
+	configs: Option<&ConfigSet>,
+	untracked: &[RepoPath],
+) -> Vec<(RepoPath, Outside)> {
+	let Some(configs) = configs else {
+		return Vec::new();
+	};
+	outside_the_index_with_declarations(untracked, configs, |path| {
+		workspace.repository.read_working_file(path).ok().flatten()
+	})
+}
+
+/// A standalone human check prints config load errors directly. JSON and
+/// multi-project checks need a report even when nothing could be judged.
+fn evaluate_project(
+	workspace: &Workspace,
+	snapshot: &impl Snapshot,
+	scope: &RepoPath,
+	args: &CheckArgs,
+	at: Timestamp,
 ) -> Result<(Evaluation, Option<ConfigSet>), Failure> {
-	let loaded = ConfigSet::load_for_check(snapshot, &workspace.scope);
-	let configs = match loaded {
+	let configs = match ConfigSet::load_for_check(snapshot, scope) {
 		Ok(configs) => configs,
 		Err(LoadError::Invalid(errors))
-			if matches!(invalid, InvalidConfig::JsonReport) =>
+			if args.all_projects || args.format == Format::Json =>
 		{
 			let mut evaluation = unloadable(snapshot.revision(), at, &errors);
-			evaluation.projects = source_sentry_core::config::project_roots(
+			evaluation.projects = project_roots(
 				&snapshot
 					.paths()
 					.map_err(|error| Failure::backend_in(workspace, &error))?,
 			);
-			evaluation.project = source_sentry_core::config::project_of(
-				&evaluation.projects,
-				&workspace.scope,
-			);
+			evaluation.project = project_of(&evaluation.projects, scope);
 			return Ok((evaluation, None));
 		}
 		Err(error) => return Err(Failure::load(workspace, &error)),
 	};
-	let evaluation = evaluate_loaded(workspace, snapshot, &configs, at, context)?;
+	let evaluation = evaluate_loaded(
+		workspace,
+		snapshot,
+		&configs,
+		at,
+		&args.evaluation.context,
+	)?;
 	Ok((evaluation, Some(configs)))
 }
 
@@ -328,7 +353,7 @@ pub(super) fn render(
 	}
 
 	text.push('\n');
-	text.push_str(&summary(evaluation, threshold));
+	text.push_str(&summary(&evaluation.summary, threshold));
 	text
 }
 
@@ -430,8 +455,7 @@ pub(super) fn diagnostic_head(diagnostic: &Diagnostic) -> String {
 }
 
 /// The last line: `1 failing · 1 warning · 1 notice · 9 passing · exit 2`.
-fn summary(evaluation: &Evaluation, threshold: Threshold) -> String {
-	let counts = &evaluation.summary;
+fn summary(counts: &Summary, threshold: Threshold) -> String {
 	let mut parts = Vec::new();
 	for (outcome, singular, plural) in [
 		(Outcome::Fail, "failing", "failing"),
@@ -466,7 +490,7 @@ fn summary(evaluation: &Evaluation, threshold: Threshold) -> String {
 			parts.push(describe::count(count, singular, plural));
 		}
 	}
-	parts.push(format!("exit {}", evaluation.exit_code(threshold).code()));
+	parts.push(format!("exit {}", counts.exit_code(threshold).code()));
 	parts.join(" · ")
 }
 

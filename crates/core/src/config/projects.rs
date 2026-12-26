@@ -21,12 +21,25 @@ pub(super) fn project_marker(path: &RepoPath) -> Option<RepoPath> {
 /// The directory whose `.source-sentry/` holds `path`, when `path` is the
 /// file `name` directly inside it.
 pub(super) fn root_marked_by(path: &RepoPath, name: &str) -> Option<RepoPath> {
+	if path.file_name() != Some(name) {
+		return None;
+	}
 	let parent = path.parent()?;
-	if path.file_name() == Some(name) && parent.file_name() == Some(DIR_NAME) {
+	if parent.file_name() == Some(DIR_NAME) {
 		parent.parent()
 	} else {
 		None
 	}
+}
+
+/// Reject paths outside the project before looking for a nearer marker.
+/// Most paths belong to siblings when checking many projects together.
+pub(super) fn owns(
+	roots: &BTreeSet<RepoPath>,
+	project: &RepoPath,
+	path: &RepoPath,
+) -> bool {
+	path.starts_with(project) && project_of(roots, path) == *project
 }
 
 /// The nearest project containing `path`; roots always include the repository.

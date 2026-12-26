@@ -136,7 +136,7 @@ impl From<&Location> for LocationReport {
 		Self {
 			project: ".".to_owned(),
 			field: location.field.clone(),
-			file: location.file.to_string(),
+			file: directory(&location.file),
 			line: location.line,
 		}
 	}

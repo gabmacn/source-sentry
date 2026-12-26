@@ -57,10 +57,13 @@ Paths typed on the command line start in the effective current directory;
 document's project root and `:/` for the repository root. Relative sources
 in declarations start beside the document. Sources can leave their project
 but never the repository. A tracked `.source-sentry/source-sentry.yaml`
-marks a project root. The repository root always counts. `check`, `changes` and `init`
-cover only the starting project, document commands use the document's project,
-and `review` traverses nested projects. Check each affected project with
-`source-sentry -C <project> check`; an enclosing check excludes it.
+marks a project root. The repository root always counts. `check`, `changes`
+and `init` cover the starting project by default. Document commands use the
+document's project. `review` traverses nested projects. Check one project
+with `source-sentry -C <project> check` or include all nested projects with
+`source-sentry check --all-projects` from their common ancestor. The combined
+check returns the highest project exit code. Each project must define any
+non-default context you request.
 
 ## When `check` reports problems
 

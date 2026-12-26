@@ -634,6 +634,38 @@ fn exit_code_numbers() {
 }
 
 #[test]
+fn combined_counts_preserve_each_gate_and_every_error_kind() {
+	use ErrorKind::{Configuration, Integrity, Operational};
+	use Outcome::{Fail, Notice, Pass, Warn};
+
+	let mut total = Summary::new();
+	for next in [
+		summary_of(&[Pass, Notice], &[]),
+		summary_of(&[Pass, Warn], &[]),
+		summary_of(&[Warn, Fail], &[]),
+		summary_of(&[], &[Integrity, Configuration]),
+		summary_of(&[Notice], &[Operational]),
+		summary_of(&[Fail], &[Configuration]),
+	] {
+		let prior = total.clone();
+		total.include(&next);
+		for threshold in [Threshold::Warn, Threshold::Fail] {
+			assert_eq!(
+				total.exit_code(threshold),
+				prior.exit_code(threshold).max(next.exit_code(threshold))
+			);
+		}
+	}
+	assert_eq!(
+		total,
+		summary_of(
+			&[Pass, Pass, Notice, Notice, Warn, Warn, Fail, Fail],
+			&[Configuration, Configuration, Integrity, Operational]
+		)
+	);
+}
+
+#[test]
 fn summary_counts_outcomes_and_errors_apart() {
 	let summary = summary_of(
 		&[Outcome::Warn, Outcome::Warn, Outcome::Notice],

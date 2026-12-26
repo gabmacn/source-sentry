@@ -27,4 +27,5 @@ pub use run::{
 	RecordCheck, RecordState, RereadBase, RereadClock, RuleOrigin, SeriesCadence,
 	SeriesKey, SeriesSubject, SourceReport, SourceState, StartedClock, Subject,
 	SubjectKind, Timing, UnattestedPattern, check, context_errors, unloadable,
+	unreadable_project,
 };

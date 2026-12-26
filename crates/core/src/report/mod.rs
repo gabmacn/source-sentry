@@ -6,6 +6,7 @@
 //!
 //! - [`CheckReport`] is the output of `check --format json`, shaped as in
 //!   `structure/report.example.json`;
+//! - [`AllProjectsReport`] combines these reports for `check --all-projects`.
 //! - [`ChangesReport`] is the output of `changes --format json`;
 //! - [`DiffReport`] is the output of `diff --format json`, in the same style;
 //! - [`ImpactReport`] is the output of `impact --format json`, in the same
@@ -57,6 +58,7 @@
 //!   `field` that sets the value;
 //! - `built-in`: nothing else.
 
+mod all_projects;
 mod changes;
 mod check;
 mod common;
@@ -68,6 +70,7 @@ pub use projects::{Rebase, to_project_json};
 #[cfg(test)]
 mod tests;
 
+pub use all_projects::{AllProjectsReport, ProjectCheckReport};
 pub use changes::{
 	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
 	NotComparedReport,

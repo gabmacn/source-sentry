@@ -266,6 +266,10 @@ pub(crate) struct EvaluationArgs {
 pub(crate) struct CheckArgs {
 	#[command(flatten)]
 	pub(crate) evaluation: EvaluationArgs,
+	/// Check the starting project and all nested projects independently.
+	/// Report each result and exit with the highest code.
+	#[arg(long)]
+	pub(crate) all_projects: bool,
 	/// The outcome that makes the exit code non-zero.
 	#[arg(long, value_enum, default_value_t = FailOn::Warn, value_name = "LEVEL")]
 	pub(crate) fail_on: FailOn,
@@ -273,8 +277,8 @@ pub(crate) struct CheckArgs {
 	/// for now.
 	#[arg(long)]
 	pub(crate) no_cache: bool,
-	/// The output format: `json` is shaped as in
-	/// `structure/report.example.json`.
+	/// The output format. JSON gives one check report, or a combined
+	/// summary and an array of reports with `--all-projects`.
 	#[arg(long, value_enum, default_value_t = Format::Human, value_name = "FORMAT")]
 	pub(crate) format: Format,
 }

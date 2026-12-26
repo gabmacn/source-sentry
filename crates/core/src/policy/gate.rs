@@ -118,6 +118,24 @@ impl Summary {
 		Self::default()
 	}
 
+	/// Adds one project's counts. A diagnostic that affects two independent
+	/// checks counts once in each, just as it does when run separately.
+	/// Applying a threshold to the total gives the highest individual code.
+	pub fn include(&mut self, other: &Self) {
+		self.passes = self.passes.saturating_add(other.passes);
+		self.notices = self.notices.saturating_add(other.notices);
+		self.warnings = self.warnings.saturating_add(other.warnings);
+		self.failures = self.failures.saturating_add(other.failures);
+		self.configuration_errors = self
+			.configuration_errors
+			.saturating_add(other.configuration_errors);
+		self.integrity_errors =
+			self.integrity_errors.saturating_add(other.integrity_errors);
+		self.operational_errors = self
+			.operational_errors
+			.saturating_add(other.operational_errors);
+	}
+
 	/// Records one document's outcome, usually a
 	/// [`Judgement`](super::Judgement)'s.
 	pub fn record_outcome(&mut self, outcome: Outcome) {

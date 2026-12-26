@@ -376,6 +376,37 @@ pub fn unloadable(
 			Diagnostic::new(kind, location, error.message())
 		})
 		.collect();
+	without_subjects(revision, at, diagnostics)
+}
+
+/// Reports a backend failure confined to one project. The remaining
+/// projects can still be evaluated against the same snapshot. A failure
+/// to open the snapshot itself must instead end the whole run.
+#[must_use]
+pub fn unreadable_project(
+	revision: &Revision,
+	at: Timestamp,
+	project: &RepoPath,
+	projects: &BTreeSet<RepoPath>,
+	message: String,
+) -> Evaluation {
+	let diagnostic = Diagnostic::new(
+		DiagnosticKind::ProjectReadFailed,
+		Location::file(project.clone()),
+		message,
+	);
+	let mut evaluation = without_subjects(revision, at, vec![diagnostic]);
+	evaluation.project.clone_from(project);
+	evaluation.projects.clone_from(projects);
+	evaluation
+}
+
+/// Nothing could be judged. Only the supplied diagnostics decide the gate.
+fn without_subjects(
+	revision: &Revision,
+	at: Timestamp,
+	diagnostics: Vec<Diagnostic>,
+) -> Evaluation {
 	let summary = judge_all(&mut [], None, &diagnostics);
 	Evaluation {
 		project: RepoPath::ROOT,

@@ -1,9 +1,9 @@
 //! Project-relative paths at the JSON serialization boundary.
 //!
-//! The report types hold canonical repository paths, and every report
-//! constructor writes its `project` as the repository, `.`. Before a report
-//! is written for a project, [`Rebase`] re-expresses each path-bearing field
-//! relative to that project and names the project.
+//! Report types hold canonical repository paths. Before a report is
+//! written, [`Rebase`] re-expresses each path-bearing field relative to
+//! its project and names the project. A combined check carries the root
+//! of each entry so the individual reports can be rebased independently.
 //!
 //! Every report type implements [`Rebase`], even one that holds no path,
 //! and every implementation destructures its type without `..`. A field
@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
+use super::{AllProjectsReport, ProjectCheckReport};
 use super::{
 	BaselineReport, CheckReport, ClockReport, ContextReport, CurrentReport,
 	DeadlineReport, DiagnosticReport, DiffEntryReport, DiffReport,
@@ -264,6 +265,34 @@ impl Rebase for FieldValue {
 			| Self::Cadence(_)
 			| Self::Outcome(_) => {}
 		}
+	}
+}
+
+impl Rebase for AllProjectsReport {
+	fn rebase(&mut self, project: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self {
+			at: _,
+			exit_code: _,
+			gates,
+			project: own,
+			projects,
+			revision,
+			schema: _,
+			summary,
+			threshold: _,
+		} = self;
+		name(own, project);
+		projects.rebase(project, roots);
+		gates.rebase(project, roots);
+		revision.rebase(project, roots);
+		summary.rebase(project, roots);
+	}
+}
+
+impl Rebase for ProjectCheckReport {
+	fn rebase(&mut self, _start: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self { project, report } = self;
+		report.rebase(project, roots);
 	}
 }
 

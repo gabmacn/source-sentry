@@ -19,9 +19,13 @@ pub(super) fn find_presets(
 		.rev()
 		.filter(|parent| *parent != project && project.starts_with(parent))
 	{
+		// Only files in the parent's tool directory can supply presets.
+		// Checking ownership for every other path once per child would
+		// rescan all sibling projects for every tracked file.
 		let enclosing = discover(
 			paths
 				.iter()
+				.filter(|path| super::tool_path(path, parent).is_some())
 				.filter(|path| crate::config::project_of(projects, path) == *parent)
 				.cloned()
 				.collect(),

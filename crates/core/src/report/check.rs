@@ -15,7 +15,7 @@ use crate::evaluate::{
 	SeriesKey, SeriesSubject, SourceState, Subject, SubjectKind,
 };
 use crate::model::{Cadence, ClassName, Fact, Outcome, directory};
-use crate::policy::{Basis, ErrorKind, ExitCode, Threshold};
+use crate::policy::{Basis, ErrorKind, ExitCode, Summary, Threshold};
 
 /// The report of one evaluation under one threshold.
 ///
@@ -52,7 +52,6 @@ impl CheckReport {
 	/// The report of `evaluation` under `threshold`.
 	#[must_use]
 	pub fn new(evaluation: &Evaluation, threshold: Threshold) -> Self {
-		let gates = evaluation.gates();
 		Self {
 			at: instant(evaluation.at),
 			context: evaluation.context.as_ref().map(|context| ContextReport {
@@ -68,10 +67,7 @@ impl CheckReport {
 				.map(DiagnosticReport::from)
 				.collect(),
 			exit_code: evaluation.exit_code(threshold).code(),
-			gates: GatesReport {
-				proceed: gate(gates.proceed),
-				report: gate(gates.report),
-			},
+			gates: GatesReport::from(&evaluation.summary),
 			revision: RevisionReport::from(&evaluation.revision),
 			schema: SCHEMA,
 			subjects: evaluation
@@ -79,7 +75,7 @@ impl CheckReport {
 				.iter()
 				.map(|subject| SubjectReport::new(evaluation, subject))
 				.collect(),
-			summary: SummaryReport::new(evaluation),
+			summary: SummaryReport::from(&evaluation.summary),
 			threshold: threshold.name(),
 		}
 	}
@@ -112,6 +108,15 @@ pub struct GatesReport {
 	pub report: &'static str,
 }
 
+impl From<&Summary> for GatesReport {
+	fn from(summary: &Summary) -> Self {
+		Self {
+			proceed: gate(summary.exit_code(Threshold::Fail)),
+			report: gate(summary.exit_code(Threshold::Warn)),
+		}
+	}
+}
+
 /// Outcomes and errors, counted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -122,9 +127,8 @@ pub struct SummaryReport {
 	pub outcomes: OutcomeCounts,
 }
 
-impl SummaryReport {
-	fn new(evaluation: &Evaluation) -> Self {
-		let summary = &evaluation.summary;
+impl From<&Summary> for SummaryReport {
+	fn from(summary: &Summary) -> Self {
 		Self {
 			errors: ErrorCounts {
 				configuration: summary.errors(ErrorKind::Configuration),
