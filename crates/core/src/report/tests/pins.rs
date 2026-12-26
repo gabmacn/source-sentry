@@ -13,7 +13,8 @@ use super::super::{
 	GatesReport, ImpactReport, JudgementReport, LocationReport, OriginReport,
 	OutcomeCounts, RecordReport, RevisionReport, RuleReport, SeriesRef,
 	SeriesReport, SettingReport, SettingsReport, SourceReport, SubjectReport,
-	SummaryReport, UnclaimedReport, WindowReport, to_project_json,
+	SummaryReport, UnattestedPatternReport, UnclaimedReport, WindowReport,
+	to_project_json,
 };
 use crate::claims::Mode;
 use crate::config::{ConfigOrigin, Origin, Scope};
@@ -183,6 +184,21 @@ fn local_document() -> DocumentReport {
 		stale_upstreams: strings(&["app/docs/b.md", "top.md"]),
 		due_upstreams: strings(&["app/sub/c.md", "app/docs/a b.md"]),
 		unattested: Some(ClockReport::Failed),
+		unattested_patterns: vec![
+			UnattestedPatternReport {
+				clock: ClockReport::Started {
+					commit: "sha1:2".to_owned(),
+					since: "2026-11-01T00:00:00Z".to_owned(),
+				},
+				declared: "/app/gone/*.rs".to_owned(),
+				pattern: "/app/gone/*.rs".to_owned(),
+			},
+			UnattestedPatternReport {
+				clock: ClockReport::Unknown,
+				declared: ":/lib/gone/*.rs".to_owned(),
+				pattern: "/lib/gone/*.rs".to_owned(),
+			},
+		],
 	}
 }
 
@@ -209,6 +225,7 @@ fn remote_document() -> DocumentReport {
 		stale_upstreams: Vec::new(),
 		due_upstreams: Vec::new(),
 		unattested: None,
+		unattested_patterns: Vec::new(),
 	}
 }
 
@@ -793,7 +810,22 @@ const CHECK: &str = r#"{
         "docs/b.md",
         "../top.md"
       ],
-      "unattested": "failed"
+      "unattested": "failed",
+      "unattested-patterns": [
+        {
+          "clock": {
+            "commit": "sha1:2",
+            "since": "2026-11-01T00:00:00Z"
+          },
+          "declared": "/app/gone/*.rs",
+          "pattern": "/gone/*.rs"
+        },
+        {
+          "clock": "unknown",
+          "declared": ":/lib/gone/*.rs",
+          "pattern": "../lib/gone/*.rs"
+        }
+      ]
     },
     {
       "deadline": null,
@@ -1264,7 +1296,22 @@ const CHECK_DEEPER: &str = r#"{
         "../docs/b.md",
         "../../top.md"
       ],
-      "unattested": "failed"
+      "unattested": "failed",
+      "unattested-patterns": [
+        {
+          "clock": {
+            "commit": "sha1:2",
+            "since": "2026-11-01T00:00:00Z"
+          },
+          "declared": "/app/gone/*.rs",
+          "pattern": "../gone/*.rs"
+        },
+        {
+          "clock": "unknown",
+          "declared": ":/lib/gone/*.rs",
+          "pattern": "../../lib/gone/*.rs"
+        }
+      ]
     },
     {
       "deadline": null,

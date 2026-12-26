@@ -24,7 +24,7 @@ use super::{
 	LocationReport, MatchReport, OriginReport, OutcomeCounts, ReachedReport,
 	RecordReport, RevisionReport, RuleReport, SeriesRef, SeriesReport,
 	SettingReport, SettingsReport, SourceReport, SubjectReport, SummaryReport,
-	UnclaimedReport, WindowReport,
+	UnattestedPatternReport, UnclaimedReport, WindowReport,
 };
 use super::{
 	ChangeReport, ChangeSubject, ChangesReport, FieldChange, FieldValue,
@@ -379,6 +379,7 @@ impl Rebase for DocumentReport {
 			stale_upstreams,
 			due_upstreams,
 			unattested,
+			unattested_patterns,
 		} = self;
 		name(own, project);
 		awaiting_seal.rebase(project, roots);
@@ -392,6 +393,7 @@ impl Rebase for DocumentReport {
 		relative_each(stale_upstreams, project);
 		relative_each(due_upstreams, project);
 		unattested.rebase(project, roots);
+		unattested_patterns.rebase(project, roots);
 	}
 }
 
@@ -468,6 +470,18 @@ impl Rebase for SourceReport {
 		if let Some(resolved) = resolved {
 			pattern(resolved, project);
 		}
+	}
+}
+
+impl Rebase for UnattestedPatternReport {
+	fn rebase(&mut self, project: &RepoPath, roots: &BTreeSet<RepoPath>) {
+		let Self {
+			clock,
+			declared: _,
+			pattern: resolved,
+		} = self;
+		clock.rebase(project, roots);
+		pattern(resolved, project);
 	}
 }
 

@@ -272,9 +272,13 @@ Other JSON variants:
   command to register the entry.
 - Documents may add `record` (seal check), `awaiting-seal` (series reference),
   `stale-upstreams` (direct upstream documents that need review),
-  `due-upstreams` (those of them that are due, or wait on one that is) or
-  `unattested` (review clock).
-  Pattern members add `pattern`, resolved against their project's root.
+  `due-upstreams` (those of them that are due, or wait on one that is),
+  `unattested` (review clock) or `unattested-patterns` (the patterns that
+  match no file and were never reviewed, when they keep the document
+  `stale`). Each of these patterns has `declared`, its spelling in the
+  declaration, `pattern` and `clock`.
+  Pattern members add `pattern`. Every `pattern` is resolved against its
+  project's root.
 - A clock is `{commit, since}` when started, `null` when idle, `"not-started"`
   for working-tree-only changes, `"unknown"` when the attested oid never
   appears in history, or `"failed"` when dating fails.

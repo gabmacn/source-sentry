@@ -315,6 +315,10 @@ pub struct DocumentReport {
 	/// unattested documents that exist.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub unattested: Option<ClockReport>,
+	/// The patterns that match no file and were never reviewed, in declared
+	/// order. Present only when they keep a reviewed document `stale`.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub unattested_patterns: Vec<UnattestedPatternReport>,
 }
 
 impl DocumentReport {
@@ -341,6 +345,7 @@ impl DocumentReport {
 			stale_upstreams: Vec::new(),
 			due_upstreams: Vec::new(),
 			unattested: None,
+			unattested_patterns: Vec::new(),
 		};
 		match &document.state {
 			DocumentState::Live(live) => {
@@ -353,6 +358,13 @@ impl DocumentReport {
 				report.due_upstreams =
 					live.due_upstreams.iter().map(ToString::to_string).collect();
 				report.unattested = live.unattested.as_ref().map(ClockReport::from);
+				if subject.facts.contains(&Fact::Stale) {
+					report.unattested_patterns = live
+						.unattested_patterns
+						.iter()
+						.map(UnattestedPatternReport::from)
+						.collect();
+				}
 			}
 			DocumentState::Record(check) => {
 				report.record = Some(RecordReport::from(check));
@@ -555,6 +567,29 @@ impl From<&evaluate::SourceReport> for SourceReport {
 			path: source.path.to_string(),
 			pattern: source.pattern.clone(),
 			state: source_state(source.state),
+		}
+	}
+}
+
+/// A pattern source of a live document that matches no file and was never
+/// reviewed. It has no path, so it is not a [`SourceReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct UnattestedPatternReport {
+	/// The clock of its declaration; see [`ClockReport`].
+	pub clock: ClockReport,
+	/// The pattern as the declaration writes it.
+	pub declared: String,
+	/// The pattern resolved against the repository root.
+	pub pattern: String,
+}
+
+impl From<&evaluate::UnattestedPattern> for UnattestedPatternReport {
+	fn from(source: &evaluate::UnattestedPattern) -> Self {
+		Self {
+			clock: ClockReport::from(&source.timing),
+			declared: source.declared.clone(),
+			pattern: source.pattern.clone(),
 		}
 	}
 }

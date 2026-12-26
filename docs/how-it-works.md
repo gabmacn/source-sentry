@@ -731,7 +731,8 @@ ordinary change to acknowledge.
 A pattern that matches nothing and was never reviewed is still a source
 that was never reviewed: it makes a reviewed document `stale`, counted from
 the pattern's declaration. `attest` refuses it, so correct the pattern or
-remove it with `untrack`.
+remove it with `untrack`. It has no file to list, so `check --format json`
+names it under the document's `unattested-patterns` instead of its `sources`.
 
 A broad pattern makes many reviews for small changes, and reviews that come
 too often stop being read. Prefer the narrowest pattern that covers what

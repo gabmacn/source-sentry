@@ -104,6 +104,62 @@ fn nested_report_patterns_know_a_project_with_a_glob_name() {
 	);
 }
 
+/// A document that is stale only because a pattern matches no file and was
+/// never reviewed names that pattern, as declared and as resolved. Neither a
+/// reviewed pattern without files nor a document that was never reviewed is
+/// stale for that reason, so neither gains the key.
+#[test]
+fn a_stale_document_names_its_never_reviewed_empty_patterns() {
+	let review = json!({"at": "2026-11-01T00:00:00Z", "by": null});
+	let gone = json!({"members": [], "pattern": "/old/*.rs", "reviewed": review});
+	let lock = lockfile(&json!({
+		"docs/a.md": {
+			"reviewed": review,
+			"sources": [
+				gone,
+				{"members": [], "pattern": "../gone/*.rs"},
+				{"members": [], "pattern": ":/gone/*.rs"},
+			],
+		},
+		"docs/fresh.md": {"reviewed": review, "sources": [gone]},
+		"docs/new.md": {"sources": [{"members": [], "pattern": "/gone/*.rs"}]},
+	}));
+	let json = nested_report(&[
+		("app/source-sentry.lock", lock.as_slice()),
+		("app/docs/a.md", b"# A\n"),
+		("app/docs/fresh.md", b"# Fresh\n"),
+		("app/docs/new.md", b"# New\n"),
+	]);
+
+	let stale = nested_subject(&json, "docs/a.md");
+	assert_eq!(stale["facts"], json!(["stale", "due"]));
+	assert_eq!(stale["sources"], json!([]));
+	assert_eq!(
+		stale["unattested-patterns"],
+		json!([
+			{
+				"clock": "not-started",
+				"declared": "../gone/*.rs",
+				"pattern": "/gone/*.rs",
+			},
+			{
+				"clock": "not-started",
+				"declared": ":/gone/*.rs",
+				"pattern": "../gone/*.rs",
+			},
+		])
+	);
+
+	for (document, facts) in [
+		("docs/fresh.md", json!(["fresh"])),
+		("docs/new.md", json!(["due", "unattested"])),
+	] {
+		let subject = nested_subject(&json, document);
+		assert_eq!(subject["facts"], facts, "{document}");
+		assert_eq!(subject.get("unattested-patterns"), None, "{document}");
+	}
+}
+
 /// A `..` inside a brace alternative stays in that alternative, in a
 /// pattern of the project and in one that leaves it.
 #[test]

@@ -27,9 +27,10 @@
 //! - **Keys for situations the example does not show** appear only in those
 //!   situations, so the example's subjects keep exactly its keys. A document
 //!   gains `unattested` when it has never been reviewed, `record` when it is
-//!   a sealed record, `awaiting-seal` when a series successor exists, and
-//!   `stale-upstreams` when a source document is stale, and `due-upstreams`
-//!   when one is due. A source gains
+//!   a sealed record, `awaiting-seal` when a series successor exists,
+//!   `stale-upstreams` when a source document is stale, `due-upstreams`
+//!   when one is due, and `unattested-patterns` when a pattern that matches
+//!   no file and was never reviewed keeps it stale. A source gains
 //!   `pattern` when it is a pattern's member. A revision of kind `commit`,
 //!   from `--rev`, has `commit` where the working tree has `head`.
 //! - **Clocks** are `{"commit", "since"}` once started, `null` when none
@@ -75,7 +76,8 @@ pub use check::{
 	CheckReport, ContextReport, DeadlineReport, DocumentReport, ErrorCounts,
 	GatesReport, JudgementReport, OutcomeCounts, RecordReport, RuleReport,
 	SeriesRef, SeriesReport, SettingReport, SettingsReport, SourceReport,
-	SubjectReport, SummaryReport, UnclaimedReport, WindowReport,
+	SubjectReport, SummaryReport, UnattestedPatternReport, UnclaimedReport,
+	WindowReport,
 };
 pub use common::{
 	ClockReport, DiagnosticReport, LocationReport, OriginReport, RevisionReport,
