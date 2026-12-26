@@ -64,19 +64,19 @@
           }
         },
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:42Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:24:38Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:42Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:24:38Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -104,19 +104,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:48Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:24:55Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:48Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:24:55Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -128,10 +128,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:31Z",
+            "at": "2026-12-26T13:24:55Z",
             "by": "Opus (Claude)"
           }
         }
@@ -144,19 +144,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:55Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:11Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:38:55Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:11Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -168,10 +168,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:32Z",
+            "at": "2026-12-26T13:25:11Z",
             "by": "Opus (Claude)"
           }
         }
@@ -184,19 +184,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:01Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:32Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:01Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:32Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -208,10 +208,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:33Z",
+            "at": "2026-12-26T13:25:32Z",
             "by": "Opus (Claude)"
           }
         }
@@ -224,19 +224,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:07Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:51Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:07Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:25:51Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -248,10 +248,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:34Z",
+            "at": "2026-12-26T13:25:51Z",
             "by": "Opus (Claude)"
           }
         }
@@ -264,19 +264,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:14Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:26:08Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:14Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:26:08Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -288,10 +288,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:35Z",
+            "at": "2026-12-26T13:26:08Z",
             "by": "Opus (Claude)"
           }
         }
@@ -304,19 +304,19 @@
       },
       "sources": [
         {
-          "oid": "sha1:ffa01fa9ab83eb6de9ab05062c65a86876afb87c",
+          "oid": "sha1:bbbc2aa88910d7e12e8475bc70fe886b4c693d05",
           "path": "../../crates/cli/src/cli.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:20Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:26:23Z",
+            "by": "Opus (Claude)"
           }
         },
         {
-          "oid": "sha1:fd240639b796d022a823988b9a181f691908e091",
+          "oid": "sha1:469083236284cda71d37dd72d6b40eca1491a168",
           "path": "../../crates/cli/src/commands/check.rs",
           "reviewed": {
-            "at": "2026-12-26T03:39:20Z",
-            "by": "Opus and Sonnet (Claude)"
+            "at": "2026-12-26T13:26:23Z",
+            "by": "Opus (Claude)"
           }
         },
         {
@@ -328,10 +328,10 @@
           }
         },
         {
-          "oid": "sha1:b3a8acbce3d18efb6bd400635d55899ed2aae0e0",
+          "oid": "sha1:30eecd8ec330f2fc16f9e44bdece5dd182ae8e9e",
           "path": "../../crates/core/src/policy/gate.rs",
           "reviewed": {
-            "at": "2026-11-22T07:35:36Z",
+            "at": "2026-12-26T13:26:23Z",
             "by": "Opus (Claude)"
           }
         }
