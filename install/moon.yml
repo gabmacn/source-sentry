@@ -25,10 +25,9 @@ tasks:
       runFromWorkspaceRoot: true
       cache: false
 
-  # The documents of the project at the workspace root; a nested project is
-  # checked separately, with `source-sentry -C <project> check`. It fails on
-  # a warning, like the report gate of the CI recipes; use
-  # `-- --fail-on fail` for the continue gate.
+  # The documents of the project at the workspace root; `-- --all-projects`
+  # adds the nested projects. It fails on a warning, like the report gate of
+  # the CI recipes; use `-- --fail-on fail` for the continue gate.
   check:
     command: 'proto run source-sentry -- check --fail-on warn'
     toolchains: ['system']

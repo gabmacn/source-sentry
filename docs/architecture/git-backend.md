@@ -73,6 +73,8 @@ Every bound `git` command constructed by `command::Git` pins the discovered repo
 - `GitRepository::open(path)` discovers the containing repository via `git2::Repository::discover` and ignores git environment variables (intended for library callers).
 - `GitRepository::open_from_env(start)` runs `discover::locate(start)` via `git rev-parse`, opens the exact `git_dir` in `git2` with `NO_SEARCH | NO_DOTGIT`, verifies that `git_dir` and `common_dir` match canonically (refusing an overridden `GIT_COMMON_DIR` that diverges from the git directory's own `commondir`, which `git2` cannot redirect), and attaches any `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` to a freshly created `git2::Odb` matching the repository's object format.
 
+libgit2 2.0 can open a repository that stores its refs as `reftable`, which Source Sentry does not support, so `open_from_env` reads `extensions.refstorage` after opening and refuses such a repository.
+
 Both SHA-1 and SHA-256 repositories are supported. `ids::algorithm_of_format` reads the repository format (`sha1` or `sha256`), `ids::blob_oid` computes `blob <len>\0<content>` using `sha2::Sha256` for SHA-256 repositories, and `ids::git_oid` refuses cross-algorithm lookups by returning `None` when an `ObjectId`'s algorithm does not match the repository.
 
 ## Snapshots

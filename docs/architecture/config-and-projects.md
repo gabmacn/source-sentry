@@ -9,7 +9,7 @@ For user-facing configuration rules, inheritance, and nested projects, see [`../
 | File | Responsibility |
 |---|---|
 | `crates/core/src/config/mod.rs` | Public facade and constants (`IMPLICIT_VERSION = 1`, `SUPPORTED_VERSIONS = &[1]`, `DEFAULT_TIME_ZONE = "UTC"`, `DEFAULT_CONTEXT = "default"`, `MAX_IMPORT_DEPTH = 32`, `MAX_EXPANDED_IMPORTS = 4096`, `BUILT_IN_DOCUMENT_TYPES`). |
-| `crates/core/src/config/projects.rs` | Project boundary discovery (`project_roots`) and nearest-enclosing ownership lookup (`project_of`). |
+| `crates/core/src/config/projects.rs` | Project boundary discovery (`project_roots`) and nearest-enclosing ownership lookup (`project_of`). `owns` answers for one project and rejects paths outside it first, which keeps a check of many projects fast. |
 | `crates/core/src/config/error.rs` | Structured error types (`LoadError::{Backend, Invalid}`, `ConfigError`, `ConfigErrorKind`, with positions as `model::Position` printed `L:C` by `Position::compact`) carrying file, position, setting path, import chain, and remediation hints. |
 | `crates/core/src/config/diagnose.rs` | Strict YAML deserialization (`deserialize`), `serde_path_to_error` setting rendering with `Spanned` `"value"` stripping (`render_setting`), source-text scalar extraction (through `yaml::scalar_at` and `yaml::tagged_scalar`), and actionable correction synthesis. |
 | `crates/core/src/config/parse.rs` | Single-file parsing and validation (`parse`, `ConfigKind`, `Parsed`, `Located<T>`, `Define`, `Documents`, `SeriesDefinition`, `AdapterMapping`, `RuleMap`, `Converter`) using spanned raw serde shapes (`RawFile`, `Field<T>`, `Item<T>`, `StrictBool`, `StrictString`). |

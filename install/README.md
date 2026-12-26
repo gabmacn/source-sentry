@@ -138,8 +138,8 @@ describe. `review` is interactive and does not run in CI; for CI, the
 [CI recipes](../recipes/README.md) set up both gates.
 
 The `check` task checks the documents of the project at the workspace
-root. A nested project is checked separately, with
-`source-sentry -C <project> check`, as the
+root. Check a nested project with `source-sentry -C <project> check`, or
+all of them with `source-sentry check --all-projects`, as the
 [command-line reference](../docs/cli.md#checking) describes.
 
 ## Shell completions

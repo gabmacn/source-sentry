@@ -356,3 +356,4 @@ Context rules cannot downgrade errors.
 | `shallow-history` | operational-error | A clock search reaches shallow history. |
 | `future-dated` | operational-error | A clock exceeds the future-date tolerance. |
 | `date-out-of-range` | operational-error | A calculation leaves the supported calendar. |
+| `project-read-failed` | operational-error | `check --all-projects` could not read a project's files or history. |
