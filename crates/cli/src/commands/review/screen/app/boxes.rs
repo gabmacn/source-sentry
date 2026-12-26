@@ -626,6 +626,11 @@ impl App<'_> {
 		key: Key,
 	) -> Result<Flow, Failure> {
 		if key == Key::Interrupt {
+			// A paused batch stays, so that the end of the session can report
+			// its failures.
+			if matches!(open.overlay, Overlay::DocumentChanged(..)) {
+				self.mode = Mode::Boxed(open);
+			}
 			return Ok(Flow::Quit);
 		}
 		if let Overlay::DocumentChanged(id, answer) = open.overlay {

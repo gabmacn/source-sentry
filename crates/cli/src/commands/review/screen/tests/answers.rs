@@ -762,6 +762,68 @@ fn an_error_that_ends_the_session_names_the_answers_not_recorded() {
 	);
 }
 
+/// Quitting while a batch waits for an answer about a changed document
+/// still reports the failures that the batch had found, with their exit
+/// code, and names the documents that it did not record. It does so also
+/// behind the warning of a window too small, and when the terminal fails. A
+/// batch without a failure leaves the exit code alone.
+#[test]
+fn quitting_a_paused_batch_reports_its_failures() {
+	use super::super::app::Flow;
+	use crate::exit::{self, Failure};
+
+	for (source, key, code) in [
+		("/src/*.zig", Some(Key::Interrupt), Some(exit::REFUSED)),
+		("/src/*.zig", Some(Key::Char('q')), Some(exit::REFUSED)),
+		("/src/*.zig", None, Some(exit::OPERATIONAL)),
+		("/src/*.rs", Some(Key::Interrupt), None),
+	] {
+		let repo = Repo::new(json!({
+			"docs/a.md": {"sources": [{"pattern": source}]},
+			"docs/b.md": {"sources": [{"path": "/src/b.rs"}]},
+			"docs/c.md": {"sources": [{"path": "/src/b.rs"}]},
+		}));
+		let (workspace, args) = (repo.workspace(), repo.args(&[]));
+		let mut app = App::new(&workspace, &args).unwrap();
+		press(&mut app, &[Key::Char('a')]);
+		repo.write("docs/b.md", "# Revised guide\n");
+		press(&mut app, &[Key::Char('y')]);
+		assert!(matches!(app.overlay(), Some(Overlay::DocumentChanged(..))));
+
+		let ran = if let Some(key) = key {
+			// `q` quits a paused batch only where the box cannot be seen.
+			if key == Key::Char('q') {
+				drawn(&mut app, 40, 10);
+			}
+			assert_eq!(app.key(key).unwrap(), Flow::Quit);
+			Ok(None)
+		} else {
+			Err(Failure::new(exit::OPERATIONAL, "cannot read the keyboard"))
+		};
+		let failure = super::super::close(&mut app, ran, |_, _| {}).err();
+
+		assert_eq!(
+			failure.as_ref().map(|failure| failure.code),
+			code,
+			"{source} {key:?}"
+		);
+		let Some(failure) = failure else {
+			continue;
+		};
+		assert_eq!(
+			failure.message.starts_with("cannot read the keyboard\n"),
+			key.is_none()
+		);
+		for text in [
+			"Recorded 0 reviews.\ndocs/a.md was not recorded: the pattern `/src/*.zig`",
+			"\ndocs/b.md was not recorded: Its text changed after it was shown.",
+			"\ndocs/c.md was not recorded: The batch ended before this document.",
+		] {
+			assert!(failure.message.contains(text), "{}", failure.message);
+		}
+	}
+}
+
 /// The final evaluation can fail too: its error then names the answers that
 /// could not be recorded.
 #[test]

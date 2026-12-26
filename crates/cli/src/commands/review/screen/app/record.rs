@@ -283,6 +283,29 @@ impl App<'_> {
 		self.show_batch_result(&batch)
 	}
 
+	/// Ends the batch that still waits for an answer about a changed text
+	/// when the session ends. Returns its failures, with the documents that
+	/// it did not record, or `None` when no item failed: the closing then
+	/// lists what still needs review.
+	pub(in super::super) fn abandon_batch(&mut self) -> Option<Failure> {
+		let Mode::Boxed(open) = std::mem::replace(&mut self.mode, Mode::Browse)
+		else {
+			return None;
+		};
+		let Overlay::DocumentChanged(_, answer) = open.overlay else {
+			return None;
+		};
+		let RecordAnyway::Batch(mut batch) = *answer else {
+			return None;
+		};
+		if batch.problems.code == exit::SUCCESS {
+			return None;
+		}
+
+		self.add_unrecorded(&mut batch);
+		Some(batch.problems.failure(self.batch_result(&batch)))
+	}
+
 	/// Adds to the problems of a paused batch the documents that it did not
 	/// record: the one whose text changed, and those after it, except those
 	/// that no longer take the answer, which the batch would have passed
@@ -500,19 +523,28 @@ impl App<'_> {
 
 	/// Reports the batch's successful writes and the reasons for its failures.
 	fn show_batch_result(&mut self, batch: &ConfirmedBatch) -> Flow {
-		let recorded = self.session.recorded.len() - batch.from_review;
-		let count = describe::count(recorded, "review", "reviews");
-		let summary = format!("Recorded {count}.");
+		let summary = self.batch_result(batch);
 		if batch.problems.is_empty() {
 			self.notice = Some(summary);
 		} else {
-			let summary = format!("{summary}\n{}", batch.problems.details("\n"));
 			if batch.problems.code != exit::SUCCESS {
 				return Flow::Stop(batch.problems.failure(summary));
 			}
 			self.open_box(Overlay::BatchProblems(summary));
 		}
 		Flow::Stay
+	}
+
+	/// How many reviews the batch recorded, then each of its problems on a
+	/// line of its own.
+	fn batch_result(&self, batch: &ConfirmedBatch) -> String {
+		let recorded = self.session.recorded.len() - batch.from_review;
+		let count = describe::count(recorded, "review", "reviews");
+		let mut summary = format!("Recorded {count}.");
+		if !batch.problems.is_empty() {
+			let _ = write!(summary, "\n{}", batch.problems.details("\n"));
+		}
+		summary
 	}
 
 	/// Asks the caller to open the document on display in an editor.

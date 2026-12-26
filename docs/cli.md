@@ -1078,7 +1078,10 @@ each answer in a batch. In the full screen a text change opens a confirmation.
 Press `y` to record the answer as given, or `Esc` to go back to the changed
 document without recording that answer. Use `v` to switch panes. Going back
 from a batch leaves its earlier reviews recorded, names the documents that
-were not recorded, and returns them to the queue.
+were not recorded, and returns them to the queue. If the session is quit
+while a batch waits for that confirmation, the failures that the batch had
+already found are reported after the closing, and the session exits with the
+status of the first.
 
 If a source changes, the document goes missing, its stored declaration is
 edited or removed, or its configuration becomes invalid while its question

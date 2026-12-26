@@ -13,6 +13,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Write as _;
 use std::io;
 use std::sync::Once;
 use std::time::Duration;
@@ -85,13 +86,23 @@ fn review(app: &mut App, quiet: bool) -> Result<(), Failure> {
 /// failure of the terminal itself, such as a keyboard that can no longer be
 /// read, stops the session as a failed write does. The reviews recorded
 /// before it are still listed, since the screen that reported them is gone,
-/// and the failure names the answers that could not be recorded.
+/// and the failure names the answers that could not be recorded. The failures
+/// of a batch that still waited for an answer when the screen closed are
+/// reported too, after a failure of the terminal, whose exit code stands.
 fn close(
 	app: &mut App,
 	ran: Result<Option<Failure>, Failure>,
 	show: impl FnMut(&Closing, Part),
 ) -> Result<(), Failure> {
-	let stopped = ran.unwrap_or_else(Some);
+	let mut stopped = ran.unwrap_or_else(Some);
+	if let Some(abandoned) = app.abandon_batch() {
+		if let Some(failure) = &mut stopped {
+			let _ = write!(failure.message, "\n{}", abandoned.message);
+		} else {
+			stopped = Some(abandoned);
+		}
+	}
+
 	let closed = app.session.finish(show);
 	match stopped {
 		Some(failure) => Err(app.session.with_unrecorded(failure)),
