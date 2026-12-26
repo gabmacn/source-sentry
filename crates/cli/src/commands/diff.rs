@@ -2,7 +2,8 @@
 //! command that binds exactly what was shown, unless `attest` would refuse
 //! it: for a pattern that matches nothing and was never attested, for a
 //! source that git lists as unmerged, or because it cannot write the file
-//! that holds the declaration.
+//! that holds the declaration. JSON also has no command when no spelling
+//! selects a shown pattern from the project root, where its command runs.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -60,7 +61,7 @@ pub(super) fn run(
 	let attest = if refused || unwritable.is_some() {
 		None
 	} else {
-		Some(attest_command(workspace, args, &inventory, &compared)?)
+		attest_command(workspace, args, &inventory, &compared)?
 	};
 
 	match args.format {
@@ -92,13 +93,14 @@ pub(super) fn run(
 /// The arguments of the `attest` command that binds what `diff` showed:
 /// the same document and selection, and every expectation. A document with
 /// no sources can only be reviewed by rereading it, so the command then
-/// carries `--reread`.
+/// carries `--reread`. `None` when [`command_selector`] finds no spelling for
+/// a selected source.
 fn attest_command(
 	workspace: &Workspace,
 	args: &DiffArgs,
 	inventory: &Inventory,
 	compared: &DocumentDiff,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Option<Vec<String>>, Failure> {
 	let mut command = vec![source_sentry_core::SLUG.to_owned()];
 	if args.format == Format::Human {
 		for repo in workspace.repo_arguments() {
@@ -125,13 +127,16 @@ fn attest_command(
 		document
 	});
 	for source in &args.sources {
-		let selector = command_selector(
+		let Some(selector) = command_selector(
 			workspace,
 			inventory,
 			&compared.document,
 			source,
 			args.format,
-		)?;
+		)?
+		else {
+			return Ok(None);
+		};
 		option(&mut command, "--source", selector);
 	}
 	for expectation in &compared.expectations {
@@ -154,7 +159,7 @@ fn attest_command(
 	if compared.sources.is_empty() {
 		command.push("--reread".to_owned());
 	}
-	Ok(command)
+	Ok(Some(command))
 }
 
 /// The selector for the `attest` command, which selects exactly the source
@@ -172,18 +177,25 @@ fn attest_command(
 ///
 /// Each candidate is resolved as `attest` will resolve it, and only one that
 /// selects the same declared source is accepted.
+///
+/// `None` when no spelling selects a pattern from the project root. A pattern
+/// without wildcards and a path can declare the same file. A directory from
+/// which the pattern's declared spelling does not name that file selects the
+/// pattern alone, while at the project root every spelling of the pattern
+/// also names the path, and is refused as ambiguous. For people the command
+/// starts where the selector was typed, so there always is a spelling.
 fn command_selector(
 	workspace: &Workspace,
 	inventory: &Inventory,
 	document: &source_sentry_core::model::DocumentId,
 	selector: &str,
 	format: Format,
-) -> Result<String, Failure> {
+) -> Result<Option<String>, Failure> {
 	let selected =
 		workspace.selection(inventory, document, &[selector.to_owned()])?;
 	let Selection::Declared(sources) = &selected else {
 		// The planner has already reported a document without a declaration.
-		return Ok(selector.to_owned());
+		return Ok(Some(selector.to_owned()));
 	};
 	let start = match format {
 		Format::Human => workspace.start().to_path_buf(),
@@ -233,19 +245,21 @@ fn command_selector(
 		}
 		_ => Vec::new(),
 	};
-	candidates
-		.into_iter()
-		.find(|candidate| selects(candidate))
-		.ok_or_else(|| {
-			Failure::new(
-				exit::OPERATIONAL,
-				format!(
-					"cannot write a `--source` for the `attest` command that selects \
-					 exactly what `{selector}` selected here; this is a bug in \
-					 Source Sentry"
-				),
-			)
-		})
+	let found = candidates.into_iter().find(|candidate| selects(candidate));
+	let may_lack_spelling = format == Format::Json
+		&& matches!(sources.as_slice(), [SourceSpec::Pattern(_)]);
+	if found.is_none() && !may_lack_spelling {
+		return Err(Failure::new(
+			exit::OPERATIONAL,
+			format!(
+				"cannot write a `--source` for the `attest` command that selects \
+				 exactly what `{selector}` selected here; this is a bug in \
+				 Source Sentry"
+			),
+		));
+	}
+
+	Ok(found)
 }
 
 /// Appends one option, protecting a value that begins with `-` from parsing

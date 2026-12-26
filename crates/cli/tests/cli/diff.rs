@@ -235,6 +235,90 @@ fn the_json_attest_array_selects_a_pattern_unambiguously() {
 	assert!(changed(&after, "../src/a.rs", false), "{after:#}");
 }
 
+/// A pattern without wildcards that names the same file as a declared path
+/// can be selected from a subdirectory by its declared spelling. No spelling
+/// selects it from the project root, so JSON reports the pattern without a
+/// command, while the human output's command and `attest` select it alone.
+#[test]
+fn json_shows_a_pattern_that_no_spelling_selects_from_the_project_root() {
+	for (project, path) in [(".", "/src/a.rs"), ("app", "src/a.rs")] {
+		let repo = TestRepo::init();
+		repo.write("app/.source-sentry/source-sentry.yaml", "version: 1\n");
+		let inside = |file: &str| {
+			if project == "." {
+				file.to_owned()
+			} else {
+				format!("{project}/{file}")
+			}
+		};
+		repo.write(&inside("guide.md"), "# Guide\n");
+		repo.write(&inside("src/a.rs"), "fn a() {}\n");
+		repo.write(&inside("sub/note.txt"), "A note.\n");
+		repo
+			.run_in(
+				project,
+				&[
+					"track",
+					"guide.md",
+					"--source",
+					path,
+					"--pattern",
+					"src/a.rs",
+					"--yes",
+				],
+			)
+			.expect_code(0);
+		repo.commit_at("2026-10-01T10:00:00Z");
+
+		let directory = inside("sub");
+		let diff = ["diff", "../guide.md", "--source", "src/a.rs"];
+		let report = repo
+			.run_in(&directory, &[&diff[..], &["--format", "json"]].concat())
+			.expect_code(0)
+			.json();
+		let sources = report["sources"].as_array().unwrap();
+		assert_eq!(sources.len(), 1, "{report:#}");
+		assert!(changed(&report, "src/a.rs", true), "{report:#}");
+		assert_eq!(report["expectations"].as_array().unwrap().len(), 1);
+		assert!(report["attest"].is_null(), "{report:#}");
+
+		// The file that both sources name still has a command for the path.
+		let by_path = repo
+			.run_in(
+				&directory,
+				&[
+					"diff",
+					"../guide.md",
+					"--source",
+					"../src/a.rs",
+					"--format",
+					"json",
+				],
+			)
+			.expect_code(0)
+			.json();
+		assert!(changed(&by_path, path, false), "{by_path:#}");
+		assert!(by_path["attest"].is_array(), "{by_path:#}");
+
+		let shown = repo.run_in(&directory, &diff);
+		shown.expect_code(0);
+		assert!(
+			shown.stdout.contains("\n`src/a.rs` (pattern)\n"),
+			"{shown:?}"
+		);
+		let command = shown.stdout.lines().last().unwrap();
+		repo
+			.run_shell_in(&directory, &format!("{command} --yes"))
+			.expect_code(0);
+		let after = repo
+			.run_in(project, &["diff", "guide.md", "--format", "json"])
+			.expect_code(0)
+			.json();
+		assert!(!changed(&after, "src/a.rs", true), "{after:#}");
+		assert!(changed(&after, path, false), "{after:#}");
+	}
+}
+
 /// In a nested project, a path that shares its rooted spelling with a
 /// pattern is told apart without breaking its `:/` repository root.
 #[test]

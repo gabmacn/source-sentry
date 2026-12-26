@@ -628,6 +628,10 @@ whether or not anything changed.
   spellings, with `:/` for repository paths outside a nested project.
   A pattern selector keeps its spelling when it selects the same source
   from the project root; otherwise a declared or rooted spelling is used.
+  When each of these also names a declared path there, as when a document at
+  the project root declares both the path `/src/a.rs` and the pattern
+  `src/a.rs`, `attest` is `null` although the human output of the same
+  selection gives a command, which runs from the current directory.
   The array omits `-C`
   because its starting directory is explicit. Other paths are relative to
   the document's project.

@@ -48,7 +48,9 @@ pub struct DiffReport {
 	/// `null` when `attest` would refuse the selection: a pattern matches
 	/// nothing and was never attested, or git lists a file as unmerged. Also
 	/// `null` when `attest` cannot record any review, because it cannot write
-	/// the file that holds the declaration.
+	/// the file that holds the declaration, and when no `--source` spelling
+	/// selects a shown pattern from the project root, because each one also
+	/// names a declared path.
 	pub attest: Option<Vec<String>>,
 	/// The document.
 	pub document: String,
